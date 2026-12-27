@@ -1,0 +1,234 @@
+import { fromLocal, toLocal } from './geo';
+import { fitGeoRef, GeoRef } from './georef';
+import type { Network } from './raster';
+import type { ControlPoint, LatLng, Px } from './types';
+
+/**
+ * Automatic calibration: slide, turn and scale the picture's walkway network
+ * over the real footpaths from OpenStreetMap until they line up.
+ *
+ * One pin is needed to say roughly where on Earth the map is. The search then
+ * tries every rotation and a wide range of scales about that pin, keeps the
+ * best few, fine-tunes each (letting the pin itself move, since GPS is a few
+ * metres off), and finally allows a little stretch and skew.
+ */
+export type Alignment = {
+  /** Four corner pins that reproduce the alignment through the normal calibration fit. */
+  controlPoints: ControlPoint[];
+  ref: GeoRef;
+  /** Share of the picture's walkways lying within 6 m of a real footpath, 0..1. */
+  match: number;
+  /** Typical distance between the picture's walkways and the nearest real footpath, metres. */
+  meanError: number;
+};
+
+type P2 = { x: number; y: number };
+/** px -> metres (east, south): [m00, m01, m10, m11, tx, ty]. */
+type Aff = [number, number, number, number, number, number];
+const CAP = 30; // metres: beyond this a miss is just a miss
+
+/** Points spaced `step` apart along a set of polylines. */
+function sample(lines: P2[][], step: number, max: number): P2[] {
+  const out: P2[] = [];
+  for (const l of lines)
+    for (let i = 1; i < l.length; i++) {
+      const a = l[i - 1], b = l[i];
+      const n = Math.max(1, Math.round(Math.hypot(b.x - a.x, b.y - a.y) / step));
+      for (let k = 0; k < n; k++) out.push({ x: a.x + ((b.x - a.x) * k) / n, y: a.y + ((b.y - a.y) * k) / n });
+    }
+  if (out.length <= max) return out;
+  const every = out.length / max;
+  return Array.from({ length: max }, (_, i) => out[Math.floor(i * every)]);
+}
+
+/** Grid that answers "how far is the nearest sample point, and which one is it?" in constant time. */
+class DistanceGrid {
+  private w: number; private h: number; private d: Float32Array; private who: Int32Array;
+  constructor(private pts: P2[], private x0: number, private y0: number, x1: number, y1: number, private cell: number) {
+    const w = (this.w = Math.max(2, Math.ceil((x1 - x0) / cell) + 1));
+    const h = (this.h = Math.max(2, Math.ceil((y1 - y0) / cell) + 1));
+    const d = (this.d = new Float32Array(w * h).fill(1e9));
+    const who = (this.who = new Int32Array(w * h).fill(-1));
+    pts.forEach((p, i) => {
+      const gx = Math.round((p.x - x0) / cell), gy = Math.round((p.y - y0) / cell);
+      if (gx < 0 || gy < 0 || gx >= w || gy >= h) return;
+      d[gy * w + gx] = 0; who[gy * w + gx] = i;
+    });
+    // Two sweeps spread each point's distance outwards (chamfer distance transform).
+    const relax = (p: number, q: number, cost: number) => { if (d[q] + cost < d[p]) { d[p] = d[q] + cost; who[p] = who[q]; } };
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (x > 0) relax(p, p - 1, 1);
+      if (y > 0) { relax(p, p - w, 1); if (x > 0) relax(p, p - w - 1, 1.414); if (x < w - 1) relax(p, p - w + 1, 1.414); }
+    }
+    for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
+      const p = y * w + x;
+      if (x < w - 1) relax(p, p + 1, 1);
+      if (y < h - 1) { relax(p, p + w, 1); if (x < w - 1) relax(p, p + w + 1, 1.414); if (x > 0) relax(p, p + w - 1, 1.414); }
+    }
+  }
+  private at(x: number, y: number) {
+    const gx = Math.round((x - this.x0) / this.cell), gy = Math.round((y - this.y0) / this.cell);
+    return gx < 0 || gy < 0 || gx >= this.w || gy >= this.h ? -1 : gy * this.w + gx;
+  }
+  dist(x: number, y: number) { const i = this.at(x, y); return i < 0 ? 1e9 : this.d[i] * this.cell; }
+  nearest(x: number, y: number): P2 | null { const i = this.at(x, y); return i < 0 || this.who[i] < 0 ? null : this.pts[this.who[i]]; }
+}
+
+export function alignToOsm(input: {
+  network: Network;
+  width: number;
+  height: number;
+  osm: LatLng[][];
+  /** At least one. With two or more, the search starts from their fit and stays near it. */
+  pins: ControlPoint[];
+}): Alignment | null {
+  const { network, width, height, osm, pins } = input;
+  if (!pins.length || !network.edges.length || !osm.length) return null;
+  const diag = Math.hypot(width, height);
+  const origin: LatLng = {
+    lat: pins.reduce((t, p) => t + p.geo.lat, 0) / pins.length,
+    lng: pins.reduce((t, p) => t + p.geo.lng, 0) / pins.length,
+  };
+
+  const pos = new Map(network.nodes.map((n) => [n.id, n]));
+  const I = sample(network.edges.map((e) => [pos.get(e.a)!, pos.get(e.b)!]), diag / 300, 700);
+  const O = sample(osm.map((l) => l.map((g) => { const { e, s } = toLocal(origin, g); return { x: e, y: s }; })), 3, 8000);
+  if (I.length < 10 || O.length < 10) return null;
+
+  const xs = O.map((p) => p.x), ys = O.map((p) => p.y);
+  const reduce = (a: number[], f: (x: number, y: number) => number) => a.reduce((t, v) => f(t, v));
+  const gO = new DistanceGrid(O, reduce(xs, Math.min) - CAP, reduce(ys, Math.min) - CAP, reduce(xs, Math.max) + CAP, reduce(ys, Math.max) + CAP, 2);
+  const gI = new DistanceGrid(I, 0, 0, width, height, diag / 300);
+
+  /** Lower is better: picture paths should sit on real paths, and real paths inside the picture on picture paths. */
+  const cost = (A: Aff, stride = 1): number => {
+    const det = A[0] * A[3] - A[1] * A[2];
+    if (!(det > 0)) return 1e9;
+    const mPerPx = Math.sqrt(det);
+    let fwd = 0;
+    let nf = 0;
+    for (let i = 0; i < I.length; i += stride, nf++) {
+      const p = I[i];
+      fwd += Math.min(CAP, gO.dist(A[0] * p.x + A[1] * p.y + A[4], A[2] * p.x + A[3] * p.y + A[5]));
+    }
+    fwd /= nf;
+    let rev = 0, inside = 0;
+    for (let i = 0; i < O.length; i += 3 * stride) {
+      const u = O[i].x - A[4], v = O[i].y - A[5];
+      const x = (A[3] * u - A[1] * v) / det, y = (A[0] * v - A[2] * u) / det;
+      if (x < 0 || y < 0 || x > width || y > height) continue;
+      inside++;
+      rev += Math.min(CAP, gI.dist(x, y) * mPerPx);
+    }
+    // Shrinking the picture onto a single real path would score perfectly; demanding that a
+    // fair number of real paths fall inside the picture rules that out.
+    return fwd + 0.5 * (inside < 25 / stride ? CAP : rev / inside);
+  };
+
+  /** Similarity about an anchor: scale m (metres per pixel), rotation r, anchor px -> anchor metres + shift. */
+  const anchorPx = pins.length === 1 ? pins[0].px : { x: pins.reduce((t, p) => t + p.px.x, 0) / pins.length, y: pins.reduce((t, p) => t + p.px.y, 0) / pins.length };
+  const sim = (m: number, r: number, sx: number, sy: number): Aff => {
+    const c = m * Math.cos(r), s = m * Math.sin(r);
+    return [c, -s, s, c, sx - (c * anchorPx.x - s * anchorPx.y), sy - (s * anchorPx.x + c * anchorPx.y)];
+  };
+  const anchorM = (() => {
+    const l = pins.map((p) => toLocal(origin, p.geo));
+    return { x: l.reduce((t, p) => t + p.e, 0) / l.length, y: l.reduce((t, p) => t + p.s, 0) / l.length };
+  })();
+
+  // Coarse search.
+  type Cand = { m: number; r: number; sx: number; sy: number; c: number };
+  const cands: Cand[] = [];
+  const start = pins.length >= 2 ? fitGeoRef(pins) : null;
+  if (start) {
+    const m0 = start.metersPerPx;
+    const r0 = Math.atan2(-start.b, start.a) * -1; // world->px rotation, inverted
+    for (let dr = -20; dr <= 20; dr += 2)
+      for (let k = -6; k <= 6; k++) {
+        const m = m0 * 1.05 ** k, r = r0 + (dr * Math.PI) / 180;
+        cands.push({ m, r, sx: anchorM.x, sy: anchorM.y, c: cost(sim(m, r, anchorM.x, anchorM.y), 4) });
+      }
+  } else {
+    for (let deg = 0; deg < 360; deg += 3)
+      for (let m = 100 / diag; m <= 4000 / diag; m *= 1.07) {
+        const r = (deg * Math.PI) / 180;
+        cands.push({ m, r, sx: anchorM.x, sy: anchorM.y, c: cost(sim(m, r, anchorM.x, anchorM.y), 4) });
+      }
+  }
+  cands.sort((a, b) => a.c - b.c);
+
+  // Fine-tune the best few, well apart from each other, by shrinking steps on each knob in turn.
+  const picked: Cand[] = [];
+  for (const c of cands) {
+    if (picked.length >= 6) break;
+    if (picked.every((p) => Math.abs(Math.log(p.m / c.m)) > 0.15 || Math.abs(((p.r - c.r + 3 * Math.PI) % (2 * Math.PI)) - Math.PI) > 0.2)) picked.push({ ...c });
+  }
+  let best: Cand | null = null;
+  for (const c of picked) {
+    c.c = cost(sim(c.m, c.r, c.sx, c.sy)); // the coarse pass looked at every fourth point only
+    let step = { m: 0.04, r: 0.03, t: 12 };
+    for (let round = 0; round < 40 && step.t > 0.3; round++) {
+      let improved = false;
+      const tries: Cand[] = [
+        { ...c, m: c.m * (1 + step.m) }, { ...c, m: c.m / (1 + step.m) },
+        { ...c, r: c.r + step.r }, { ...c, r: c.r - step.r },
+        { ...c, sx: c.sx + step.t }, { ...c, sx: c.sx - step.t },
+        { ...c, sy: c.sy + step.t }, { ...c, sy: c.sy - step.t },
+      ];
+      for (const t of tries) {
+        t.c = cost(sim(t.m, t.r, t.sx, t.sy));
+        if (t.c < c.c - 1e-6) { Object.assign(c, t); improved = true; }
+      }
+      if (!improved) step = { m: step.m / 2, r: step.r / 2, t: step.t / 2 };
+    }
+    if (!best || c.c < best.c) best = c;
+  }
+  if (!best) return null;
+  let A = sim(best.m, best.r, best.sx, best.sy);
+  let bestCost = best.c;
+
+  // Allow some stretch and skew: pair each picture point with its nearest real point and refit.
+  for (let it = 0; it < 6; it++) {
+    const pairs: { p: P2; q: P2 }[] = [];
+    for (const p of I) {
+      const x = A[0] * p.x + A[1] * p.y + A[4], y = A[2] * p.x + A[3] * p.y + A[5];
+      const q = gO.nearest(x, y);
+      if (q && Math.hypot(q.x - x, q.y - y) < 12) pairs.push({ p, q });
+    }
+    if (pairs.length < I.length * 0.5) break;
+    const n = pairs.length;
+    const mx = pairs.reduce((t, k) => t + k.p.x, 0) / n, my = pairs.reduce((t, k) => t + k.p.y, 0) / n;
+    const qx = pairs.reduce((t, k) => t + k.q.x, 0) / n, qy = pairs.reduce((t, k) => t + k.q.y, 0) / n;
+    let sxx = 0, syy = 0, sxy = 0, xu = 0, yu = 0, xv = 0, yv = 0;
+    for (const { p, q } of pairs) {
+      const x = p.x - mx, y = p.y - my, u = q.x - qx, v = q.y - qy;
+      sxx += x * x; syy += y * y; sxy += x * y; xu += x * u; yu += y * u; xv += x * v; yv += y * v;
+    }
+    const det = sxx * syy - sxy * sxy;
+    if (Math.abs(det) < 1e-9) break;
+    const m00 = (xu * syy - yu * sxy) / det, m01 = (yu * sxx - xu * sxy) / det;
+    const m10 = (xv * syy - yv * sxy) / det, m11 = (yv * sxx - xv * sxy) / det;
+    const next: Aff = [m00, m01, m10, m11, qx - m00 * mx - m01 * my, qy - m10 * mx - m11 * my];
+    // Refuse a fit that squashes the picture badly: that is the fit chasing the wrong paths.
+    const sA = Math.hypot(m00, m10), sB = Math.hypot(m01, m11);
+    const c = cost(next);
+    if (Math.max(sA, sB) / Math.min(sA, sB) > 1.5 || c >= bestCost) break;
+    A = next; bestCost = c;
+  }
+
+  let hit = 0, sum = 0;
+  for (const p of I) {
+    const dd = Math.min(CAP, gO.dist(A[0] * p.x + A[1] * p.y + A[4], A[2] * p.x + A[3] * p.y + A[5]));
+    sum += dd;
+    if (dd <= 6) hit++;
+  }
+  const corner = (px: Px, i: number): ControlPoint => ({
+    id: `auto${i}`,
+    px,
+    geo: fromLocal(origin, A[0] * px.x + A[1] * px.y + A[4], A[2] * px.x + A[3] * px.y + A[5]),
+  });
+  const controlPoints = [{ x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 0, y: height }].map(corner);
+  const ref = fitGeoRef(controlPoints);
+  return ref ? { controlPoints, ref, match: hit / I.length, meanError: sum / I.length } : null;
+}

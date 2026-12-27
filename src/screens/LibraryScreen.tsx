@@ -7,8 +7,17 @@ import { fitGeoRef } from '../lib/georef';
 import type { MapDoc, MapKind } from '../lib/types';
 import { addMap, imageUri, importImage, newId, removeMap, useMaps } from '../store';
 import { Button, colors, confirm, notify } from '../ui';
+import { Prepared, PrepareScreen } from './PrepareScreen';
 
-type Draft = { uri: string; width: number; height: number; name: string; kind: MapKind };
+type Draft = {
+  uri: string;
+  width: number;
+  height: number;
+  name: string;
+  kind: MapKind;
+  /** Set once the picture has been straightened or restored: it is already in app storage. */
+  prepared?: Prepared;
+};
 
 const imageSize = (uri: string) =>
   new Promise<{ width: number; height: number }>((resolve, reject) =>
@@ -20,6 +29,7 @@ export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
   const { maps, loaded } = useMaps();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
+  const [preparing, setPreparing] = useState(false);
 
   async function pick(from: 'camera' | 'library') {
     try {
@@ -50,9 +60,9 @@ export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
         id,
         name: draft.name.trim() || 'Untitled map',
         kind: draft.kind,
-        image: await importImage(draft.uri, id),
-        width: draft.width,
-        height: draft.height,
+        image: draft.prepared?.image ?? (await importImage(draft.uri, id)),
+        width: draft.prepared?.width ?? draft.width,
+        height: draft.prepared?.height ?? draft.height,
         controlPoints: [],
         nodes: [],
         edges: [],
@@ -123,12 +133,27 @@ export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
         <Button label="Choose picture" kind="primary" onPress={() => pick('library')} style={{ flex: 1 }} />
       </View>
 
-      <Modal visible={!!draft} transparent animationType="fade" onRequestClose={() => setDraft(null)}>
+      <Modal visible={!!draft && preparing} animationType="slide" onRequestClose={() => setPreparing(false)}>
+        {draft && (
+          <PrepareScreen
+            uri={draft.uri} width={draft.width} height={draft.height}
+            onCancel={() => setPreparing(false)}
+            onDone={(prepared) => { setDraft({ ...draft, prepared }); setPreparing(false); }}
+          />
+        )}
+      </Modal>
+
+      <Modal visible={!!draft && !preparing} transparent animationType="fade" onRequestClose={() => setDraft(null)}>
         <View style={s.scrim}>
           {draft && (
             <View style={s.sheet}>
               <Text style={s.sheetTitle}>New map</Text>
-              <Image source={{ uri: draft.uri }} style={s.preview} resizeMode="contain" />
+              <Image
+                source={{ uri: draft.prepared ? imageUri({ image: draft.prepared.image } as MapDoc) : draft.uri }}
+                style={s.preview} resizeMode="contain" />
+              <Button
+                label={draft.prepared ? 'Straightened / restored ✓  (redo)' : 'Straighten or restore colours…'}
+                onPress={() => setPreparing(true)} style={{ marginTop: 8 }} />
               <Text style={s.label}>Name</Text>
               <TextInput
                 style={s.input}

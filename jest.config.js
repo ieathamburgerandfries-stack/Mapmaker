@@ -2,5 +2,5 @@
 module.exports = {
   testEnvironment: 'node',
   roots: ['<rootDir>/src/lib'],
-  transform: { '^.+\\.ts$': ['ts-jest', { tsconfig: { module: 'commonjs', esModuleInterop: true, strict: true, target: 'es2020', types: ['jest'] } }] },
+  transform: { '^.+\\.ts$': ['ts-jest', { tsconfig: { module: 'commonjs', esModuleInterop: true, strict: true, target: 'es2020', types: ['jest', 'node'] } }] },
 };

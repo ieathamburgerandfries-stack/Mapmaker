@@ -13,6 +13,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Circle, G, Line, Path, Polyline, Text as SvgText } from 'react-native-svg';
 
 import { MapCanvas, MapCanvasHandle } from '../components/MapCanvas';
+import { loadPixels } from '../imageio';
+import { alignToOsm, Alignment } from '../lib/align';
+import { averageFixes, Fix } from '../lib/filter';
+import { fetchFootpaths, OSM_CREDIT } from '../lib/osm';
+import { detectWalkways, Raster, RGB, sampleColour } from '../lib/raster';
 import { useLocation } from '../hooks/useLocation';
 import { formatDistance, formatWalkTime, offset, parseLatLng } from '../lib/geo';
 import { controlSpread, fitGeoRef, geoToPx, pxToGeo } from '../lib/georef';
@@ -48,8 +53,15 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   // Calibrate
   const [pending, setPending] = useState<Px | null>(null);
   const [coordText, setCoordText] = useState('');
+  const [averaging, setAveraging] = useState(0); // seconds left while averaging GPS for a pin
+  const fixes = useRef<Fix[]>([]);
+  const [candidate, setCandidate] = useState<{ alignment: Alignment; osm: LatLng[][] } | null>(null);
   // Paths
   const [selected, setSelected] = useState<string | null>(null);
+  const [detect, setDetect] = useState<{ colours: RGB[]; tolerance?: number; found?: number; inferred?: number } | null>(null);
+  const pixels = useRef<{ raster: Raster; scale: number } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [snap, setSnap] = useState(true);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => (onBack(), true));
@@ -60,10 +72,19 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   const diag = Math.hypot(map.width, map.height);
 
   // ---- Where is the user on the picture? ---------------------------------
-  const georef = useMemo(() => fitGeoRef(map.controlPoints), [map.controlPoints]);
+  const savedRef = useMemo(() => fitGeoRef(map.controlPoints), [map.controlPoints]);
+  const georef = candidate?.alignment.ref ?? savedRef; // preview a proposed alignment before it is accepted
   const mPerPx = georef?.metersPerPx ?? null;
-  const gpsPx = georef && loc.coords ? geoToPx(georef, loc.coords) : null;
-  const userPx = manualPx ?? gpsPx;
+  const gpsPx = useMemo(() => (georef && loc.coords ? geoToPx(georef, loc.coords) : null), [georef, loc.coords]);
+  // People walk on walkways. When GPS puts the user near one (within its own error radius),
+  // show them on it: this removes most of the sideways GPS wobble.
+  const snapped = useMemo(() => {
+    if (!snap || manualPx || !gpsPx || !mPerPx || !map.edges.length) return null;
+    const hit = snapToNetwork(map.nodes, map.edges, gpsPx);
+    const reach = Math.max(8, Math.min(loc.coords?.accuracy ?? 15, 25)) / mPerPx;
+    return hit && hit.d <= reach ? hit.point : null;
+  }, [snap, manualPx, gpsPx, mPerPx, map.nodes, map.edges, loc.coords?.accuracy]);
+  const userPx = manualPx ?? snapped ?? gpsPx;
   const margin = 0.1 * Math.max(map.width, map.height);
   const offMap =
     !manualPx && !!gpsPx &&
@@ -120,11 +141,14 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
 
   // ---- Taps --------------------------------------------------------------
   function onTap(p: Px, k: number) {
+    if (busy) return;
     if (mode === 'navigate') return setTapped(p);
     if (mode === 'calibrate') {
+      if (candidate || averaging) return;
       setCoordText('');
       return setPending(p);
     }
+    if (detect) return void sampleWalkway(p);
     // Paths: tap a point to select it, tap a line to add a junction on it, tap empty map to extend.
     const r = HIT * k;
     const near = map.nodes
@@ -172,7 +196,87 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
     setCoordText('');
   }
 
+  // Standing on the spot: average several seconds of GPS, weighted by accuracy, for a better pin.
+  useEffect(() => {
+    if (averaging > 0 && loc.raw && fixes.current[fixes.current.length - 1] !== loc.raw) fixes.current.push(loc.raw);
+  }, [loc.raw, averaging]);
+  useEffect(() => {
+    if (!averaging) return;
+    const t = setTimeout(() => {
+      if (averaging === 1) {
+        const avg = averageFixes(fixes.current) ?? loc.coords;
+        if (avg) addPin({ lat: avg.lat, lng: avg.lng });
+      }
+      setAveraging(averaging - 1);
+    }, 1000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [averaging]);
+
+  // ---- Walkway detection ---------------------------------------------------
+  async function runDetect(colours: RGB[], tolerance?: number) {
+    setBusy('Finding walkways…');
+    try {
+      pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 640);
+      const { raster, scale } = pixels.current;
+      const found = detectWalkways(raster, colours, { tolerance, scale });
+      edit((m) => ({ ...m, nodes: found.nodes, edges: found.edges }));
+      setSelected(null);
+      setDetect({ colours, tolerance: found.tolerance, found: found.edges.length, inferred: found.edges.filter((e) => e.inferred).length });
+    } catch (e) {
+      notify('Could not read the picture', String((e as Error)?.message ?? e));
+    } finally {
+      setBusy(null);
+    }
+  }
+  async function sampleWalkway(p: Px) {
+    setBusy('Finding walkways…');
+    try {
+      pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 640);
+      const { raster, scale } = pixels.current;
+      // A new colour changes what "similar" means, so let the tolerance be chosen afresh.
+      await runDetect([...(detect?.colours ?? []), sampleColour(raster, p.x / scale, p.y / scale)]);
+    } catch (e) {
+      setBusy(null);
+      notify('Could not read the picture', String((e as Error)?.message ?? e));
+    }
+  }
+
+  // ---- Alignment with OpenStreetMap ---------------------------------------
+  async function alignWithOsm() {
+    const pins = map.controlPoints;
+    setBusy('Fetching footpaths from OpenStreetMap…');
+    try {
+      const centre = {
+        lat: pins.reduce((t, c) => t + c.geo.lat, 0) / pins.length,
+        lng: pins.reduce((t, c) => t + c.geo.lng, 0) / pins.length,
+      };
+      const osm = (await fetchFootpaths(centre, 900)).slice(0, 600);
+      if (!osm.length) return notify('No footpaths found', 'OpenStreetMap has no footpaths mapped within 900 m of your pins.');
+      setBusy('Lining the map up with the real paths…');
+      await new Promise((r) => setTimeout(r, 50)); // let the message paint before the heavy search
+      const alignment = alignToOsm({ network: { nodes: map.nodes, edges: map.edges }, width: map.width, height: map.height, osm, pins });
+      if (!alignment || alignment.match < 0.5) {
+        return notify(
+          'No convincing match',
+          'The walkways on this picture do not line up with the footpaths OpenStreetMap has here. The area may not be mapped in detail, or the picture may be drawn too freely. Your pins are unchanged.',
+        );
+      }
+      setPending(null);
+      setCandidate({ alignment, osm });
+    } catch (e) {
+      notify('Could not align', String((e as Error)?.message ?? e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   // ---- Drawing -----------------------------------------------------------
+  const osmLines = candidate?.osm ?? map.osm;
+  const osmPx = useMemo(
+    () => (mode === 'calibrate' && georef && osmLines ? osmLines.map((l) => pts(l.map((g) => geoToPx(georef, g)))) : null),
+    [mode, georef, osmLines],
+  );
   const nodeById = useMemo(() => new Map(map.nodes.map((n) => [n.id, n])), [map.nodes]);
   const overlay = (k: number) => (
     <>
@@ -182,11 +286,16 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
           const a = nodeById.get(e.a), b = nodeById.get(e.b);
           return a && b ? (
             <Line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={colors.path}
-              strokeWidth={(mode === 'paths' ? 4 : 2.5) * k} strokeLinecap="round" />
+              strokeWidth={(mode === 'paths' ? 4 : 2.5) * k} strokeLinecap="round"
+              strokeDasharray={e.inferred ? `${6 * k} ${7 * k}` : undefined} />
           ) : null;
         })}
       </G>
-      {mode === 'paths' &&
+      {/* Real footpaths from OpenStreetMap, to judge the calibration by eye */}
+      {osmPx?.map((p, i) => (
+        <Polyline key={`o${i}`} points={p} fill="none" stroke="#7a2e8e" strokeWidth={2 * k} opacity={0.85} />
+      ))}
+      {mode === 'paths' && !detect &&
         map.nodes.map((n) => (
           <Circle key={n.id} cx={n.x} cy={n.y} r={(n.id === selected ? 9 : 6) * k}
             fill={n.id === selected ? colors.path : '#fff'} stroke={n.id === selected ? '#fff' : colors.path}
@@ -259,7 +368,13 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
             ? 'Waiting for GPS…'
             : offMap
               ? `GPS ${acc} puts you outside this map.`
-              : `GPS ${acc}`;
+              : `GPS ${acc}${snapped ? ' · on path' : ''}${
+                  loc.headingSource === 'course'
+                    ? ' · facing from direction of travel'
+                    : loc.compassAccuracy !== null && loc.compassAccuracy < 2
+                      ? ' · compass unsure: wave the phone in a figure of eight'
+                      : ''
+                }`;
 
   const navigatePanel = tapped ? (
     <>
@@ -303,24 +418,42 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         <Text style={s.hint}>GPS is usually weak indoors. If the dot drifts, tap where you are and choose &quot;I&apos;m here&quot;.</Text>
       )}
       {!map.edges.length && (
-        <Text style={s.hint}>No paths drawn yet, so routes will be straight lines. Trace the walkways under Paths.</Text>
+        <Text style={s.hint}>No walkways yet. Under Paths, Detect from picture finds them; they steady your position and let routes follow them.</Text>
       )}
     </>
   );
 
   const spread = controlSpread(map.controlPoints);
-  const calibratePanel = pending ? (
+  const calibratePanel = candidate ? (
+    <>
+      <Text style={s.panelTitle}>
+        Proposed alignment · {Math.round(candidate.alignment.match * 100)}% of walkways match
+      </Text>
+      <Text style={s.hint}>
+        The purple lines are real footpaths. If they sit on the picture&apos;s walkways, use it. Typical offset{' '}
+        {candidate.alignment.meanError.toFixed(1)} m · 1 px ≈ {candidate.alignment.ref.metersPerPx.toFixed(2)} m. {OSM_CREDIT}
+      </Text>
+      <View style={[s.row, { marginTop: 8 }]}>
+        <Button label="Use this" kind="primary" style={{ flex: 1 }}
+          onPress={() => {
+            edit((m) => ({ ...m, controlPoints: candidate.alignment.controlPoints, osm: candidate.osm }));
+            setCandidate(null);
+          }} />
+        <Button label="Discard" style={{ flex: 1 }} onPress={() => setCandidate(null)} />
+      </View>
+    </>
+  ) : pending ? (
     <>
       <Text style={s.panelTitle}>Where is this spot in the real world?</Text>
       <View style={s.row}>
         <Button
           kind="primary"
           style={{ flex: 1 }}
-          disabled={!loc.coords}
-          label={loc.coords ? `I'm standing here (GPS ${acc})` : 'Waiting for GPS…'}
-          onPress={() => loc.coords && addPin({ lat: loc.coords.lat, lng: loc.coords.lng })}
+          disabled={!loc.coords || averaging > 0}
+          label={averaging ? `Hold still… ${averaging}` : loc.coords ? `I'm standing here (GPS ${acc})` : 'Waiting for GPS…'}
+          onPress={() => { fixes.current = loc.raw ? [loc.raw] : []; setAveraging(5); }}
         />
-        <Button label="Cancel" onPress={() => setPending(null)} />
+        <Button label="Cancel" onPress={() => { setAveraging(0); setPending(null); }} />
       </View>
       <View style={[s.row, { marginTop: 8 }]}>
         <TextInput
@@ -354,15 +487,47 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
           {map.controlPoints.map((c, i) => (
             <Pressable key={c.id} style={s.chip}
               onPress={() => edit((m) => ({ ...m, controlPoints: m.controlPoints.filter((x) => x.id !== c.id) }))}>
-              <Text style={s.chipText}>Pin {i + 1}  ✕</Text>
+              <Text style={s.chipText}>{c.id.startsWith('auto') ? 'Auto' : 'Pin'} {i + 1}  ✕</Text>
             </Pressable>
           ))}
         </View>
       )}
+      {map.controlPoints.length > 0 && (
+        <>
+          <Button label="Align with OpenStreetMap footpaths" style={{ marginTop: 10 }}
+            disabled={!map.edges.length || !!busy} onPress={alignWithOsm} />
+          <Text style={s.hint}>
+            {map.edges.length
+              ? `Matches this picture's walkways to the real footpaths around your pin${map.controlPoints.length > 1 ? 's' : ''}, so one rough pin can be enough.`
+              : 'Needs the walkways first: go to Paths and choose Detect from picture.'}
+            {osmPx ? ` Purple lines: ${OSM_CREDIT}.` : ''}
+          </Text>
+        </>
+      )}
     </>
   );
 
-  const pathsPanel = (
+  const pathsPanel = detect ? (
+    <>
+      <Text style={s.panelTitle}>
+        {detect.found === undefined
+          ? 'Tap a walkway on the picture'
+          : `Found ${detect.found} segments${detect.inferred ? ` · ${detect.inferred} gaps bridged (dashed)` : ''}`}
+      </Text>
+      <Text style={s.hint}>
+        {detect.found === undefined
+          ? 'Routemaker picks up the colour you tap and follows everything in that colour.'
+          : 'Missing some? Tap a walkway that was missed to add its colour, or widen the match. Picking up lawns or water? Narrow it.'}
+      </Text>
+      <View style={[s.row, { marginTop: 8 }]}>
+        <Button label="Narrower" style={{ flex: 1 }} disabled={!detect.tolerance || !!busy}
+          onPress={() => runDetect(detect.colours, detect.tolerance! * 0.8)} />
+        <Button label="Wider" style={{ flex: 1 }} disabled={!detect.tolerance || !!busy}
+          onPress={() => runDetect(detect.colours, detect.tolerance! * 1.25)} />
+        <Button label="Done" kind="primary" style={{ flex: 1 }} onPress={() => setDetect(null)} />
+      </View>
+    </>
+  ) : (
     <>
       <Text style={s.panelTitle}>
         {map.edges.length ? `${map.edges.length} path segments` : 'Trace the walkways'}
@@ -371,6 +536,12 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         Tap along a walkway to draw it. Tap an existing point to continue from it or to join two paths; tap a line to
         add a junction there.
       </Text>
+      <Button label="Detect from picture" kind="primary" style={{ marginTop: 8 }}
+        onPress={() => {
+          const go = () => { setSelected(null); setDetect({ colours: [] }); };
+          if (map.edges.length) confirm('Replace the current paths?', 'Detection redraws the whole path network from the picture.', 'Replace', go);
+          else go();
+        }} />
       <View style={[s.row, { marginTop: 8 }]}>
         <Button label="Finish line" disabled={!selected} style={{ flex: 1 }} onPress={() => setSelected(null)} />
         <Button label="Delete point" kind="danger" disabled={!selected} style={{ flex: 1 }}
@@ -410,7 +581,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         <View style={s.tabs}>
           {MODES.map((m) => (
             <Pressable key={m.id} style={[s.tab, mode === m.id && s.tabOn]}
-              onPress={() => { setMode(m.id); setTapped(null); setPending(null); setSelected(null); }}>
+              onPress={() => { setMode(m.id); setTapped(null); setPending(null); setSelected(null); setDetect(null); setCandidate(null); setAveraging(0); }}>
               <Text style={[s.tabText, mode === m.id && s.tabTextOn]}>{m.label}</Text>
             </Pressable>
           ))}
@@ -421,6 +592,11 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         <MapCanvas ref={canvas} uri={imageUri(map)} width={map.width} height={map.height} onTap={onTap}>
           {overlay}
         </MapCanvas>
+        {busy && (
+          <View style={s.busy}>
+            <Text style={s.busyText}>{busy}</Text>
+          </View>
+        )}
         {userPx && !offMap && (
           <Pressable accessibilityLabel="Centre on my position" style={s.locate}
             onPress={() => canvas.current?.centerOn(userPx, 2)}>
@@ -434,6 +610,9 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         <View style={[s.row, s.status]}>
           <Text style={[s.hint, { flex: 1, marginTop: 0 }]}>{positionLine}</Text>
           {manualPx && <Button label="Use GPS" onPress={() => setManualPx(null)} />}
+          {!manualPx && !!georef && map.edges.length > 0 && (
+            <Button label={`Snap to paths: ${snap ? 'on' : 'off'}`} onPress={() => setSnap(!snap)} />
+          )}
         </View>
       </View>
     </KeyboardAvoidingView>
@@ -455,6 +634,11 @@ const s = StyleSheet.create({
     position: 'absolute', right: 12, bottom: 12, width: 48, height: 48, borderRadius: 24,
     backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line, alignItems: 'center', justifyContent: 'center',
   },
+  busy: {
+    position: 'absolute', left: 12, right: 68, top: 12, minHeight: 44, borderRadius: 10, paddingHorizontal: 14,
+    backgroundColor: 'rgba(31,41,51,0.92)', justifyContent: 'center',
+  },
+  busyText: { color: '#fff', fontSize: 14, fontWeight: '600' },
   locateText: { fontSize: 24, color: colors.accent, lineHeight: 28 },
   panel: { backgroundColor: colors.card, paddingHorizontal: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.line },
   panelTitle: { fontSize: 16, fontWeight: '700', color: colors.ink, marginBottom: 6 },
