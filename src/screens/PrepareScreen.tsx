@@ -173,7 +173,7 @@ export function PrepareScreen(props: {
             ? 'Even lighting removes shade and dimness. Restore colours brings back a faded or yellowed map.'
             : shape === 'corners'
               ? 'The corners are crossed over. Keep them in order: top-left, top-right, bottom-right, bottom-left.'
-              : 'Those five points do not lie on an oval. Spread them round the rim.'}
+              : 'Those five points do not lie on one ellipse. Spread them round the rim.'}
         </Text>
         <View style={[s.row, { marginTop: 10 }]}>
           <Button label="Cancel" style={{ flex: 1 }} onPress={props.onCancel} />

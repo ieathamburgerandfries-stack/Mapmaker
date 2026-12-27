@@ -14,7 +14,9 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | --- | --- |
 | Pictures of maps and floor plans | Take a photo or choose one. Each map is tagged *Outdoor map* or *Floor plan*. |
 | Angled photos | **Corners**: drag four handles onto the map's corners. **Circle**: for maps drawn inside a circle, drag five handles onto its rim and the picture is stretched until round. |
-| Shade, dim light, fading | **Even lighting** flattens shade and dimness; **Restore colours** undoes fading and colour cast. |
+| Glare and reflections | **2nd photo: remove glare**: add the same map shot from another angle. The photos are lined up automatically and, where they disagree, the darker one is kept, since reflections only ever add light. |
+| Big maps from close-ups | **Next photo: extend map**: add an overlapping photo; it is matched and joined on. Repeat for more. |
+| Shade, dim light, fading | **Even lighting** flattens shade and dimness and brings the paper back to white; **Restore colours** undoes fading and colour cast. |
 | Live position and facing direction | **Calibrate** ties the picture to the world: by pins, by the map's own north arrow + scale bar + one pin, or automatically against real path data. |
 | "You are here" | The photo's location (from its EXIF tag, or the phone's position when taken in-app) can be dropped on the marker as a pin in one tap. |
 | Walkway detection | **Paths → Detect from picture**: tap a walkway or pick its colour from swatches of the picture's main colours. Lettering and filled areas in the same colour are left out by line thickness. |
@@ -116,7 +118,7 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 - **Picture processing runs in JavaScript.** Straightening a large photo can take several seconds on a
   phone; pictures are reduced to 1400 px on the long side when straightened or restored.
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Not yet run on a physical device.** The logic is unit-tested (41 tests, including detection on
+- **Not yet run on a physical device.** The logic is unit-tested (45 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and every flow has been driven in a
   browser with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing on a phone still need a device.
@@ -131,6 +133,7 @@ src/lib/                     pure logic, no React (unit-tested)
   georef.ts                  fit picture <-> world from control points (least squares)
   raster.ts                  lighting, colours, palette, walkway detection, gap bridging
   homography.ts              perspective correction, circle (ellipse) correction
+  match.ts                   lining up two photos (ORB-style features + RANSAC), glare removal, stitching
   align.ts                   automatic alignment against OpenStreetMap footpaths
   osm.ts                     reference paths: OpenStreetMap (Overpass), NParks (data.gov.sg); photo location
   filter.ts                  GPS smoothing, facing direction, pin averaging

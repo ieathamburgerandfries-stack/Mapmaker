@@ -4,7 +4,9 @@ import React, { useState } from 'react';
 import { FlatList, Image, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { loadPixels, savePixels } from '../imageio';
 import { fitGeoRef } from '../lib/georef';
+import { register, removeGlare, stitch } from '../lib/match';
 import { exifLocation } from '../lib/osm';
 import type { LatLng, MapDoc, MapKind } from '../lib/types';
 import { addMap, imageUri, importImage, newId, removeMap, useMaps } from '../store';
@@ -58,6 +60,45 @@ export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
       setDraft({ uri: a.uri, ...size, name: `Map ${maps.length + 1}`, kind: 'outdoor', takenAt });
     } catch (e) {
       notify('Could not open that picture', String((e as Error)?.message ?? e));
+    }
+  }
+
+  /** The picture as it currently stands for the map being added: the prepared version if there is one. */
+  const current = (d: Draft) =>
+    d.prepared
+      ? { uri: imageUri({ image: d.prepared.image } as MapDoc), width: d.prepared.width, height: d.prepared.height }
+      : { uri: d.uri, width: d.width, height: d.height };
+
+  /**
+   * Brings in a second photo of the same map. 'glare': same view from another angle, used to
+   * cancel reflections. 'extend': an overlapping neighbour, joined on to make a bigger map.
+   */
+  async function addPhoto(mode: 'glare' | 'extend') {
+    if (!draft) return;
+    try {
+      const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
+      if (res.canceled || !res.assets?.[0]) return;
+      setBusy(true);
+      const b = res.assets[0];
+      const bs = await imageSize(b.uri).catch(() => ({ width: b.width, height: b.height }));
+      const cur = current(draft);
+      const A = (await loadPixels(cur.uri, cur.width, cur.height, 1400)).raster;
+      const B = (await loadPixels(b.uri, bs.width, bs.height, 1400)).raster;
+      const reg = register(A, B);
+      if (!reg || reg.inliers < 15) {
+        return notify(
+          'Could not match the two photos',
+          mode === 'glare'
+            ? 'They need to show the same map. Take the second from a different angle but a similar distance.'
+            : 'They need to overlap by about a third, at a similar distance from the map.',
+        );
+      }
+      const out = mode === 'glare' ? removeGlare(A, B, reg) : stitch(A, B, reg);
+      setDraft({ ...draft, prepared: { image: await savePixels(out, newId()), width: out.w, height: out.h } });
+    } catch (e) {
+      notify('Could not combine the photos', String((e as Error)?.message ?? e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -147,7 +188,7 @@ export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
       <Modal visible={!!draft && preparing} animationType="slide" onRequestClose={() => setPreparing(false)}>
         {draft && (
           <PrepareScreen
-            uri={draft.uri} width={draft.width} height={draft.height}
+            {...current(draft)}
             onCancel={() => setPreparing(false)}
             onDone={(prepared) => { setDraft({ ...draft, prepared }); setPreparing(false); }}
           />
@@ -163,8 +204,17 @@ export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
                 source={{ uri: draft.prepared ? imageUri({ image: draft.prepared.image } as MapDoc) : draft.uri }}
                 style={s.preview} resizeMode="contain" />
               <Button
-                label={draft.prepared ? 'Straightened / restored ✓  (redo)' : 'Straighten or restore colours…'}
+                label={draft.prepared ? 'Straighten or restore again…' : 'Straighten or restore colours…'}
                 onPress={() => setPreparing(true)} style={{ marginTop: 8 }} />
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                <Button label="2nd photo: remove glare" disabled={busy} onPress={() => addPhoto('glare')} style={{ flex: 1 }} />
+                <Button label="Next photo: extend map" disabled={busy} onPress={() => addPhoto('extend')} style={{ flex: 1 }} />
+              </View>
+              <Text style={s.cardMeta}>
+                {busy
+                  ? 'Working on the pictures…'
+                  : 'Glare: add the same map shot from another angle. Extend: add an overlapping close-up; repeat for more.'}
+              </Text>
               <Text style={s.label}>Name</Text>
               <TextInput
                 style={s.input}

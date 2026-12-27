@@ -37,7 +37,7 @@ export function sampleColour(r: Raster, x: number, y: number, radius = 5): RGB {
  * Evens out lighting: shade from a tree, a dim evening, one side brighter than
  * the other. The picture is divided into a coarse grid; the brightest tones in
  * each cell are taken to be the map's paper, and every pixel is scaled so the
- * paper comes out equally bright everywhere. Sharp reflections (a building or
+ * paper comes out equally bright, and white, everywhere. Sharp reflections (a building or
  * branches mirrored in the glass) are not removed: a single photo cannot tell
  * them from print.
  */
@@ -45,34 +45,34 @@ export function evenLighting(r: Raster): Raster {
   const cells = 8;
   const size = Math.max(8, Math.ceil(Math.max(r.w, r.h) / cells));
   const gw = Math.ceil(r.w / size), gh = Math.ceil(r.h / size);
-  const paper = new Float32Array(gw * gh);
+  // Brightness of the paper in each cell, per colour channel. A map is printed on white, so
+  // scaling each channel until the paper reads white also removes any tint (blue sky in the
+  // glass, yellowing) along with the shade.
+  const paper = [0, 1, 2].map(() => new Float32Array(gw * gh));
   for (let gy = 0; gy < gh; gy++)
-    for (let gx = 0; gx < gw; gx++) {
-      const hist = new Uint32Array(256);
-      let n = 0;
-      for (let y = gy * size; y < Math.min(r.h, (gy + 1) * size); y += 2)
-        for (let x = gx * size; x < Math.min(r.w, (gx + 1) * size); x += 2) {
-          const i = (y * r.w + x) * 4;
-          hist[Math.round(0.299 * r.data[i] + 0.587 * r.data[i + 1] + 0.114 * r.data[i + 2])]++;
-          n++;
-        }
-      let acc = 0, v = 255;
-      for (; v > 0 && acc + hist[v] < n * 0.1; v--) acc += hist[v];
-      paper[gy * gw + gx] = Math.max(v, 24);
-    }
-  const sorted = Array.from(paper).sort((a, b) => a - b);
-  const target = sorted[Math.floor(sorted.length * 0.75)];
+    for (let gx = 0; gx < gw; gx++)
+      for (let c = 0; c < 3; c++) {
+        const hist = new Uint32Array(256);
+        let n = 0;
+        for (let y = gy * size; y < Math.min(r.h, (gy + 1) * size); y += 2)
+          for (let x = gx * size; x < Math.min(r.w, (gx + 1) * size); x += 2) { hist[r.data[(y * r.w + x) * 4 + c]]++; n++; }
+        let acc = 0, v = 255;
+        for (; v > 0 && acc + hist[v] < n * 0.1; v--) acc += hist[v];
+        paper[c][gy * gw + gx] = Math.max(v, 24);
+      }
+  const target = 245;
   const out = new Uint8ClampedArray(r.data.length);
   for (let y = 0; y < r.h; y++) {
     const fy = Math.min(gh - 1, Math.max(0, y / size - 0.5)), y0 = Math.floor(fy), y1 = Math.min(gh - 1, y0 + 1), ay = fy - y0;
     for (let x = 0; x < r.w; x++) {
       const fx = Math.min(gw - 1, Math.max(0, x / size - 0.5)), x0 = Math.floor(fx), x1 = Math.min(gw - 1, x0 + 1), ax = fx - x0;
-      const here =
-        (paper[y0 * gw + x0] * (1 - ax) + paper[y0 * gw + x1] * ax) * (1 - ay) +
-        (paper[y1 * gw + x0] * (1 - ax) + paper[y1 * gw + x1] * ax) * ay;
-      const gain = Math.min(3, Math.max(0.5, target / here));
       const i = (y * r.w + x) * 4;
-      out[i] = r.data[i] * gain; out[i + 1] = r.data[i + 1] * gain; out[i + 2] = r.data[i + 2] * gain; out[i + 3] = 255;
+      for (let c = 0; c < 3; c++) {
+        const p = paper[c];
+        const here = (p[y0 * gw + x0] * (1 - ax) + p[y0 * gw + x1] * ax) * (1 - ay) + (p[y1 * gw + x0] * (1 - ax) + p[y1 * gw + x1] * ax) * ay;
+        out[i + c] = r.data[i + c] * Math.min(4, Math.max(0.5, target / here));
+      }
+      out[i + 3] = 255;
     }
   }
   return { w: r.w, h: r.h, data: out };

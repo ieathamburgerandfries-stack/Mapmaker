@@ -75,14 +75,41 @@ export function straighten(src: Raster, quad: Px[], size = rectifiedSize(quad)):
   return back ? warp(src, back, w, h) : null;
 }
 
+/** Inverse of a projective transform. */
+export function invertH(h: H): H {
+  const [a, b, c, d, e, f, g, i, j] = h;
+  const A = e * j - f * i, B = -(d * j - f * g), C = d * i - e * g;
+  const det = a * A + b * B + c * C;
+  return [A, -(b * j - c * i), b * f - c * e, B, a * j - c * g, -(a * f - c * d), C, -(a * i - b * g), a * e - b * d].map((v) => v / det);
+}
+
+/** Least-squares projective transform through many point pairs (four or more). */
+export function homographyLsq(from: Px[], to: Px[]): H | null {
+  if (from.length < 4) return null;
+  const N = Array.from({ length: 8 }, () => new Array(8).fill(0)), rhs = new Array(8).fill(0);
+  const add = (row: number[], v: number) => { for (let i = 0; i < 8; i++) { rhs[i] += row[i] * v; for (let k = 0; k < 8; k++) N[i][k] += row[i] * row[k]; } };
+  for (let i = 0; i < from.length; i++) {
+    const { x, y } = from[i], { x: u, y: v } = to[i];
+    add([x, y, 1, 0, 0, 0, -u * x, -u * y], u);
+    add([0, 0, 0, x, y, 1, -v * x, -v * y], v);
+  }
+  const h = solve(N, rhs);
+  return h ? [...h, 1] : null;
+}
+
 /** Builds a w x h picture where each output pixel takes its colour from `back`(pixel) in `src` (bilinear). */
-export function warp(src: Raster, back: H, w: number, h: number): Raster {
+export function warp(src: Raster, back: H, w: number, h: number, clamp = true): Raster {
   const out = new Uint8ClampedArray(w * h * 4);
   const s = src.data, sw = src.w, sh = src.h;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const px = x + 0.5, py = y + 0.5;
       const ww = back[6] * px + back[7] * py + back[8];
+      if (!clamp) {
+        // Leave pixels that fall outside the source transparent (alpha 0) so callers know they are empty.
+        const ux = (back[0] * px + back[1] * py + back[2]) / ww, uy = (back[3] * px + back[4] * py + back[5]) / ww;
+        if (!(ww > 0) || ux < 0.5 || uy < 0.5 || ux > sw - 0.5 || uy > sh - 0.5) continue;
+      }
       const fx = Math.min(sw - 1.001, Math.max(0, (back[0] * px + back[1] * py + back[2]) / ww - 0.5));
       const fy = Math.min(sh - 1.001, Math.max(0, (back[3] * px + back[4] * py + back[5]) / ww - 0.5));
       const x0 = fx | 0, y0 = fy | 0, ax = fx - x0, ay = fy - y0;
@@ -147,4 +174,41 @@ export function unsquash(src: Raster, e: Ellipse): Raster {
   const i = [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det];
   // Back: output pixel -> source pixel.
   return warp(src, [i[0], i[1], i[0] * minX + i[1] * minY + e.cx, i[2], i[3], i[2] * minX + i[3] * minY + e.cy, 0, 0, 1], w, h);
+}
+
+/**
+ * Finds the map's circular border automatically. `on(x, y)` says whether a
+ * pixel belongs to the border (for example: matches the colour the user tapped
+ * on the rim). Random sets of five border pixels each propose an ellipse; the
+ * proposal that the most border pixels lie on, all the way round, wins (RANSAC).
+ */
+export function findEllipse(w: number, h: number, on: (x: number, y: number) => boolean): Ellipse | null {
+  const pts: Px[] = [];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (on(x, y)) pts.push({ x, y });
+  if (pts.length < 40) return null;
+  let seed = 4242;
+  const rnd = (n: number) => Math.floor(((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x80000000) * n);
+  const some = pts.length > 2500 ? Array.from({ length: 2500 }, () => pts[rnd(pts.length)]) : pts;
+  const score = (e: Ellipse, list: Px[]) => {
+    const c = Math.cos(e.angle), s = Math.sin(e.angle), tol = Math.max(1.5, e.b * 0.012);
+    const sectors = new Uint8Array(36);
+    const hits: Px[] = [];
+    for (const p of list) {
+      const u = (c * (p.x - e.cx) + s * (p.y - e.cy)) / e.a, v = (-s * (p.x - e.cx) + c * (p.y - e.cy)) / e.b;
+      if (Math.abs(Math.hypot(u, v) - 1) * e.b < tol) { hits.push(p); sectors[Math.floor(((Math.atan2(v, u) + Math.PI) / (2 * Math.PI)) * 35.999)] = 1; }
+    }
+    const round = sectors.reduce((t, v) => t + v, 0) / 36; // how much of the way round is covered
+    return { value: hits.length * round * round, hits, round };
+  };
+  let best: { e: Ellipse; value: number; hits: Px[]; round: number } | null = null;
+  for (let it = 0; it < 1200; it++) {
+    const five = Array.from({ length: 5 }, () => some[rnd(some.length)]);
+    const e = fitEllipse(five);
+    if (!e || e.a / e.b > 3 || e.b < Math.min(w, h) * 0.12 || e.a > Math.max(w, h)) continue;
+    const sc = score(e, some);
+    if (!best || sc.value > best.value) best = { e, ...sc };
+  }
+  if (!best || best.round < 0.5) return null;
+  const refit = fitEllipse(best.hits);
+  return refit && score(refit, some).value >= best.value * 0.9 ? refit : best.e;
 }

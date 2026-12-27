@@ -562,8 +562,8 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
             : 'Pins are too close together'}
       </Text>
       <Text style={s.hint}>
-        Tap a spot on the map you can find in real life (an entrance, a junction), then stand there or paste its
-        coordinates. Two pins far apart are enough; four or more, spread out, correct for a distorted drawing.
+        On a sign, zoom in and read three things: the north arrow, the scale bar, and the &quot;You are here&quot; marker
+        (tap it to pin it). Otherwise tap a spot you can find in real life, then stand there or paste its coordinates. Two pins far apart are enough; four or more, spread out, correct for a distorted drawing.
         {georef && map.controlPoints.length > 1 && spread < 50 ? ` Your pins are only ${Math.round(spread)} m apart: spread them out for a steadier fit.` : ''}
       </Text>
       {map.controlPoints.length > 0 && (

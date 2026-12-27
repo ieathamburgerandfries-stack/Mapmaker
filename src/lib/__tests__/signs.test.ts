@@ -6,7 +6,7 @@ import jpeg from 'jpeg-js';
 import { alignToOsm } from '../align';
 import { haversine, offset } from '../geo';
 import { fitGeoRef, geoToPx, pxToGeo } from '../georef';
-import { fitEllipse, unsquash } from '../homography';
+import { findEllipse, fitEllipse, unsquash } from '../homography';
 import { exifLocation, inSingapore, overpassQuery, parseGeoJsonLines } from '../osm';
 import { detectWalkways, evenLighting, palette, Raster, sampleColour } from '../raster';
 
@@ -29,6 +29,24 @@ describe('circle correction', () => {
     expect(Math.abs(Math.sin(e.angle - 0.4))).toBeLessThan(1e-6); // same axis (direction sign is arbitrary)
     expect(fitEllipse(pts.slice(0, 4))).toBeNull();
     expect(fitEllipse([0, 1, 2, 3, 4, 5].map((i) => ({ x: i, y: 2 * i })))).toBeNull(); // a straight line
+  });
+
+  test('finds a bold circular border on its own, ignoring other marks in the same colour', () => {
+    const w = 400, h = 300, on = new Uint8Array(w * h);
+    for (let t = 0; t < 2 * Math.PI; t += 0.004) { // a tilted ring, 2 px thick, with a gap
+      if (t > 1 && t < 1.5) continue;
+      for (const k of [0, 1]) {
+        const x = 200 + (110 + k) * Math.cos(0.35) * Math.cos(t) - (70 + k) * Math.sin(0.35) * Math.sin(t);
+        const y = 150 + (110 + k) * Math.sin(0.35) * Math.cos(t) + (70 + k) * Math.cos(0.35) * Math.sin(t);
+        on[Math.round(y) * w + Math.round(x)] = 1;
+      }
+    }
+    for (let x = 20; x < 380; x++) on[40 * w + x] = 1; // a line of the same colour
+    for (let i = 0; i < 300; i++) on[((i * 7919) % (w * h))] = 1; // specks
+    const e = findEllipse(w, h, (x, y) => on[y * w + x] === 1)!;
+    expect(e.cx).toBeCloseTo(200, -1); expect(e.cy).toBeCloseTo(150, -1);
+    expect(Math.abs(e.a - 110)).toBeLessThan(4); expect(Math.abs(e.b - 70)).toBeLessThan(4);
+    expect(findEllipse(w, h, (x, y) => y === 40 && x > 20)).toBeNull();
   });
 
   test('a squashed picture comes back to its true proportions', () => {
