@@ -1,0 +1,472 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BackHandler,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Circle, G, Line, Path, Polyline, Text as SvgText } from 'react-native-svg';
+
+import { MapCanvas, MapCanvasHandle } from '../components/MapCanvas';
+import { useLocation } from '../hooks/useLocation';
+import { formatDistance, formatWalkTime, offset, parseLatLng } from '../lib/geo';
+import { controlSpread, fitGeoRef, geoToPx, pxToGeo } from '../lib/georef';
+import { dist, progressAlong } from '../lib/polyline';
+import { findRoute, Route, snapToNetwork } from '../lib/routing';
+import type { LatLng, MapDoc, Px } from '../lib/types';
+import { imageUri, newId, updateMap } from '../store';
+import { Button, colors, confirm, notify } from '../ui';
+
+type Mode = 'navigate' | 'calibrate' | 'paths';
+const MODES: { id: Mode; label: string }[] = [
+  { id: 'navigate', label: 'Navigate' },
+  { id: 'calibrate', label: 'Calibrate' },
+  { id: 'paths', label: 'Paths' },
+];
+
+/** Finger-sized hit radius, in screen pixels. */
+const HIT = 22;
+const pts = (a: Px[]) => a.map((p) => `${p.x},${p.y}`).join(' ');
+
+export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) {
+  const insets = useSafeAreaInsets();
+  const canvas = useRef<MapCanvasHandle>(null);
+  const loc = useLocation();
+  const [mode, setMode] = useState<Mode>('navigate');
+
+  // Navigate
+  const [tapped, setTapped] = useState<Px | null>(null);
+  const [manualPx, setManualPx] = useState<Px | null>(null);
+  // A route is planned from `from` (where the user was when it was requested or last re-planned) to `dest`.
+  const [nav, setNav] = useState<{ from: Px; dest: Px } | null>(null);
+  const hint = useRef<{ route: Route; along: number } | null>(null);
+  // Calibrate
+  const [pending, setPending] = useState<Px | null>(null);
+  const [coordText, setCoordText] = useState('');
+  // Paths
+  const [selected, setSelected] = useState<string | null>(null);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => (onBack(), true));
+    return () => sub.remove();
+  }, [onBack]);
+
+  const edit = (change: (m: MapDoc) => MapDoc) => updateMap(map.id, change);
+  const diag = Math.hypot(map.width, map.height);
+
+  // ---- Where is the user on the picture? ---------------------------------
+  const georef = useMemo(() => fitGeoRef(map.controlPoints), [map.controlPoints]);
+  const mPerPx = georef?.metersPerPx ?? null;
+  const gpsPx = georef && loc.coords ? geoToPx(georef, loc.coords) : null;
+  const userPx = manualPx ?? gpsPx;
+  const margin = 0.1 * Math.max(map.width, map.height);
+  const offMap =
+    !manualPx && !!gpsPx &&
+    (gpsPx.x < -margin || gpsPx.y < -margin || gpsPx.x > map.width + margin || gpsPx.y > map.height + margin);
+
+  // Compass bearing -> direction on the picture: see where a point 10 m ahead lands.
+  const facing = useMemo(() => {
+    if (!georef || !userPx || loc.heading === null) return null;
+    const here: LatLng = manualPx ? pxToGeo(georef, manualPx) : loc.coords!;
+    const ahead = geoToPx(georef, offset(here, loc.heading, 10));
+    return Math.atan2(ahead.y - userPx.y, ahead.x - userPx.x);
+  }, [georef, userPx, manualPx, loc.heading, loc.coords]);
+
+  // ---- Route and progress ------------------------------------------------
+  // Derived, so editing the paths while navigating re-plans on the new network automatically.
+  const route = useMemo(
+    () => (nav ? findRoute(map.nodes, map.edges, nav.from, nav.dest) : null),
+    [nav, map.nodes, map.edges],
+  );
+  const progress = useMemo(() => {
+    if (!route || !userPx) return null;
+    // The previous position along the route only helps if it was measured on this same route.
+    // Reading the ref here is deliberate: it is a "last result" cache that only steadies the
+    // marker where the route doubles back, and never needs to trigger a render by itself.
+    /* eslint-disable react-hooks/refs */
+    const prev = hint.current?.route === route ? hint.current.along : undefined;
+    return progressAlong(route.points, userPx, prev);
+    /* eslint-enable react-hooks/refs */
+  }, [route, userPx]);
+  useEffect(() => {
+    hint.current = route && progress ? { route, along: progress.along } : null;
+  }, [route, progress]);
+
+  const offLimit = mPerPx ? (15 + (manualPx ? 0 : loc.coords?.accuracy ?? 0)) / mPerPx : 0.04 * diag;
+  const arriveLimit = mPerPx ? 8 / mPerPx : 0.015 * diag;
+  const remainingPx = progress ? progress.total - progress.along : 0;
+  const arrived = !!progress && remainingPx < arriveLimit && progress.off < offLimit;
+
+  // Wandered off the route: plan again from where the user actually is. The new route
+  // starts at the user, so it is never off-route itself and this cannot loop.
+  const strayed = !!nav && !!progress && !!userPx && progress.off > offLimit;
+  if (strayed && nav && userPx) setNav({ from: userPx, dest: nav.dest });
+
+  function startRoute(dest: Px) {
+    if (!userPx) {
+      return notify(
+        'Where are you?',
+        'Routemaker does not know your position on this map yet. Calibrate the map, or tap where you are and choose "I\'m here".',
+      );
+    }
+    setNav({ from: userPx, dest });
+    setTapped(null);
+  }
+
+  // ---- Taps --------------------------------------------------------------
+  function onTap(p: Px, k: number) {
+    if (mode === 'navigate') return setTapped(p);
+    if (mode === 'calibrate') {
+      setCoordText('');
+      return setPending(p);
+    }
+    // Paths: tap a point to select it, tap a line to add a junction on it, tap empty map to extend.
+    const r = HIT * k;
+    const near = map.nodes
+      .map((n) => ({ n, d: dist(n, p) }))
+      .filter((x) => x.d <= r)
+      .sort((a, b) => a.d - b.d)[0]?.n;
+    const linked = (a: string, b: string) =>
+      map.edges.some((e) => (e.a === a && e.b === b) || (e.a === b && e.b === a));
+
+    if (near) {
+      if (near.id === selected) return setSelected(null);
+      if (selected && !linked(selected, near.id)) {
+        edit((m) => ({ ...m, edges: [...m.edges, { a: selected, b: near.id }] }));
+      }
+      return setSelected(near.id);
+    }
+    const id = newId();
+    const snap = snapToNetwork(map.nodes, map.edges, p);
+    if (snap && snap.d <= r) {
+      const cut = map.edges[snap.edge];
+      edit((m) => ({
+        ...m,
+        nodes: [...m.nodes, { id, ...snap.point }],
+        edges: [
+          ...m.edges.filter((e) => e !== cut),
+          { a: cut.a, b: id },
+          { a: id, b: cut.b },
+          ...(selected && selected !== cut.a && selected !== cut.b ? [{ a: selected, b: id }] : []),
+        ],
+      }));
+    } else {
+      edit((m) => ({
+        ...m,
+        nodes: [...m.nodes, { id, x: p.x, y: p.y }],
+        edges: selected ? [...m.edges, { a: selected, b: id }] : m.edges,
+      }));
+    }
+    setSelected(id);
+  }
+
+  function addPin(geo: LatLng) {
+    if (!pending) return;
+    edit((m) => ({ ...m, controlPoints: [...m.controlPoints, { id: newId(), px: pending, geo }] }));
+    setPending(null);
+    setCoordText('');
+  }
+
+  // ---- Drawing -----------------------------------------------------------
+  const nodeById = useMemo(() => new Map(map.nodes.map((n) => [n.id, n])), [map.nodes]);
+  const overlay = (k: number) => (
+    <>
+      {/* Path network: bold while editing, a faint hint otherwise */}
+      <G opacity={mode === 'paths' ? 1 : 0.35}>
+        {map.edges.map((e, i) => {
+          const a = nodeById.get(e.a), b = nodeById.get(e.b);
+          return a && b ? (
+            <Line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={colors.path}
+              strokeWidth={(mode === 'paths' ? 4 : 2.5) * k} strokeLinecap="round" />
+          ) : null;
+        })}
+      </G>
+      {mode === 'paths' &&
+        map.nodes.map((n) => (
+          <Circle key={n.id} cx={n.x} cy={n.y} r={(n.id === selected ? 9 : 6) * k}
+            fill={n.id === selected ? colors.path : '#fff'} stroke={n.id === selected ? '#fff' : colors.path}
+            strokeWidth={2.5 * k} />
+        ))}
+
+      {/* Route: walked part grey, the rest blue */}
+      {nav && route && (
+        <>
+          <Polyline points={pts(route.points)} fill="none" stroke="#fff" strokeWidth={9 * k}
+            strokeLinejoin="round" strokeLinecap="round" />
+          <Polyline points={pts(progress?.remaining ?? route.points)} fill="none" stroke={colors.accent}
+            strokeWidth={5.5 * k} strokeLinejoin="round" strokeLinecap="round"
+            strokeDasharray={route.viaNetwork ? undefined : `${1 * k} ${10 * k}`} />
+          {progress && (
+            <Polyline points={pts(progress.done)} fill="none" stroke="#98a2b3" strokeWidth={5.5 * k}
+              strokeLinejoin="round" strokeLinecap="round" />
+          )}
+          <Circle cx={nav.dest.x} cy={nav.dest.y} r={9 * k} fill={colors.danger} stroke="#fff" strokeWidth={3 * k} />
+        </>
+      )}
+
+      {/* Calibration pins */}
+      {mode === 'calibrate' &&
+        map.controlPoints.map((c, i) => (
+          <G key={c.id}>
+            <Circle cx={c.px.x} cy={c.px.y} r={11 * k} fill={colors.ok} stroke="#fff" strokeWidth={2.5 * k} />
+            <SvgText x={c.px.x} y={c.px.y + 4.5 * k} fontSize={13 * k} fontWeight="700" fill="#fff" textAnchor="middle">
+              {i + 1}
+            </SvgText>
+          </G>
+        ))}
+      {mode === 'calibrate' && pending && (
+        <Circle cx={pending.x} cy={pending.y} r={11 * k} fill="none" stroke={colors.ok} strokeWidth={3 * k}
+          strokeDasharray={`${4 * k} ${3 * k}`} />
+      )}
+      {mode === 'navigate' && tapped && (
+        <Circle cx={tapped.x} cy={tapped.y} r={8 * k} fill="#fff" stroke={colors.ink} strokeWidth={3 * k} />
+      )}
+
+      {/* The user: accuracy halo, facing cone, dot */}
+      {userPx && !offMap && (
+        <G>
+          {!manualPx && mPerPx && loc.coords?.accuracy ? (
+            <Circle cx={userPx.x} cy={userPx.y} r={Math.max(loc.coords.accuracy / mPerPx, 10 * k)}
+              fill={colors.accent} opacity={0.14} />
+          ) : null}
+          {facing !== null && (
+            <Path
+              d={`M ${userPx.x} ${userPx.y} L ${userPx.x + 38 * k * Math.cos(facing - 0.42)} ${userPx.y + 38 * k * Math.sin(facing - 0.42)} A ${38 * k} ${38 * k} 0 0 1 ${userPx.x + 38 * k * Math.cos(facing + 0.42)} ${userPx.y + 38 * k * Math.sin(facing + 0.42)} Z`}
+              fill={colors.accent} opacity={0.4} />
+          )}
+          <Circle cx={userPx.x} cy={userPx.y} r={8.5 * k} fill={colors.accent} stroke="#fff" strokeWidth={3 * k} />
+        </G>
+      )}
+    </>
+  );
+
+  // ---- Panels ------------------------------------------------------------
+  const acc = loc.coords?.accuracy != null ? `±${Math.round(loc.coords.accuracy)} m` : '';
+  const positionLine = manualPx
+    ? 'Position set by hand.'
+    : loc.status === 'denied'
+      ? 'Location permission is off. Turn it on in Settings, or tap where you are and choose "I\'m here".'
+      : loc.status === 'unavailable'
+        ? 'Location is not available on this device. Tap where you are and choose "I\'m here".'
+        : !georef
+          ? 'Not calibrated yet. Add 2 pins under Calibrate to see your GPS position, or tap where you are and choose "I\'m here".'
+          : !loc.coords
+            ? 'Waiting for GPS…'
+            : offMap
+              ? `GPS ${acc} puts you outside this map.`
+              : `GPS ${acc}`;
+
+  const navigatePanel = tapped ? (
+    <>
+      <Text style={s.panelTitle}>Selected point</Text>
+      <View style={s.row}>
+        <Button label="Route here" kind="primary" style={{ flex: 1 }} onPress={() => startRoute(tapped)} />
+        <Button label="I'm here" style={{ flex: 1 }}
+          onPress={() => { setManualPx(tapped); setTapped(null); }} />
+        <Button label="Cancel" onPress={() => setTapped(null)} />
+      </View>
+      <Text style={s.hint}>&quot;I&apos;m here&quot; places you on the map by hand, for indoors or wherever GPS is poor.</Text>
+    </>
+  ) : nav && route && progress ? (
+    <>
+      <View style={s.row}>
+        <View style={{ flex: 1 }}>
+          <Text style={s.big}>
+            {arrived
+              ? 'You have arrived'
+              : mPerPx
+                ? `${formatDistance(remainingPx * mPerPx)} · ${formatWalkTime(remainingPx * mPerPx)}`
+                : `${Math.round((1 - progress.along / progress.total) * 100)}% to go`}
+          </Text>
+          <Text style={s.hint}>
+            {mPerPx
+              ? `${formatDistance(progress.along * mPerPx)} of ${formatDistance(progress.total * mPerPx)} walked`
+              : 'Calibrate the map to see distances'}
+            {route.viaNetwork ? '' : ' · straight line, no drawn path connects these points'}
+          </Text>
+        </View>
+        <Button label="End" kind="danger" onPress={() => setNav(null)} />
+      </View>
+      <View style={s.bar}>
+        <View style={[s.barFill, { width: `${Math.min(100, (progress.along / progress.total) * 100)}%` }]} />
+      </View>
+    </>
+  ) : (
+    <>
+      <Text style={s.panelTitle}>Tap the map to choose a destination</Text>
+      {map.kind === 'floorplan' && !manualPx && (
+        <Text style={s.hint}>GPS is usually weak indoors. If the dot drifts, tap where you are and choose &quot;I&apos;m here&quot;.</Text>
+      )}
+      {!map.edges.length && (
+        <Text style={s.hint}>No paths drawn yet, so routes will be straight lines. Trace the walkways under Paths.</Text>
+      )}
+    </>
+  );
+
+  const spread = controlSpread(map.controlPoints);
+  const calibratePanel = pending ? (
+    <>
+      <Text style={s.panelTitle}>Where is this spot in the real world?</Text>
+      <View style={s.row}>
+        <Button
+          kind="primary"
+          style={{ flex: 1 }}
+          disabled={!loc.coords}
+          label={loc.coords ? `I'm standing here (GPS ${acc})` : 'Waiting for GPS…'}
+          onPress={() => loc.coords && addPin({ lat: loc.coords.lat, lng: loc.coords.lng })}
+        />
+        <Button label="Cancel" onPress={() => setPending(null)} />
+      </View>
+      <View style={[s.row, { marginTop: 8 }]}>
+        <TextInput
+          style={s.input}
+          placeholder="or paste: 1.2540, 103.8238"
+          placeholderTextColor={colors.mute}
+          value={coordText}
+          onChangeText={setCoordText}
+          autoCapitalize="none"
+          autoCorrect={false}
+        />
+        <Button label="Save" disabled={!parseLatLng(coordText)} onPress={() => addPin(parseLatLng(coordText)!)} />
+      </View>
+    </>
+  ) : (
+    <>
+      <Text style={s.panelTitle}>
+        {georef
+          ? `Calibrated · 1 px ≈ ${georef.metersPerPx.toFixed(2)} m · pin error ±${georef.rmsMeters.toFixed(1)} m`
+          : map.controlPoints.length < 2
+            ? `${map.controlPoints.length} of 2 pins placed`
+            : 'Pins are too close together'}
+      </Text>
+      <Text style={s.hint}>
+        Tap a spot on the map you can find in real life (an entrance, a junction), then stand there or paste its
+        coordinates. Two pins far apart are enough; four or more, spread out, correct for a distorted drawing.
+        {georef && spread < 50 ? ` Your pins are only ${Math.round(spread)} m apart: spread them out for a steadier fit.` : ''}
+      </Text>
+      {map.controlPoints.length > 0 && (
+        <View style={[s.row, { flexWrap: 'wrap', marginTop: 8 }]}>
+          {map.controlPoints.map((c, i) => (
+            <Pressable key={c.id} style={s.chip}
+              onPress={() => edit((m) => ({ ...m, controlPoints: m.controlPoints.filter((x) => x.id !== c.id) }))}>
+              <Text style={s.chipText}>Pin {i + 1}  ✕</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+    </>
+  );
+
+  const pathsPanel = (
+    <>
+      <Text style={s.panelTitle}>
+        {map.edges.length ? `${map.edges.length} path segments` : 'Trace the walkways'}
+      </Text>
+      <Text style={s.hint}>
+        Tap along a walkway to draw it. Tap an existing point to continue from it or to join two paths; tap a line to
+        add a junction there.
+      </Text>
+      <View style={[s.row, { marginTop: 8 }]}>
+        <Button label="Finish line" disabled={!selected} style={{ flex: 1 }} onPress={() => setSelected(null)} />
+        <Button label="Delete point" kind="danger" disabled={!selected} style={{ flex: 1 }}
+          onPress={() => {
+            edit((m) => ({
+              ...m,
+              nodes: m.nodes.filter((n) => n.id !== selected),
+              edges: m.edges.filter((e) => e.a !== selected && e.b !== selected),
+            }));
+            setSelected(null);
+          }} />
+        <Button label="Clear all" disabled={!map.nodes.length}
+          onPress={() =>
+            confirm('Clear all paths?', 'Every path drawn on this map will be removed.', 'Clear', () => {
+              edit((m) => ({ ...m, nodes: [], edges: [] }));
+              setSelected(null);
+            })
+          } />
+      </View>
+    </>
+  );
+
+  return (
+    <KeyboardAvoidingView style={s.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <View style={[s.header, { paddingTop: insets.top + 6 }]}>
+        <View style={s.row}>
+          <Pressable accessibilityLabel="Back to maps" hitSlop={10} onPress={onBack}>
+            <Text style={s.back}>‹ Maps</Text>
+          </Pressable>
+          <TextInput
+            style={s.name}
+            value={map.name}
+            onChangeText={(name) => edit((m) => ({ ...m, name }))}
+            accessibilityLabel="Map name"
+          />
+        </View>
+        <View style={s.tabs}>
+          {MODES.map((m) => (
+            <Pressable key={m.id} style={[s.tab, mode === m.id && s.tabOn]}
+              onPress={() => { setMode(m.id); setTapped(null); setPending(null); setSelected(null); }}>
+              <Text style={[s.tabText, mode === m.id && s.tabTextOn]}>{m.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+
+      <View style={{ flex: 1 }}>
+        <MapCanvas ref={canvas} uri={imageUri(map)} width={map.width} height={map.height} onTap={onTap}>
+          {overlay}
+        </MapCanvas>
+        {userPx && !offMap && (
+          <Pressable accessibilityLabel="Centre on my position" style={s.locate}
+            onPress={() => canvas.current?.centerOn(userPx, 2)}>
+            <Text style={s.locateText}>◎</Text>
+          </Pressable>
+        )}
+      </View>
+
+      <View style={[s.panel, { paddingBottom: insets.bottom + 12 }]}>
+        {mode === 'navigate' ? navigatePanel : mode === 'calibrate' ? calibratePanel : pathsPanel}
+        <View style={[s.row, s.status]}>
+          <Text style={[s.hint, { flex: 1, marginTop: 0 }]}>{positionLine}</Text>
+          {manualPx && <Button label="Use GPS" onPress={() => setManualPx(null)} />}
+        </View>
+      </View>
+    </KeyboardAvoidingView>
+  );
+}
+
+const s = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.bg },
+  header: { backgroundColor: colors.card, paddingHorizontal: 12, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: colors.line },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  back: { fontSize: 16, color: colors.accent, fontWeight: '600', paddingVertical: 8, paddingRight: 4 },
+  name: { flex: 1, fontSize: 17, fontWeight: '700', color: colors.ink, minHeight: 40, paddingVertical: 4 },
+  tabs: { flexDirection: 'row', backgroundColor: colors.bg, borderRadius: 10, padding: 3, marginTop: 4 },
+  tab: { flex: 1, minHeight: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 8 },
+  tabOn: { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line },
+  tabText: { fontSize: 14, fontWeight: '600', color: colors.mute },
+  tabTextOn: { color: colors.ink },
+  locate: {
+    position: 'absolute', right: 12, bottom: 12, width: 48, height: 48, borderRadius: 24,
+    backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line, alignItems: 'center', justifyContent: 'center',
+  },
+  locateText: { fontSize: 24, color: colors.accent, lineHeight: 28 },
+  panel: { backgroundColor: colors.card, paddingHorizontal: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.line },
+  panelTitle: { fontSize: 16, fontWeight: '700', color: colors.ink, marginBottom: 6 },
+  big: { fontSize: 22, fontWeight: '700', color: colors.ink },
+  hint: { fontSize: 13, lineHeight: 18, color: colors.mute, marginTop: 4 },
+  bar: { height: 6, borderRadius: 3, backgroundColor: colors.line, marginTop: 10, overflow: 'hidden' },
+  barFill: { height: 6, backgroundColor: colors.accent },
+  status: { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.line },
+  input: {
+    flex: 1, minHeight: 44, borderWidth: 1, borderColor: colors.line, borderRadius: 10, paddingHorizontal: 12,
+    fontSize: 15, color: colors.ink,
+  },
+  chip: { paddingHorizontal: 12, minHeight: 36, justifyContent: 'center', borderRadius: 18, backgroundColor: colors.bg, borderWidth: 1, borderColor: colors.line },
+  chipText: { fontSize: 13, fontWeight: '600', color: colors.ink },
+});

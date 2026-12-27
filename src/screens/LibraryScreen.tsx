@@ -1,0 +1,192 @@
+import * as ImagePicker from 'expo-image-picker';
+import React, { useState } from 'react';
+import { FlatList, Image, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { fitGeoRef } from '../lib/georef';
+import type { MapDoc, MapKind } from '../lib/types';
+import { addMap, imageUri, importImage, newId, removeMap, useMaps } from '../store';
+import { Button, colors, confirm, notify } from '../ui';
+
+type Draft = { uri: string; width: number; height: number; name: string; kind: MapKind };
+
+const imageSize = (uri: string) =>
+  new Promise<{ width: number; height: number }>((resolve, reject) =>
+    Image.getSize(uri, (width, height) => resolve({ width, height }), reject),
+  );
+
+export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
+  const insets = useSafeAreaInsets();
+  const { maps, loaded } = useMaps();
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function pick(from: 'camera' | 'library') {
+    try {
+      if (from === 'camera') {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) return notify('Camera access needed', 'Allow camera access in Settings to photograph a map.');
+      }
+      const res =
+        from === 'camera'
+          ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.9 })
+          : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
+      if (res.canceled || !res.assets?.[0]) return;
+      const a = res.assets[0];
+      // Ask the image itself for its size: the picker's numbers ignore EXIF rotation on some phones.
+      const size = await imageSize(a.uri).catch(() => ({ width: a.width, height: a.height }));
+      setDraft({ uri: a.uri, ...size, name: `Map ${maps.length + 1}`, kind: 'outdoor' });
+    } catch (e) {
+      notify('Could not open that picture', String((e as Error)?.message ?? e));
+    }
+  }
+
+  async function save() {
+    if (!draft) return;
+    setBusy(true);
+    try {
+      const id = newId();
+      const doc: MapDoc = {
+        id,
+        name: draft.name.trim() || 'Untitled map',
+        kind: draft.kind,
+        image: await importImage(draft.uri, id),
+        width: draft.width,
+        height: draft.height,
+        controlPoints: [],
+        nodes: [],
+        edges: [],
+        createdAt: Date.now(),
+      };
+      addMap(doc);
+      setDraft(null);
+      onOpen(id);
+    } catch (e) {
+      notify('Could not save the map', String((e as Error)?.message ?? e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <View style={[s.screen, { paddingTop: insets.top }]}>
+      <View style={s.header}>
+        <Text style={s.title}>Routemaker</Text>
+        <Text style={s.sub}>Turn any map picture into a live map.</Text>
+      </View>
+
+      <FlatList
+        data={maps}
+        keyExtractor={(m) => m.id}
+        contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: 24 }}
+        ListEmptyComponent={
+          loaded ? (
+            <View style={s.empty}>
+              <Text style={s.emptyTitle}>No maps yet</Text>
+              <Text style={s.emptyText}>
+                Photograph a park map or a floor plan, or pick a picture you already have. Then pin two
+                places on it and Routemaker will show where you are.
+              </Text>
+            </View>
+          ) : undefined
+        }
+        renderItem={({ item }) => {
+          const calibrated = !!fitGeoRef(item.controlPoints);
+          return (
+            <Pressable style={s.card} onPress={() => onOpen(item.id)}>
+              <Image source={{ uri: imageUri(item) }} style={s.thumb} resizeMode="cover" />
+              <View style={{ flex: 1 }}>
+                <Text style={s.cardTitle} numberOfLines={1}>{item.name}</Text>
+                <Text style={s.cardMeta}>
+                  {item.kind === 'floorplan' ? 'Floor plan' : 'Outdoor map'} ·{' '}
+                  {calibrated ? 'Calibrated' : 'Not calibrated'} ·{' '}
+                  {item.edges.length ? `${item.edges.length} path segments` : 'No paths'}
+                </Text>
+              </View>
+              <Pressable
+                accessibilityLabel={`Delete ${item.name}`}
+                hitSlop={10}
+                onPress={() =>
+                  confirm('Delete this map?', `"${item.name}" and its pins and paths will be removed.`, 'Delete', () =>
+                    removeMap(item.id),
+                  )
+                }>
+                <Text style={s.del}>Delete</Text>
+              </Pressable>
+            </Pressable>
+          );
+        }}
+      />
+
+      <View style={[s.footer, { paddingBottom: insets.bottom + 12 }]}>
+        <Button label="Take photo" onPress={() => pick('camera')} style={{ flex: 1 }} />
+        <Button label="Choose picture" kind="primary" onPress={() => pick('library')} style={{ flex: 1 }} />
+      </View>
+
+      <Modal visible={!!draft} transparent animationType="fade" onRequestClose={() => setDraft(null)}>
+        <View style={s.scrim}>
+          {draft && (
+            <View style={s.sheet}>
+              <Text style={s.sheetTitle}>New map</Text>
+              <Image source={{ uri: draft.uri }} style={s.preview} resizeMode="contain" />
+              <Text style={s.label}>Name</Text>
+              <TextInput
+                style={s.input}
+                value={draft.name}
+                onChangeText={(name) => setDraft({ ...draft, name })}
+                selectTextOnFocus
+              />
+              <Text style={s.label}>What is it?</Text>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {(['outdoor', 'floorplan'] as const).map((k) => (
+                  <Button
+                    key={k}
+                    label={k === 'outdoor' ? 'Outdoor map' : 'Floor plan'}
+                    kind={draft.kind === k ? 'primary' : 'plain'}
+                    onPress={() => setDraft({ ...draft, kind: k })}
+                    style={{ flex: 1 }}
+                  />
+                ))}
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 16 }}>
+                <Button label="Cancel" onPress={() => setDraft(null)} style={{ flex: 1 }} />
+                <Button label={busy ? 'Saving…' : 'Add map'} kind="primary" disabled={busy} onPress={save} style={{ flex: 1 }} />
+              </View>
+            </View>
+          )}
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+const s = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.bg },
+  header: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 4 },
+  title: { fontSize: 28, fontWeight: '700', color: colors.ink },
+  sub: { fontSize: 15, color: colors.mute, marginTop: 2 },
+  empty: { padding: 24, alignItems: 'center' },
+  emptyTitle: { fontSize: 17, fontWeight: '600', color: colors.ink },
+  emptyText: { fontSize: 15, lineHeight: 21, color: colors.mute, textAlign: 'center', marginTop: 6 },
+  card: {
+    flexDirection: 'row', alignItems: 'center', gap: 12, padding: 10, borderRadius: 12,
+    backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line,
+  },
+  thumb: { width: 64, height: 64, borderRadius: 8, backgroundColor: colors.line },
+  cardTitle: { fontSize: 16, fontWeight: '600', color: colors.ink },
+  cardMeta: { fontSize: 13, color: colors.mute, marginTop: 3 },
+  del: { fontSize: 14, color: colors.danger, padding: 6 },
+  footer: {
+    flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingTop: 12,
+    borderTopWidth: 1, borderTopColor: colors.line, backgroundColor: colors.card,
+  },
+  scrim: { flex: 1, backgroundColor: 'rgba(16,24,40,0.5)', justifyContent: 'center', padding: 20 },
+  sheet: { backgroundColor: colors.card, borderRadius: 14, padding: 16 },
+  sheetTitle: { fontSize: 18, fontWeight: '700', color: colors.ink, marginBottom: 10 },
+  preview: { width: '100%', height: 160, borderRadius: 8, backgroundColor: colors.bg },
+  label: { fontSize: 13, fontWeight: '600', color: colors.mute, marginTop: 12, marginBottom: 6 },
+  input: {
+    minHeight: 44, borderWidth: 1, borderColor: colors.line, borderRadius: 10, paddingHorizontal: 12,
+    fontSize: 16, color: colors.ink,
+  },
+});

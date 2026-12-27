@@ -1,0 +1,47 @@
+{
+  "expo": {
+    "name": "Routemaker",
+    "slug": "routemaker",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.routemaker.app",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.routemaker.app"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "scheme": "routemaker",
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Routemaker uses your location to show where you are on your map and to follow your route."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Routemaker needs your photos so you can pick a picture of a map or floor plan.",
+          "cameraPermission": "Routemaker needs the camera so you can photograph a map or floor plan.",
+          "microphonePermission": false
+        }
+      ]
+    ]
+  }
+}
