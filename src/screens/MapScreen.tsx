@@ -17,7 +17,7 @@ import { loadPixels } from '../imageio';
 import { alignToOsm, Alignment, crossCheck } from '../lib/align';
 import { averageFixes, Fix } from '../lib/filter';
 import { fetchFootpaths, fetchSgLines, inSingapore, OSM_CREDIT, SG_CREDIT, SG_DATASETS } from '../lib/osm';
-import { detectWalkways, palette, Raster, RGB, sampleColour } from '../lib/raster';
+import { buildingOutline, detectWalkways, keepInside, lightLines, palette, Raster, RGB, sampleColour } from '../lib/raster';
 import { useLocation } from '../hooks/useLocation';
 import { formatDistance, formatWalkTime, offset, parseLatLng } from '../lib/geo';
 import { controlSpread, fitGeoRef, geoToPx, pxToGeo } from '../lib/georef';
@@ -90,9 +90,11 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
     // (within its own error radius), pull the dot back to the nearest point of the plan.
     if (map.kind !== 'floorplan') return p;
     const slack = (loc.coords.accuracy ?? 15) / georef.metersPerPx;
-    const q = { x: Math.max(0, Math.min(map.width, p.x)), y: Math.max(0, Math.min(map.height, p.y)) };
+    const q = map.outline
+      ? keepInside(map.outline, p) // the building's own outline, if it has been found
+      : { x: Math.max(0, Math.min(map.width, p.x)), y: Math.max(0, Math.min(map.height, p.y)) };
     return Math.hypot(q.x - p.x, q.y - p.y) <= slack ? q : p;
-  }, [georef, loc.coords, map.kind, map.width, map.height]);
+  }, [georef, loc.coords, map.kind, map.width, map.height, map.outline]);
   // People walk on walkways. When GPS puts the user near one (within its own error radius),
   // show them on it: this removes most of the sideways GPS wobble.
   const snapped = useMemo(() => {
@@ -269,6 +271,22 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
     }
   }
 
+  /** Floor plans: trace the wall lines and wrap the building's outline round them. */
+  async function findOutline() {
+    setBusy('Finding the walls…');
+    try {
+      pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
+      const { raster, scale } = pixels.current;
+      const outline = buildingOutline(lightLines(raster));
+      if (!outline) return notify('No walls found', 'This works on plans drawn as light lines on a dark board.');
+      edit((m) => ({ ...m, outline: outline.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale })) }));
+    } catch (e) {
+      notify('Could not read the picture', String((e as Error)?.message ?? e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   /** Opens detection and offers the picture's main colours as swatches. */
   async function startDetect() {
     setSelected(null);
@@ -344,6 +362,10 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
           ) : null;
         })}
       </G>
+      {map.outline && (
+        <Polyline points={pts([...map.outline, map.outline[0]])} fill="none" stroke="#7a2e8e" strokeWidth={2.5 * k}
+          strokeDasharray={`${8 * k} ${5 * k}`} />
+      )}
       {/* Real footpaths from OpenStreetMap, to judge the calibration by eye */}
       {osmPx?.map((p, i) => (
         <Polyline key={`o${i}`} points={p} fill="none" stroke="#7a2e8e" strokeWidth={2 * k} opacity={0.85} />
@@ -610,6 +632,10 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         <Button label={map.metersPerPx ? `Scale ✓ ${map.metersPerPx.toFixed(2)} m/px` : 'Read scale bar'} style={{ flex: 1 }}
           onPress={() => { setPending(null); setLengthText(''); setTool({ kind: 'scale', pts: [] }); }} />
       </View>
+      {map.kind === 'floorplan' && (
+        <Button label={map.outline ? 'Building outline ✓ (find again)' : 'Find the building outline from its walls'}
+          style={{ marginTop: 8 }} disabled={!!busy} onPress={findOutline} />
+      )}
       {map.controlPoints.length > 0 && (
         <>
           <View style={[s.row, { marginTop: 10, flexWrap: 'wrap' }]}>

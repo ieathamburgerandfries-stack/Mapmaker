@@ -651,3 +651,102 @@ export function bridgeGaps(net: Network, maxGap: number): Network {
   }
   return { nodes, edges };
 }
+
+// ---- Floor plans: wall lines --------------------------------------------------
+
+/**
+ * Thin light lines on a dark board (the walls of a fire-escape style floor
+ * plan). Colour matching is no use here, because glare makes the board as
+ * bright as the lines in places. Instead a pixel counts as "line" when it is
+ * clearly brighter than its own surroundings, which holds inside a glare
+ * patch and outside it alike.
+ */
+export function lightLines(r: Raster, contrast = 28): Mask {
+  const { w, h } = r, n = w * h;
+  const lum = new Float32Array(n);
+  for (let p = 0, i = 0; p < n; p++, i += 4) lum[p] = 0.299 * r.data[i] + 0.587 * r.data[i + 1] + 0.114 * r.data[i + 2];
+  // Local average over a window much wider than a line, by a summed-area table.
+  const W = w + 1, sat = new Float64Array(W * (h + 1));
+  for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += lum[y * w + x]; sat[(y + 1) * W + x + 1] = sat[y * W + x + 1] + row; } }
+  const rad = Math.max(4, Math.round(Math.max(w, h) / 90));
+  const data = new Uint8Array(n);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - rad), y1 = Math.min(h, y + rad + 1);
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - rad), x1 = Math.min(w, x + rad + 1);
+      const mean = (sat[y1 * W + x1] - sat[y0 * W + x1] - sat[y1 * W + x0] + sat[y0 * W + x0]) / ((y1 - y0) * (x1 - x0));
+      const i = (y * w + x) * 4;
+      const grey = Math.max(r.data[i], r.data[i + 1], r.data[i + 2]) - Math.min(r.data[i], r.data[i + 1], r.data[i + 2]) < 60; // not a coloured symbol
+      if (grey && lum[y * w + x] - mean > contrast) data[y * w + x] = 1;
+    }
+  }
+  return { w, h, data };
+}
+
+/**
+ * The outline of the building on a floor plan: the convex shape wrapped round
+ * the wall lines: the largest connected group plus any sizeable group right beside it,
+ * so a separate wing is included but stray marks, lettering and the board's edge are not. Used to keep the position dot
+ * inside the building, and as the shape to fit to the building's real footprint.
+ */
+export function buildingOutline(walls: Mask): Px[] | null {
+  const { w, h } = walls;
+  const label = new Int32Array(w * h).fill(-1);
+  const blobs: number[][] = [];
+  const stack: number[] = [];
+  for (let s = 0; s < label.length; s++) {
+    if (!walls.data[s] || label[s] >= 0) continue;
+    const blob: number[] = [];
+    stack.push(s); label[s] = s;
+    while (stack.length) {
+      const p = stack.pop()!;
+      blob.push(p);
+      const x = p % w, y = (p - x) / w;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { // 2-pixel reach: lines broken by blur still join
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const q = yy * w + xx;
+        if (walls.data[q] && label[q] < 0) { label[q] = s; stack.push(q); }
+      }
+    }
+    blobs.push(blob);
+  }
+  const biggest = Math.max(0, ...blobs.map((b) => b.length));
+  if (biggest < 50) return null;
+  // Start from the largest group and take in any sizeable group that lies right beside what is
+  // already taken (a wing drawn with a small gap). A distant line, such as the edge of the
+  // board itself, stays out.
+  const box = (b: number[]) => { let x0 = w, y0 = h, x1 = 0, y1 = 0; for (const p of b) { const x = p % w, y = (p - x) / w; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } return { x0, y0, x1, y1 }; };
+  const cand = blobs.filter((b) => b.length >= biggest / 20).map((b) => ({ b, box: box(b), used: b.length === biggest }));
+  const reach = Math.max(w, h) * 0.02;
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const c of cand) {
+      if (c.used) continue;
+      const near = cand.some((u) => u.used &&
+        Math.max(0, c.box.x0 - u.box.x1, u.box.x0 - c.box.x1) <= reach && Math.max(0, c.box.y0 - u.box.y1, u.box.y0 - c.box.y1) <= reach);
+      if (near) { c.used = true; grew = true; }
+    }
+  }
+  const best = cand.filter((c) => c.used).flatMap((c) => c.b);
+  // Convex hull (monotone chain) of that group.
+  const pts = best.map((p) => ({ x: p % w, y: Math.floor(p / w) })).sort((a, b) => a.x - b.x || a.y - b.y);
+  const cross = (o: Px, a: Px, b: Px) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const half = (list: Px[]) => { const out: Px[] = []; for (const p of list) { while (out.length >= 2 && cross(out[out.length - 2], out[out.length - 1], p) <= 0) out.pop(); out.push(p); } out.pop(); return out; };
+  return simplify([...half(pts), ...half([...pts].reverse())], Math.max(2, Math.max(w, h) * 0.006));
+}
+
+/** Nearest point inside a convex outline: `p` itself when it is inside, otherwise the closest point on the edge. */
+export function keepInside(outline: Px[], p: Px): Px {
+  let inside = true, sign = 0, best = p, bd = Infinity;
+  for (let i = 0; i < outline.length; i++) {
+    const a = outline[i], b = outline[(i + 1) % outline.length];
+    const c = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    if (c !== 0) { if (sign && Math.sign(c) !== sign) inside = false; sign = sign || Math.sign(c); }
+    const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+    const q = { x: a.x + t * dx, y: a.y + t * dy }, d = Math.hypot(q.x - p.x, q.y - p.y);
+    if (d < bd) { bd = d; best = q; }
+  }
+  return inside ? p : best;
+}

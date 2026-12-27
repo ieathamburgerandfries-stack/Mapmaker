@@ -8,7 +8,7 @@ import { haversine, offset } from '../geo';
 import { fitGeoRef, geoToPx, pxToGeo } from '../georef';
 import { fitEllipse, unsquash } from '../homography';
 import { exifLocation, inSingapore, overpassQuery, parseGeoJsonLines } from '../osm';
-import { detectWalkways, evenLighting, palette, Raster, sampleColour } from '../raster';
+import { buildingOutline, detectWalkways, evenLighting, keepInside, lightLines, palette, Raster, sampleColour } from '../raster';
 
 const load = (name: string): Raster => {
   const j = jpeg.decode(fs.readFileSync(path.join(__dirname, 'fixtures', name)), { useTArray: true });
@@ -121,6 +121,28 @@ describe('lighting, palette and route colours', () => {
     expect(cream).toBeDefined(); expect(blue).toBeDefined();
     const net = detectWalkways(r, [cream, blue], { bridge: 0 });
     expect(new Set(net.edges.map((e) => e.route))).toEqual(new Set([0, 1]));
+  });
+});
+
+describe('floor plans: wall lines', () => {
+  test('finds thin light lines through a glare patch, and the building outline from them', () => {
+    const w = 300, h = 240, r: Raster = { w, h, data: new Uint8ClampedArray(w * h * 4) };
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const glare = Math.max(0, 1 - Math.hypot(x - 110, y - 90) / 70) * 150; // bright patch on a dark board
+      const wall = (x >= 50 && x <= 250 && (y === 40 || y === 41 || y === 200 || y === 201)) || (y >= 40 && y <= 201 && (x === 50 || x === 51 || x === 250 || x === 251 || x === 150));
+      const v = 25 + glare + (wall ? 90 : 0);
+      r.data.set([v, v, v, 255], (y * w + x) * 4);
+    }
+    const m = lightLines(r);
+    expect(m.data[40 * w + 100]).toBe(1); // a wall inside the glare
+    expect(m.data[200 * w + 200]).toBe(1); // a wall in the dark
+    expect(m.data[90 * w + 110]).toBe(0); // the middle of the glare is not a wall
+    const outline = buildingOutline(m)!;
+    const xs = outline.map((p) => p.x), ys = outline.map((p) => p.y);
+    expect([Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)].map((v) => Math.round(v / 5) * 5)).toEqual([50, 250, 40, 200]);
+    expect(keepInside(outline, { x: 120, y: 100 })).toEqual({ x: 120, y: 100 });
+    const pulled = keepInside(outline, { x: 290, y: 100 });
+    expect(pulled.x).toBeLessThan(253); expect(pulled.y).toBeCloseTo(100, 0);
   });
 });
 

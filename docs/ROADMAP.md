@@ -5,7 +5,7 @@ Last updated 27 Dec 2026.
 
 ## Where things stand
 
-Working and unit-tested (45 tests), and driven end to end in a browser with simulated GPS:
+Working and unit-tested (46 tests), and driven end to end in a browser with simulated GPS:
 picture import; corner and circle correction; lighting (to white paper) and colour restore;
 guided capture (photos are processed in the background while the next is taken); removing
 glare with a second photo; joining overlapping photos; walkway detection with gap
@@ -84,6 +84,21 @@ Two photos, run 27 Dec 2026 (not in the repository).
 | --- | --- |
 | Hotel floor (matt board, taken at an angle) | With dash joining on, both the blue accessible route and the red escape route are traced nearly completely, with one or two false bridges. Without it only the blue one is found. |
 | Mall floor (glossy board, glare patches) | The orange "You are here" dot is found by colour. The blue dashed route is traced for roughly 40% of its length with dash joining: straight horizontal and vertical runs are found, sloping runs and the parts under glare are not, and there is one false bridge. |
+
+Wall lines (27 Dec 2026): a detector for thin light lines on a dark board (brighter than their
+own surroundings, so glare does not matter) extracts the walls cleanly on both plans,
+including under the mall board's glare patches. The convex outline wrapped round them fits
+the hotel plan exactly; on the mall plan the first version missed the separate south wing
+(fixed by also taking in sizeable groups of lines right beside the main one; re-run, it now includes the wing and leaves out the edge of the board). The outline is
+used to keep the position dot inside the building.
+
+Next for wall lines, in order of value:
+1. Fit the outline to the building's real footprint from OpenStreetMap: calibration from one
+   photo with no pins. The outline is convex, so buildings with courtyards or L-shapes need
+   the true outer contour instead.
+2. Corridors: the free space between walls, thinned to centre lines, as the walkable network.
+   Rooms are free space too, so this needs door gaps and room size to tell them apart.
+3. Stop the dot crossing walls: a position step that passes through a wall line is unlikely.
 
 What these showed:
 - The marked routes are dashed or dotted, which the detector dropped as specks. Added a

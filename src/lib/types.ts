@@ -39,6 +39,8 @@ export type MapDoc = {
   north?: number;
   /** Real-world size of one picture pixel, from the map's scale bar. */
   metersPerPx?: number;
+  /** Floor plans: the building's outline on the picture (a convex polygon), found from its wall lines. */
+  outline?: Px[];
   /** Where the photo was taken. For a sign, this is its "You are here" spot. */
   takenAt?: LatLng;
   createdAt: number;
