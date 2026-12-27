@@ -1,12 +1,13 @@
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { FlatList, Image, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { loadPixels, savePixels } from '../imageio';
 import { fitGeoRef } from '../lib/georef';
 import { register, removeGlare, stitch } from '../lib/match';
+import { evenLighting, Raster } from '../lib/raster';
 import { exifLocation } from '../lib/osm';
 import type { LatLng, MapDoc, MapKind } from '../lib/types';
 import { addMap, imageUri, importImage, newId, removeMap, useMaps } from '../store';
@@ -37,29 +38,92 @@ export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [preparing, setPreparing] = useState(false);
 
+  /** Gets one picture from the camera or the library, with its true size and where it was taken. */
+  async function acquire(from: 'camera' | 'library') {
+    if (from === 'camera') {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        notify('Camera access needed', 'Allow camera access in Settings to photograph a map.');
+        return null;
+      }
+    }
+    const res =
+      from === 'camera'
+        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.9, exif: true })
+        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9, exif: true });
+    if (res.canceled || !res.assets?.[0]) return null;
+    const a = res.assets[0];
+    // Ask the image itself for its size: the picker's numbers ignore EXIF rotation on some phones.
+    const size = await imageSize(a.uri).catch(() => ({ width: a.width, height: a.height }));
+    // Where was this taken? The photo's own location tag, or for a fresh photo, where the phone is now.
+    let takenAt = exifLocation(a.exif) ?? undefined;
+    if (!takenAt && from === 'camera') {
+      const last = await Location.getLastKnownPositionAsync({ maxAge: 60000 }).catch(() => null);
+      if (last) takenAt = { lat: last.coords.latitude, lng: last.coords.longitude };
+    }
+    return { uri: a.uri, ...size, takenAt };
+  }
+
   async function pick(from: 'camera' | 'library') {
     try {
-      if (from === 'camera') {
-        const perm = await ImagePicker.requestCameraPermissionsAsync();
-        if (!perm.granted) return notify('Camera access needed', 'Allow camera access in Settings to photograph a map.');
-      }
-      const res =
-        from === 'camera'
-          ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.9, exif: true })
-          : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9, exif: true });
-      if (res.canceled || !res.assets?.[0]) return;
-      const a = res.assets[0];
-      // Ask the image itself for its size: the picker's numbers ignore EXIF rotation on some phones.
-      const size = await imageSize(a.uri).catch(() => ({ width: a.width, height: a.height }));
-      // Where was this taken? The photo's own location tag, or for a fresh photo, where the phone is now.
-      let takenAt = exifLocation(a.exif) ?? undefined;
-      if (!takenAt && from === 'camera') {
-        const last = await Location.getLastKnownPositionAsync({ maxAge: 60000 }).catch(() => null);
-        if (last) takenAt = { lat: last.coords.latitude, lng: last.coords.longitude };
-      }
-      setDraft({ uri: a.uri, ...size, name: `Map ${maps.length + 1}`, kind: 'outdoor', takenAt });
+      const got = await acquire(from);
+      if (got) setDraft({ ...got, name: `Map ${maps.length + 1}`, kind: 'outdoor' });
     } catch (e) {
       notify('Could not open that picture', String((e as Error)?.message ?? e));
+    }
+  }
+
+  // ---- Guided capture ------------------------------------------------------
+  // A fixed sequence of photos, each feeding one kind of correction. Every photo is worked on
+  // as soon as it arrives, in the background, while the next one is being taken.
+  const STEPS = [
+    { title: 'The whole map, square-on', why: 'The base picture. Stand straight in front, fill the frame, keep the whole map in shot.' },
+    { title: 'The whole map again, one step to the side', why: 'Reflections move, the print does not: the two are compared to remove glare. Optional.' },
+    { title: 'Close-ups, each overlapping the last by a third', why: 'Joined on for fine detail and thin trails. Add as many as you like, then Finish.' },
+  ];
+  const [guide, setGuide] = useState<{ step: number; log: string[] } | null>(null);
+  const work = useRef<{ base: Raster | null; first: Awaited<ReturnType<typeof acquire>>; queue: Promise<void> }>({ base: null, first: null, queue: Promise.resolve() });
+  const say = (line: string) => setGuide((g) => (g ? { ...g, log: [...g.log, line] } : g));
+
+  async function guidedPhoto(from: 'camera' | 'library') {
+    if (!guide) return;
+    const step = guide.step;
+    try {
+      const got = await acquire(from);
+      if (!got) return;
+      setGuide((g) => (g ? { ...g, step: Math.min(2, step + 1) } : g)); // move on at once; the work follows behind
+      const w = work.current;
+      w.queue = w.queue.then(async () => {
+        try {
+          const { raster } = await loadPixels(got.uri, got.width, got.height, 1400);
+          if (step === 0 || !w.base) { w.base = raster; w.first = got; return say('Base picture ready.'); }
+          const reg = register(w.base, raster);
+          if (!reg || reg.inliers < 15) return say(step === 1 ? 'Second angle could not be matched: skipped.' : 'A close-up could not be matched: skipped. Overlap it more with what is already covered.');
+          w.base = step === 1 ? removeGlare(w.base, raster, reg) : stitch(w.base, raster, reg);
+          say(step === 1 ? 'Glare removed using the second angle.' : `Close-up joined on (map is now ${w.base.w} x ${w.base.h}).`);
+        } catch (e) {
+          say('A picture could not be read: skipped. ' + String((e as Error)?.message ?? e));
+        }
+      });
+    } catch (e) {
+      notify('Could not open that picture', String((e as Error)?.message ?? e));
+    }
+  }
+
+  async function finishGuide() {
+    setBusy(true);
+    try {
+      const w = work.current;
+      await w.queue;
+      if (!w.base || !w.first) return setGuide(null);
+      const out = evenLighting(w.base); // shade and tint are always worth removing
+      const prepared = { image: await savePixels(out, newId()), width: out.w, height: out.h };
+      setDraft({ uri: w.first.uri, width: w.first.width, height: w.first.height, takenAt: w.first.takenAt, name: `Map ${maps.length + 1}`, kind: 'outdoor', prepared });
+      setGuide(null);
+    } catch (e) {
+      notify('Could not finish', String((e as Error)?.message ?? e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -181,9 +245,38 @@ export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
       />
 
       <View style={[s.footer, { paddingBottom: insets.bottom + 12 }]}>
+        <Button label="Guided capture" onPress={() => { work.current = { base: null, first: null, queue: Promise.resolve() }; setGuide({ step: 0, log: [] }); }} style={{ flex: 1 }} />
         <Button label="Take photo" onPress={() => pick('camera')} style={{ flex: 1 }} />
         <Button label="Choose picture" kind="primary" onPress={() => pick('library')} style={{ flex: 1 }} />
       </View>
+
+      <Modal visible={!!guide && !draft} transparent animationType="fade" onRequestClose={() => setGuide(null)}>
+        <View style={s.scrim}>
+          {guide && (
+            <View style={s.sheet}>
+              <Text style={s.sheetTitle}>Guided capture · step {guide.step + 1} of 3</Text>
+              {STEPS.map((st, i) => (
+                <View key={i} style={{ opacity: i === guide.step ? 1 : 0.45, marginBottom: 8 }}>
+                  <Text style={s.cardTitle}>{i < guide.step ? '✓ ' : ''}{st.title}</Text>
+                  {i === guide.step && <Text style={s.cardMeta}>{st.why}</Text>}
+                </View>
+              ))}
+              {guide.log.slice(-3).map((l, i) => (
+                <Text key={i} style={s.cardMeta}>• {l}</Text>
+              ))}
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+                <Button label="Take photo" kind="primary" disabled={busy} onPress={() => guidedPhoto('camera')} style={{ flex: 1 }} />
+                <Button label="Choose picture" disabled={busy} onPress={() => guidedPhoto('library')} style={{ flex: 1 }} />
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                <Button label="Cancel" disabled={busy} onPress={() => setGuide(null)} style={{ flex: 1 }} />
+                {guide.step === 1 && <Button label="Skip" disabled={busy} onPress={() => setGuide({ ...guide, step: 2 })} style={{ flex: 1 }} />}
+                <Button label={busy ? 'Finishing…' : 'Finish'} disabled={busy || guide.step === 0} onPress={finishGuide} style={{ flex: 1 }} />
+              </View>
+            </View>
+          )}
+        </View>
+      </Modal>
 
       <Modal visible={!!draft && preparing} animationType="slide" onRequestClose={() => setPreparing(false)}>
         {draft && (

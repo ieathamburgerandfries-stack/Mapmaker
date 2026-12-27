@@ -141,12 +141,16 @@ src/lib/                     pure logic, no React (unit-tested)
   polyline.ts                progress along a route
 src/imageio.ts               picture pixels in and out (expo-image-manipulator + jpeg-js)
 src/components/MapCanvas.tsx pan / pinch / tap picture with an SVG overlay
-src/screens/                 LibraryScreen, PrepareScreen (straighten, restore), MapScreen
+src/screens/                 LibraryScreen (list, guided capture), PrepareScreen (straighten, restore), MapScreen
 src/hooks/useLocation.ts     smoothed GPS + facing direction
 src/store.ts                 maps saved to AsyncStorage, images to the document directory
 ```
 
 `AGENTS.md` is Expo's guidance file for AI coding tools; it came with the project template.
+
+## Taking good pictures
+
+[docs/CAPTURE_GUIDE.md](docs/CAPTURE_GUIDE.md) says what to photograph and why. **Guided capture** in the app asks for the same sequence and works on each picture while you take the next.
 
 ## Limitations and future work
 

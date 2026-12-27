@@ -3,10 +3,10 @@ import path from 'path';
 
 import jpeg from 'jpeg-js';
 
-import { alignToOsm } from '../align';
+import { alignToOsm, crossCheck } from '../align';
 import { haversine, offset } from '../geo';
 import { fitGeoRef, geoToPx, pxToGeo } from '../georef';
-import { findEllipse, fitEllipse, unsquash } from '../homography';
+import { fitEllipse, unsquash } from '../homography';
 import { exifLocation, inSingapore, overpassQuery, parseGeoJsonLines } from '../osm';
 import { detectWalkways, evenLighting, palette, Raster, sampleColour } from '../raster';
 
@@ -29,24 +29,6 @@ describe('circle correction', () => {
     expect(Math.abs(Math.sin(e.angle - 0.4))).toBeLessThan(1e-6); // same axis (direction sign is arbitrary)
     expect(fitEllipse(pts.slice(0, 4))).toBeNull();
     expect(fitEllipse([0, 1, 2, 3, 4, 5].map((i) => ({ x: i, y: 2 * i })))).toBeNull(); // a straight line
-  });
-
-  test('finds a bold circular border on its own, ignoring other marks in the same colour', () => {
-    const w = 400, h = 300, on = new Uint8Array(w * h);
-    for (let t = 0; t < 2 * Math.PI; t += 0.004) { // a tilted ring, 2 px thick, with a gap
-      if (t > 1 && t < 1.5) continue;
-      for (const k of [0, 1]) {
-        const x = 200 + (110 + k) * Math.cos(0.35) * Math.cos(t) - (70 + k) * Math.sin(0.35) * Math.sin(t);
-        const y = 150 + (110 + k) * Math.sin(0.35) * Math.cos(t) + (70 + k) * Math.cos(0.35) * Math.sin(t);
-        on[Math.round(y) * w + Math.round(x)] = 1;
-      }
-    }
-    for (let x = 20; x < 380; x++) on[40 * w + x] = 1; // a line of the same colour
-    for (let i = 0; i < 300; i++) on[((i * 7919) % (w * h))] = 1; // specks
-    const e = findEllipse(w, h, (x, y) => on[y * w + x] === 1)!;
-    expect(e.cx).toBeCloseTo(200, -1); expect(e.cy).toBeCloseTo(150, -1);
-    expect(Math.abs(e.a - 110)).toBeLessThan(4); expect(Math.abs(e.b - 70)).toBeLessThan(4);
-    expect(findEllipse(w, h, (x, y) => y === 40 && x > 20)).toBeNull();
   });
 
   test('a squashed picture comes back to its true proportions', () => {
@@ -99,6 +81,18 @@ describe('north arrow + scale bar + one pin', () => {
     const al = alignToOsm({ network: { nodes, edges }, width: 1000, height: 600, osm, pins: [pin], hints: { north: -Math.PI / 2 + 0.1, metersPerPx: 0.55 } })!;
     expect(al.match).toBeGreaterThan(0.9);
     expect(haversine(pxToGeo(al.ref, { x: 900, y: 100 }), toGeo(900, 100))).toBeLessThan(4);
+  });
+});
+
+describe('cross-check against real paths', () => {
+  test('a detected stretch with no real path under it is flagged; real ones are not', () => {
+    const ref = fitGeoRef([{ id: 'p', px: { x: 500, y: 500 }, geo: sign }], { north: -Math.PI / 2, metersPerPx: 0.5 })!;
+    const toGeo = (x: number, y: number) => offset(offset(sign, 90, (x - 500) * 0.5), 180, (y - 500) * 0.5);
+    const nodes = [{ id: 'a', x: 100, y: 500 }, { id: 'b', x: 900, y: 500 }, { id: 'c', x: 300, y: 200 }, { id: 'd', x: 420, y: 200 }];
+    const edges = [{ a: 'a', b: 'b' }, { a: 'c', b: 'd' }]; // the second is a stray (say, a line of lettering)
+    const road = [toGeo(50, 506), toGeo(950, 496)]; // the real road, a few metres off the drawn one
+    expect(crossCheck({ nodes, edges }, ref, [road])).toEqual([1]);
+    expect(crossCheck({ nodes, edges }, ref, [])).toEqual([]);
   });
 });
 

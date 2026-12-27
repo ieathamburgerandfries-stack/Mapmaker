@@ -1,5 +1,5 @@
 import { fromLocal, toLocal } from './geo';
-import { fitGeoRef, GeoHints, GeoRef } from './georef';
+import { fitGeoRef, GeoHints, geoToPx, GeoRef } from './georef';
 import type { Network } from './raster';
 import type { ControlPoint, LatLng, Px } from './types';
 
@@ -233,4 +233,34 @@ export function alignToOsm(input: {
   const controlPoints = [{ x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 0, y: height }].map(corner);
   const ref = fitGeoRef(controlPoints);
   return ref ? { controlPoints, ref, match: hit / I.length, meanError: sum / I.length } : null;
+}
+
+/**
+ * Cross-checks detected paths against real ones. Once the map is calibrated,
+ * every detected stretch should have a real path or road under it; those that
+ * do not are probably lettering, reflections or borders that happened to share
+ * the colour. Returns the indices of the edges with no real path within
+ * `tolMeters` along most of their length.
+ */
+export function crossCheck(network: Network, ref: GeoRef, lines: LatLng[][], tolMeters = 12): number[] {
+  const tol = tolMeters / ref.metersPerPx;
+  const real = sample(lines.map((l) => l.map((g) => geoToPx(ref, g))), Math.max(1, tol / 3), 40000);
+  if (!real.length) return [];
+  const xs = real.map((p) => p.x), ys = real.map((p) => p.y);
+  const lo = (a: number[]) => a.reduce((t, v) => Math.min(t, v)), hi = (a: number[]) => a.reduce((t, v) => Math.max(t, v));
+  const cell = Math.max(1, tol / 3);
+  // Keep the grid a sensible size even when the reference data covers far more than the picture.
+  const span = Math.max(hi(xs) - lo(xs), hi(ys) - lo(ys));
+  const grid = new DistanceGrid(real, lo(xs) - tol, lo(ys) - tol, hi(xs) + tol, hi(ys) + tol, Math.max(cell, span / 1500));
+  const pos = new Map(network.nodes.map((n) => [n.id, n]));
+  const out: number[] = [];
+  network.edges.forEach((e, i) => {
+    const a = pos.get(e.a), b = pos.get(e.b);
+    if (!a || !b) return;
+    const n = Math.max(2, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / tol));
+    let ok = 0;
+    for (let k = 0; k <= n; k++) if (grid.dist(a.x + ((b.x - a.x) * k) / n, a.y + ((b.y - a.y) * k) / n) <= tol) ok++;
+    if (ok / (n + 1) < 0.5) out.push(i);
+  });
+  return out;
 }

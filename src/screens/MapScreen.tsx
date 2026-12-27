@@ -14,7 +14,7 @@ import { Circle, G, Line, Path, Polyline, Text as SvgText } from 'react-native-s
 
 import { MapCanvas, MapCanvasHandle } from '../components/MapCanvas';
 import { loadPixels } from '../imageio';
-import { alignToOsm, Alignment } from '../lib/align';
+import { alignToOsm, Alignment, crossCheck } from '../lib/align';
 import { averageFixes, Fix } from '../lib/filter';
 import { fetchFootpaths, fetchSgLines, inSingapore, OSM_CREDIT, SG_CREDIT, SG_DATASETS } from '../lib/osm';
 import { detectWalkways, palette, Raster, RGB, sampleColour } from '../lib/raster';
@@ -60,6 +60,8 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   const [tool, setTool] = useState<{ kind: 'north' | 'scale'; pts: Px[] } | null>(null);
   const [lengthText, setLengthText] = useState('');
   const [swatches, setSwatches] = useState<RGB[]>([]);
+  // Detected stretches with no real path under them (indices into map.edges), after a cross-check.
+  const [doubt, setDoubt] = useState<number[] | null>(null);
   // Paths
   const [selected, setSelected] = useState<string | null>(null);
   const [detect, setDetect] = useState<{ colours: RGB[]; seeds: Px[]; tolerance?: number; found?: number; inferred?: number } | null>(null);
@@ -334,7 +336,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         {map.edges.map((e, i) => {
           const a = nodeById.get(e.a), b = nodeById.get(e.b);
           return a && b ? (
-            <Line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={routeColours[e.route ?? -1] ?? colors.path}
+            <Line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={doubt?.includes(i) ? colors.danger : routeColours[e.route ?? -1] ?? colors.path}
               strokeWidth={(mode === 'paths' ? 4 : 2.5) * k} strokeLinecap="round"
               strokeDasharray={e.inferred ? `${6 * k} ${7 * k}` : undefined} />
           ) : null;
@@ -495,6 +497,30 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         <Button label="Discard" style={{ flex: 1 }} onPress={() => setCandidate(null)} />
       </View>
     </>
+  ) : doubt ? (
+    <>
+      <Text style={s.panelTitle}>
+        {doubt.length ? `${doubt.length} of ${map.edges.length} detected segments have no real path nearby` : 'Every detected segment has a real path under it'}
+      </Text>
+      <Text style={s.hint}>
+        Shown in red. They are usually lettering, borders or reflections that share the walkway&apos;s colour. Paths
+        missing from the reference data would also show up here, so look before removing.
+      </Text>
+      <View style={[s.row, { marginTop: 8 }]}>
+        {doubt.length > 0 && (
+          <Button label="Remove them" kind="danger" style={{ flex: 1 }}
+            onPress={() => {
+              edit((m) => {
+                const edges = m.edges.filter((_e, i) => !doubt.includes(i));
+                const used = new Set(edges.flatMap((e) => [e.a, e.b]));
+                return { ...m, edges, nodes: m.nodes.filter((n) => used.has(n.id)) };
+              });
+              setDoubt(null);
+            }} />
+        )}
+        <Button label={doubt.length ? 'Keep all' : 'OK'} style={{ flex: 1 }} onPress={() => setDoubt(null)} />
+      </View>
+    </>
   ) : tool ? (
     <>
       <Text style={s.panelTitle}>{tool.kind === 'north' ? 'Read the north arrow' : 'Read the scale bar'}</Text>
@@ -597,6 +623,10 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
               : 'Needs the walkways first: go to Paths and choose Detect from picture.'}
             {osmPx ? ` Purple lines: ${OSM_CREDIT}; ${SG_CREDIT}.` : ''}
           </Text>
+          {savedRef && map.osm && map.edges.length > 0 && (
+            <Button label="Check detected paths against the real ones" style={{ marginTop: 8 }}
+              onPress={() => setDoubt(crossCheck({ nodes: map.nodes, edges: map.edges }, savedRef, map.osm!))} />
+          )}
         </>
       )}
     </>
@@ -687,7 +717,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         <View style={s.tabs}>
           {MODES.map((m) => (
             <Pressable key={m.id} style={[s.tab, mode === m.id && s.tabOn]}
-              onPress={() => { setMode(m.id); setTapped(null); setPending(null); setSelected(null); setDetect(null); setCandidate(null); setAveraging(0); setTool(null); }}>
+              onPress={() => { setMode(m.id); setTapped(null); setPending(null); setSelected(null); setDetect(null); setCandidate(null); setAveraging(0); setTool(null); setDoubt(null); }}>
               <Text style={[s.tabText, mode === m.id && s.tabTextOn]}>{m.label}</Text>
             </Pressable>
           ))}

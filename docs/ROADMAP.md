@@ -7,14 +7,39 @@ Last updated 27 Dec 2026.
 
 Working and unit-tested (45 tests), and driven end to end in a browser with simulated GPS:
 picture import; corner and circle correction; lighting (to white paper) and colour restore;
-removing glare with a second photo; joining overlapping photos; walkway detection with gap
+guided capture (photos are processed in the background while the next is taken); removing
+glare with a second photo; joining overlapping photos; walkway detection with gap
 bridging and route colours; calibration (pins, north + scale + one pin, automatic alignment
-against OpenStreetMap or NParks data); smoothed position, snap to paths, facing direction;
+against OpenStreetMap or NParks data); cross-check of detected paths against real ones;
+smoothed position, snap to paths, facing direction;
 routing and progress.
 
 Not yet done at all: running on a physical phone; the live OpenStreetMap and data.gov.sg
 servers (tests use stand-ins; the data.gov.sg download endpoint was checked by hand and
 answers as the code expects).
+
+## Materials needed (to collect)
+
+How to take them is in [CAPTURE_GUIDE.md](CAPTURE_GUIDE.md). In rough order of usefulness:
+
+1. **Two photos of the same sign from different angles**, both with visible reflections.
+   Tests glare removal for real (so far only tested on an artificial pair).
+2. **A set of 4-9 overlapping close-ups of one sign**, plus one whole-sign photo. Tests joining,
+   and whether thin trails (MacRitchie) become detectable.
+3. **A walk with the phone**: stand at 3-4 identifiable spots shown on one map and note where
+   you were (a screenshot of the phone's own map app at each is enough). This is the only way
+   to measure how accurately the app places you.
+4. **One square-on, glare-free photo of each sign already sent** (Ang Mo Kio Ave 5 PC, Lower
+   Seletar, MacRitchie), for comparison with the difficult versions.
+5. **A sign with a bold circular border photographed at a steep angle**, with the frame's four
+   corners also in shot. Tests circle correction against corner correction.
+6. **A floor plan with a "You are here" marker** (mall or hotel), photographed where it hangs,
+   with location on. Ideally also the building's name, to find its outline.
+7. **A short video sweep across a sign** (5-10 s), for when video capture is built.
+8. **Running the app on a phone**: any crash, anything slow (note roughly how many seconds),
+   and whether the compass cone points the right way.
+9. **Reply from NParks**, if asked, on whether sign artwork can be reused and whether a full
+   set of park map files exists beyond those on their website.
 
 ## Test case: Singapore Park Connector Network signs
 
@@ -33,8 +58,15 @@ copy of itself with artificial glare in different places. Alignment was within a
 and the glare was removed. Two halves of it were joined correctly. This has not been tried on
 two genuinely separate photos of one sign: none were available.
 
-Automatic circle finding (27 Dec 2026): failed on both signs. Their circle is a faint line
-about 1 px wide at 900 px, so neither its colour nor its edge stands out from the print.
+Official map found (27 Dec 2026): NParks publishes the Central Catchment Nature Reserve
+(MacRitchie) map as a PDF on its website. The photo of the sign was matched onto the rendered
+PDF automatically (69 agreeing features); the map area lines up well, the legend at the bottom
+is slightly doubled. So an official file can serve as the clean base, with the photo
+contributing only the "You are here" spot. Other pictures of this sign from the web were not
+tried.
+
+Automatic circle finding was tried and dropped: the circle on these signs is a faint line
+about 1 px wide, which neither its colour nor its edge separates from the print.
 
 What the standard PCN sign design offers that is not exploited yet: fixed colours (dark green
 connector, grey roads, orange cycling path, blue water), a circle border, a red "You are here"
@@ -51,10 +83,11 @@ quarter of the sign if the trails are thin.
    shrinks). Real road geometry can settle it: let the automatic alignment fit a full
    projective transform (8 numbers) instead of an affine one (6). Needs: a projective model in
    `georef.ts`, and a projective refinement step in `align.ts` (`homographyLsq` already exists).
-2. **Finding the circle automatically.** `findEllipse` (RANSAC) works on a bold border and is
-   unit-tested, but failed on the real signs (see above), so it is not wired into the app.
-   Try: run it on a close-up, or on an edge map at full resolution, or use the white-paper
-   boundary rather than the printed line.
+2. **Import official map files (PDF).** The app only takes pictures today. Rendering a PDF
+   page to an image on the phone needs a native module. Then: match the user's sign photo to
+   it to carry over the "You are here" spot (shown to work, see the test case above).
+   Also: **video capture** (pull frames from a short sweep, pick sharp ones, feed them to the
+   same joining code).
 3. **Close-ups of the north arrow, scale bar and "You are here" marker.** The matching code can
    now locate a close-up inside the main picture, which is the hard half. Still to do: read the
    arrow's direction (dark-pixel principal axis plus which end is heavier), find the bar's ends
@@ -73,11 +106,22 @@ quarter of the sign if the trails are thin.
 7. **A machine-learning model for matching or reading.** Not needed so far for matching.
    It would help most with text (legend, scale, names) and with reflections in a single photo.
 
+## Later: sharing maps between people
+
+Not for now (no users yet), but the shape of it: one person "mapifies" a floor plan or sign
+(picture, corrections, paths, calibration) and uploads the result; everyone else nearby gets
+it ready-made. That suggests two halves: a map-making side (everything in this app today)
+and a much simpler map-viewing side (find maps near me, show my dot). It needs a server with
+storage and accounts, a way to find maps by location, moderation and versioning (two people
+upload the same sign), and a decision on rights: photos of signs and published map artwork
+belong to someone else, and location-tagged floor plans of private buildings are sensitive.
+
 ## Sources of maps and path data
 
 - Singapore: NParks Park Connector Loop and NParks Tracks on data.gov.sg (lines, open
-  licence; used for alignment). No public collection of the sign artwork was found; worth an
-  email to NParks.
+  licence; used for alignment). NParks also publishes individual park maps as PDF files on
+  nparks.gov.sg (found for Central Catchment / MacRitchie; not checked park by park, and their
+  reuse terms have not been checked).
 - United States: the National Park Service publishes over 1,000 park maps as free,
   public-domain JPEG and PDF files (nps.gov/carto), and separate GIS data. Good candidates for
   bundled, ready-made maps.
@@ -106,15 +150,20 @@ Combining photos
   reflections on white paper; a dark reflection over a pale area would be kept instead.
 - Joining keeps the first photo where they overlap and does not blend the seam. The result is
   capped at 2400 px, and nothing recovers detail beyond what each photo holds.
-- Second photos come from the photo library only, not straight from the camera.
+- Outside guided capture, second photos come from the photo library only.
 - Combining must be done before pins and paths are added; they are not moved afterwards.
 
 Picture correction
 - Circle correction removes the squash from tilt, not the "far side looks smaller" effect.
   Corners correct both but need the sign's frame in shot.
 - Even lighting handles shade and dimness, not mirror-like reflections.
-- Pictures are reduced to 1400 px when corrected; processing runs in JavaScript and its speed
-  on a phone is unmeasured.
+- Speed. Measured on a desktop for a 1300 x 1400 picture: reading the JPEG 0.19 s, straightening
+  0.07 s, even lighting 0.09 s, writing the JPEG 0.26 s. So the corrections themselves are
+  cheap; reading and writing JPEG in JavaScript is two-thirds of the time. A phone's JavaScript
+  engine is several times slower (unmeasured). Done so far: guided capture keeps pictures in
+  memory and writes once at the end. Next: move pixel work to the GPU (a Skia or OpenGL
+  pipeline can decode, warp and encode natively), which removes the JPEG cost entirely.
+- Pictures are reduced to 1400 px when corrected.
 
 Calibration and position
 - One transform for the whole picture (rotation, scale, stretch, skew). Illustrated maps that
