@@ -61,7 +61,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   const [tool, setTool] = useState<{ kind: 'north' | 'scale'; pts: Px[] } | null>(null);
   const [lengthText, setLengthText] = useState('');
   const [swatches, setSwatches] = useState<RGB[]>([]);
-  const fitsRef = useRef<{ fits: OutlineFit[]; at: number; ring: LatLng[]; name?: string }>({ fits: [], at: 0, ring: [] });
+  const [bfit, setBfit] = useState<{ fits: OutlineFit[]; at: number; ring: LatLng[]; name?: string }>({ fits: [], at: 0, ring: [] });
   const [dashed, setDashed] = useState(false); // the line being detected is dashed or dotted
   // Detected stretches with no real path under them (indices into map.edges), after a cross-check.
   const [doubt, setDoubt] = useState<number[] | null>(null);
@@ -297,21 +297,23 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   async function fitToBuilding(next = false) {
     if (!map.outline) return;
     try {
+      let cur = bfit;
       if (!next) {
         const at = map.takenAt ?? map.controlPoints[0]?.geo ?? (loc.coords ? { lat: loc.coords.lat, lng: loc.coords.lng } : null);
         if (!at) return notify('Where is this building?', 'Mapmaker needs a location: take the photo with location on, or wait for GPS.');
         setBusy('Looking up the building on OpenStreetMap…');
         const b = await fetchBuilding(at);
         if (!b) return notify('No building found', 'OpenStreetMap has no building outline within 150 m of that spot.');
-        fitsRef.current = { fits: fitOutline(map.outline, b.ring, map.width, map.height), at: 0, ring: b.ring, name: b.name };
-      } else fitsRef.current.at = (fitsRef.current.at + 1) % Math.max(1, fitsRef.current.fits.length);
-      const f = fitsRef.current.fits[fitsRef.current.at];
+        cur = { fits: fitOutline(map.outline, b.ring, map.width, map.height), at: 0, ring: b.ring, name: b.name };
+      } else cur = { ...bfit, at: (bfit.at + 1) % Math.max(1, bfit.fits.length) };
+      setBfit(cur);
+      const f = cur.fits[cur.at];
       if (!f) return notify('Could not fit', 'The plan outline and the building outline could not be laid on each other.');
       setPending(null);
       setCandidate({
         alignment: { controlPoints: f.controlPoints, ref: f.ref, match: f.match, meanError: 0 },
-        osm: [fitsRef.current.ring],
-        credit: `${fitsRef.current.name ? fitsRef.current.name + '. ' : ''}Fit ${fitsRef.current.at + 1} of ${fitsRef.current.fits.length}. ${OSM_CREDIT}`,
+        osm: [cur.ring],
+        credit: `${cur.name ? cur.name + '. ' : ''}Fit ${cur.at + 1} of ${cur.fits.length}. ${OSM_CREDIT}`,
       });
     } catch (e) {
       notify('Could not look up the building', String((e as Error)?.message ?? e));
@@ -551,7 +553,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
             setTool(null);
             setCandidate(null);
           }} />
-        {fitsRef.current.fits.length > 1 && candidate.osm[0] === fitsRef.current.ring && (
+        {bfit.fits.length > 1 && candidate.osm[0] === bfit.ring && (
           <Button label="Other way round" style={{ flex: 1 }} onPress={() => fitToBuilding(true)} />
         )}
         <Button label="Discard" style={{ flex: 1 }} onPress={() => setCandidate(null)} />
