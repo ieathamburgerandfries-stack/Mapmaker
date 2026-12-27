@@ -16,6 +16,7 @@ import { MapCanvas, MapCanvasHandle } from '../components/MapCanvas';
 import { loadPixels } from '../imageio';
 import { alignToOsm, Alignment, crossCheck } from '../lib/align';
 import { averageFixes, Fix } from '../lib/filter';
+import { fetchBuilding, fitOutline, OutlineFit } from '../lib/footprint';
 import { fetchFootpaths, fetchSgLines, inSingapore, OSM_CREDIT, SG_CREDIT, SG_DATASETS } from '../lib/osm';
 import { buildingOutline, detectWalkways, keepInside, lightLines, palette, Raster, RGB, sampleColour } from '../lib/raster';
 import { useLocation } from '../hooks/useLocation';
@@ -60,6 +61,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   const [tool, setTool] = useState<{ kind: 'north' | 'scale'; pts: Px[] } | null>(null);
   const [lengthText, setLengthText] = useState('');
   const [swatches, setSwatches] = useState<RGB[]>([]);
+  const fitsRef = useRef<{ fits: OutlineFit[]; at: number; ring: LatLng[]; name?: string }>({ fits: [], at: 0, ring: [] });
   const [dashed, setDashed] = useState(false); // the line being detected is dashed or dotted
   // Detected stretches with no real path under them (indices into map.edges), after a cross-check.
   const [doubt, setDoubt] = useState<number[] | null>(null);
@@ -282,6 +284,37 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
       edit((m) => ({ ...m, outline: outline.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale })) }));
     } catch (e) {
       notify('Could not read the picture', String((e as Error)?.message ?? e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /**
+   * Floor plans: find the building the photo was taken in (or the user is standing in) and lay
+   * the plan's outline on its real footprint. Symmetrical buildings fit more than one way round,
+   * so repeated presses step through the candidates.
+   */
+  async function fitToBuilding(next = false) {
+    if (!map.outline) return;
+    try {
+      if (!next) {
+        const at = map.takenAt ?? map.controlPoints[0]?.geo ?? (loc.coords ? { lat: loc.coords.lat, lng: loc.coords.lng } : null);
+        if (!at) return notify('Where is this building?', 'Mapmaker needs a location: take the photo with location on, or wait for GPS.');
+        setBusy('Looking up the building on OpenStreetMap…');
+        const b = await fetchBuilding(at);
+        if (!b) return notify('No building found', 'OpenStreetMap has no building outline within 150 m of that spot.');
+        fitsRef.current = { fits: fitOutline(map.outline, b.ring, map.width, map.height), at: 0, ring: b.ring, name: b.name };
+      } else fitsRef.current.at = (fitsRef.current.at + 1) % Math.max(1, fitsRef.current.fits.length);
+      const f = fitsRef.current.fits[fitsRef.current.at];
+      if (!f) return notify('Could not fit', 'The plan outline and the building outline could not be laid on each other.');
+      setPending(null);
+      setCandidate({
+        alignment: { controlPoints: f.controlPoints, ref: f.ref, match: f.match, meanError: 0 },
+        osm: [fitsRef.current.ring],
+        credit: `${fitsRef.current.name ? fitsRef.current.name + '. ' : ''}Fit ${fitsRef.current.at + 1} of ${fitsRef.current.fits.length}. ${OSM_CREDIT}`,
+      });
+    } catch (e) {
+      notify('Could not look up the building', String((e as Error)?.message ?? e));
     } finally {
       setBusy(null);
     }
@@ -518,6 +551,9 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
             setTool(null);
             setCandidate(null);
           }} />
+        {fitsRef.current.fits.length > 1 && candidate.osm[0] === fitsRef.current.ring && (
+          <Button label="Other way round" style={{ flex: 1 }} onPress={() => fitToBuilding(true)} />
+        )}
         <Button label="Discard" style={{ flex: 1 }} onPress={() => setCandidate(null)} />
       </View>
     </>
@@ -635,6 +671,10 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
       {map.kind === 'floorplan' && (
         <Button label={map.outline ? 'Building outline ✓ (find again)' : 'Find the building outline from its walls'}
           style={{ marginTop: 8 }} disabled={!!busy} onPress={findOutline} />
+      )}
+      {map.kind === 'floorplan' && map.outline && (
+        <Button label="Fit the plan to this building (no pins needed)" style={{ marginTop: 8 }} disabled={!!busy}
+          onPress={() => fitToBuilding()} />
       )}
       {map.controlPoints.length > 0 && (
         <>

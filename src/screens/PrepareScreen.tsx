@@ -5,10 +5,10 @@ import Svg, { Ellipse as SvgEllipse, Polygon } from 'react-native-svg';
 
 import { loadPixels, savePixels } from '../imageio';
 import { fitEllipse, isConvexQuad, rectifiedSize, straighten, unsquash } from '../lib/homography';
-import { enhance, evenLighting } from '../lib/raster';
+import { enhance, evenLightingAuto, isDark } from '../lib/raster';
 import type { Px } from '../lib/types';
 import { newId } from '../store';
-import { Button, colors, notify } from '../ui';
+import { Button, colors, confirmChoice, notify } from '../ui';
 
 export type Prepared = { image: string; width: number; height: number };
 
@@ -97,7 +97,13 @@ export function PrepareScreen(props: {
       } else if (shape === 'circle' && ellipse) {
         out = unsquash(raster, { ...ellipse, cx: ellipse.cx / scale, cy: ellipse.cy / scale, a: ellipse.a / scale, b: ellipse.b / scale });
       }
-      if (doLight) out = evenLighting(out);
+      if (doLight) {
+        // A white-on-black board is corrected as its negative. Say so, and let the user overrule the guess.
+        const dark = isDark(out)
+          ? await confirmChoice('This looks like a white-on-black print', 'Mapmaker will correct the lighting on its negative and turn it back. Choose "Treat as normal" if the picture is really dark-on-light and just badly lit.', 'Correct as negative', 'Treat as normal')
+          : false;
+        out = evenLightingAuto(out, dark);
+      }
       if (doRestore) out = enhance(out);
       props.onDone({ image: await savePixels(out, newId()), width: out.w, height: out.h });
     } catch (e) {

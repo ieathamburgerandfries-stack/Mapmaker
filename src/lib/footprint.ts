@@ -1,0 +1,144 @@
+import { fromLocal, haversine, toLocal } from './geo';
+import { fitGeoRef, GeoRef } from './georef';
+import { OVERPASS_URL } from './osm';
+import type { ControlPoint, LatLng, Px } from './types';
+
+/**
+ * Calibrating a floor plan from the building itself. The plan's outline (from
+ * its wall lines) has the same shape as the building's footprint on the real
+ * map, just turned, scaled and moved. Find the building from where the photo
+ * was taken, then find the turn and scale that lay one outline on the other.
+ */
+export type Building = { name?: string; ring: LatLng[] };
+
+export function overpassBuildings(centre: LatLng, radius = 150): string {
+  return `[out:json][timeout:25];way(around:${Math.round(radius)},${centre.lat.toFixed(6)},${centre.lng.toFixed(6)})[building];out tags geom;`;
+}
+
+export function parseBuildings(json: unknown): Building[] {
+  const els = (json as { elements?: { type: string; tags?: Record<string, string>; geometry?: { lat: number; lon: number }[] }[] })?.elements ?? [];
+  return els
+    .filter((e) => e.type === 'way' && (e.geometry?.length ?? 0) >= 4)
+    .map((e) => ({ name: e.tags?.name, ring: e.geometry!.map((g) => ({ lat: g.lat, lng: g.lon })) }));
+}
+
+const inside = (ring: LatLng[], p: LatLng) => {
+  let hit = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[i], b = ring[j];
+    if (a.lat > p.lat !== b.lat > p.lat && p.lng < ((b.lng - a.lng) * (p.lat - a.lat)) / (b.lat - a.lat) + a.lng) hit = !hit;
+  }
+  return hit;
+};
+
+/** The building the user is in: the one containing `at`, else the one with the nearest corner. */
+export function pickBuilding(list: Building[], at: LatLng): Building | null {
+  const holding = list.filter((b) => inside(b.ring, at));
+  const pool = holding.length ? holding : list;
+  let best: Building | null = null, bd = Infinity;
+  for (const b of pool) {
+    // Among several that contain the point (a mall and a kiosk inside it), prefer the largest.
+    const d = holding.length ? -b.ring.length - haversine(b.ring[0], b.ring[Math.floor(b.ring.length / 2)]) : Math.min(...b.ring.map((v) => haversine(v, at)));
+    if (d < bd) { bd = d; best = b; }
+  }
+  return best;
+}
+
+export async function fetchBuilding(at: LatLng): Promise<Building | null> {
+  const res = await fetch(OVERPASS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'data=' + encodeURIComponent(overpassBuildings(at)),
+  });
+  if (!res.ok) throw new Error(`OpenStreetMap server replied ${res.status}. Try again in a minute.`);
+  return pickBuilding(parseBuildings(await res.json()), at);
+}
+
+type P = { x: number; y: number };
+function hull(pts: P[]): P[] {
+  const s = [...pts].sort((a, b) => a.x - b.x || a.y - b.y);
+  const cross = (o: P, a: P, b: P) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const half = (l: P[]) => { const o: P[] = []; for (const p of l) { while (o.length >= 2 && cross(o[o.length - 2], o[o.length - 1], p) <= 0) o.pop(); o.push(p); } o.pop(); return o; };
+  return [...half(s), ...half(s.reverse())];
+}
+function shape(poly: P[]) {
+  let a = 0, cx = 0, cy = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i], q = poly[(i + 1) % poly.length], k = p.x * q.y - q.x * p.y;
+    a += k; cx += (p.x + q.x) * k; cy += (p.y + q.y) * k;
+  }
+  return { size: Math.sqrt(Math.abs(a) / 2), c: { x: cx / (3 * a), y: cy / (3 * a) } };
+}
+function rim(poly: P[], n: number): P[] {
+  const len = poly.map((p, i) => Math.hypot(poly[(i + 1) % poly.length].x - p.x, poly[(i + 1) % poly.length].y - p.y));
+  const total = len.reduce((t, v) => t + v, 0), out: P[] = [];
+  for (let k = 0; k < n; k++) {
+    let d = (k / n) * total, i = 0;
+    while (d > len[i]) { d -= len[i]; i++; }
+    const p = poly[i], q = poly[(i + 1) % poly.length], t = len[i] ? d / len[i] : 0;
+    out.push({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
+  }
+  return out;
+}
+function toEdge(poly: P[], p: P): number {
+  let best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+    best = Math.min(best, Math.hypot(a.x + t * dx - p.x, a.y + t * dy - p.y));
+  }
+  return best;
+}
+
+export type OutlineFit = {
+  controlPoints: ControlPoint[];
+  ref: GeoRef;
+  /** 1 = the two outlines coincide; below about 0.9 the shapes do not really agree. */
+  match: number;
+};
+
+/**
+ * Ways of laying the plan's outline on the building's footprint, best first.
+ * A near-symmetrical building fits almost as well turned round, so several
+ * candidates are returned for the user to choose between.
+ */
+export function fitOutline(outlinePx: Px[], ring: LatLng[], width: number, height: number): OutlineFit[] {
+  if (outlinePx.length < 3 || ring.length < 4) return [];
+  const origin: LatLng = { lat: ring.reduce((t, p) => t + p.lat, 0) / ring.length, lng: ring.reduce((t, p) => t + p.lng, 0) / ring.length };
+  const M = hull(ring.map((g) => { const l = toLocal(origin, g); return { x: l.e, y: l.s }; }));
+  const Pp = hull(outlinePx);
+  const sm = shape(M), sp = shape(Pp);
+  const rimP = rim(Pp, 90), rimM = rim(M, 90);
+  // Picture pixel -> metres: scale k, turn r, centroid to centroid plus a shift.
+  const cost = (k: number, r: number, sx: number, sy: number) => {
+    const c = Math.cos(r), s = Math.sin(r);
+    const fwd = (p: P) => ({ x: k * (c * (p.x - sp.c.x) - s * (p.y - sp.c.y)) + sm.c.x + sx, y: k * (s * (p.x - sp.c.x) + c * (p.y - sp.c.y)) + sm.c.y + sy });
+    const inPlan = Pp.map(fwd);
+    let t = 0;
+    for (const p of rimP) t += toEdge(M, fwd(p));
+    for (const q of rimM) t += toEdge(inPlan, q);
+    return t / (rimP.length + rimM.length) / sm.size;
+  };
+  const k0 = sm.size / sp.size;
+  const coarse = Array.from({ length: 180 }, (_, i) => ({ r: (i * 2 * Math.PI) / 180, c: cost(k0, (i * 2 * Math.PI) / 180, 0, 0) }));
+  const minima = coarse.filter((v, i) => v.c <= coarse[(i + 179) % 180].c && v.c <= coarse[(i + 1) % 180].c).sort((a, b) => a.c - b.c).slice(0, 4);
+  const fits = minima.map((m) => {
+    const v = { k: k0, r: m.r, sx: 0, sy: 0, c: m.c };
+    let step = { k: 0.05, r: 0.03, t: sm.size * 0.06 };
+    for (let round = 0; round < 40 && step.r > 0.0005; round++) {
+      let better = false;
+      for (const t of [
+        { ...v, k: v.k * (1 + step.k) }, { ...v, k: v.k / (1 + step.k) }, { ...v, r: v.r + step.r }, { ...v, r: v.r - step.r },
+        { ...v, sx: v.sx + step.t }, { ...v, sx: v.sx - step.t }, { ...v, sy: v.sy + step.t }, { ...v, sy: v.sy - step.t },
+      ]) { t.c = cost(t.k, t.r, t.sx, t.sy); if (t.c < v.c - 1e-9) { Object.assign(v, t); better = true; } }
+      if (!better) step = { k: step.k / 2, r: step.r / 2, t: step.t / 2 };
+    }
+    const c = Math.cos(v.r), s = Math.sin(v.r);
+    const controlPoints = [{ x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 0, y: height }].map((p, i) => ({
+      id: `auto${i}`, px: p,
+      geo: fromLocal(origin, v.k * (c * (p.x - sp.c.x) - s * (p.y - sp.c.y)) + sm.c.x + v.sx, v.k * (s * (p.x - sp.c.x) + c * (p.y - sp.c.y)) + sm.c.y + v.sy),
+    }));
+    return { controlPoints, ref: fitGeoRef(controlPoints)!, match: Math.max(0, 1 - v.c * 4) };
+  });
+  return fits.filter((f) => f.ref).sort((a, b) => b.match - a.match);
+}

@@ -5,7 +5,7 @@ Last updated 27 Dec 2026.
 
 ## Where things stand
 
-Working and unit-tested (46 tests), and driven end to end in a browser with simulated GPS:
+Working and unit-tested (49 tests), and driven end to end in a browser with simulated GPS:
 picture import; corner and circle correction; lighting (to white paper) and colour restore;
 guided capture (photos are processed in the background while the next is taken); removing
 glare with a second photo; joining overlapping photos; walkway detection with gap
@@ -92,13 +92,30 @@ the hotel plan exactly; on the mall plan the first version missed the separate s
 (fixed by also taking in sizeable groups of lines right beside the main one; re-run, it now includes the wing and leaves out the edge of the board). The outline is
 used to keep the position dot inside the building.
 
-Next for wall lines, in order of value:
-1. Fit the outline to the building's real footprint from OpenStreetMap: calibration from one
-   photo with no pins. The outline is convex, so buildings with courtyards or L-shapes need
-   the true outer contour instead.
-2. Corridors: the free space between walls, thinned to centre lines, as the walkable network.
+Fitting the plan to the building (27 Dec 2026): built. The building is looked up on
+OpenStreetMap from where the photo was taken (or the first pin, or live GPS), and the plan's
+outline is laid on its footprint by trying every rotation; near-symmetrical buildings give
+several candidates to step through. Unit-tested on a made-up building. Not yet tried on a
+real building or against the live server: the two test photos carry no location.
+
+Lighting on dark boards (27 Dec 2026): correcting the negative and turning it back works in
+principle and is built, with a prompt. On the mall photo it darkens the board overall (block
+brightness 34-171 before, 11-126 after) but the glare patches are still clearly visible. A
+second photo from another angle remains the real fix for glare.
+
+Next for floor plans, in order of value:
+1. **Try the building fit for real**: needs a floor-plan photo taken with location on, in a
+   building whose outline is on OpenStreetMap.
+2. **Find the building by name** as well as by location (a search box; OpenStreetMap's
+   name search).
+3. **Upper floors from the ground floor.** The ground floor matches the footprint best. Other
+   floors can be tied to it by features that sit in the same place on every floor: lift
+   shafts and stair cores. Needs: a way to mark or detect lifts on each plan (the crossed-box
+   symbol is a good target), then a fit between the two sets of marks; and a floor picker.
+4. **True outline instead of a convex one**, for L-shaped buildings and courtyards.
+5. Corridors: the free space between walls, thinned to centre lines, as the walkable network.
    Rooms are free space too, so this needs door gaps and room size to tell them apart.
-3. Stop the dot crossing walls: a position step that passes through a wall line is unlikely.
+6. Stop the dot crossing walls: a position step that passes through a wall line is unlikely.
 
 What these showed:
 - The marked routes are dashed or dotted, which the detector dropped as specks. Added a
@@ -106,10 +123,10 @@ What these showed:
 - The routes shown are escape routes, not all the corridors. The corridors themselves are the
   empty space between wall lines, which nothing in the app extracts yet (it would need the
   walls traced and the free space between them thinned to centre lines).
-- Even lighting assumes white paper; on a black board it should be left off. A dark-background
-  version (scale to the darkest tones) is not built.
-- No north arrow or scale bar on either plan, so calibration has to come from pins, or from
-  fitting the plan's outer wall to the building's outline (not built).
+- Even lighting assumed white paper. It now detects a dark board, asks, and corrects it as a
+  negative (see above for how well).
+- No north arrow or scale bar on either plan, so calibration has to come from pins or from
+  fitting the plan's outline to the building's footprint.
 - Finding a solid coloured "You are here" dot by colour works when its colour is unique on the
   plan (the orange dot); the hotel's red dot shares its colour with the fire symbols.
 
@@ -136,10 +153,7 @@ What these showed:
 5. **Recognising that a new photo is a map already in the library**, and merging into it.
    The matching code can do the comparison; the library flow is not built. Combining is
    currently only offered while a map is being added.
-6. **Floor plans: using the building outline.** The building footprint is in OpenStreetMap;
-   fitting the plan's outer wall to it would calibrate a floor plan from one photo. Today:
-   "You are here" pin from the photo's location, north + scale, and the dot is kept inside
-   the plan. GPS indoors stays poor; real indoor positioning needs Wi-Fi/BLE or step counting.
+6. **Floor plans**: see the floor-plan test case above for what is built and what is next.
 7. **A machine-learning model for matching or reading.** Not needed so far for matching.
    It would help most with text (legend, scale, names) and with reflections in a single photo.
 

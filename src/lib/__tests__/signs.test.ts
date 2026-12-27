@@ -4,11 +4,12 @@ import path from 'path';
 import jpeg from 'jpeg-js';
 
 import { alignToOsm, crossCheck } from '../align';
+import { fitOutline, overpassBuildings, parseBuildings, pickBuilding } from '../footprint';
 import { haversine, offset } from '../geo';
 import { fitGeoRef, geoToPx, pxToGeo } from '../georef';
 import { fitEllipse, unsquash } from '../homography';
 import { exifLocation, inSingapore, overpassQuery, parseGeoJsonLines } from '../osm';
-import { buildingOutline, detectWalkways, evenLighting, keepInside, lightLines, palette, Raster, sampleColour } from '../raster';
+import { buildingOutline, detectWalkways, evenLighting, evenLightingAuto, invert, isDark, keepInside, lightLines, palette, Raster, sampleColour } from '../raster';
 
 const load = (name: string): Raster => {
   const j = jpeg.decode(fs.readFileSync(path.join(__dirname, 'fixtures', name)), { useTArray: true });
@@ -143,6 +144,43 @@ describe('floor plans: wall lines', () => {
     expect(keepInside(outline, { x: 120, y: 100 })).toEqual({ x: 120, y: 100 });
     const pulled = keepInside(outline, { x: 290, y: 100 });
     expect(pulled.x).toBeLessThan(253); expect(pulled.y).toBeCloseTo(100, 0);
+  });
+});
+
+describe('floor plan to building', () => {
+  // An irregular four-sided building; the plan shows it at 0.2 m per pixel, turned 37 degrees.
+  const cornersM = [[0, 0], [60, 5], [52, 40], [-8, 30]]; // metres east, south of `sign`
+  const ring = [...cornersM, cornersM[0]].map(([e, s]) => offset(offset(sign, 90, e), 180, s));
+  const turn = (37 * Math.PI) / 180;
+  const toPx = ([e, s]: number[]) => ({ x: 300 + 5 * (Math.cos(turn) * e + Math.sin(turn) * s), y: 200 + 5 * (-Math.sin(turn) * e + Math.cos(turn) * s) });
+  test('lays the plan outline on the footprint: right scale, right way round, right place', () => {
+    const fits = fitOutline(cornersM.map(toPx), ring, 800, 600);
+    expect(fits[0].match).toBeGreaterThan(0.95);
+    expect(fits[0].ref.metersPerPx).toBeCloseTo(0.2, 2);
+    cornersM.forEach((c, i) => expect(haversine(pxToGeo(fits[0].ref, toPx(c)), ring[i])).toBeLessThan(1));
+  });
+  test('picks the building the photo was taken in', () => {
+    expect(overpassBuildings(sign)).toContain('[building]');
+    const other = ring.map((p) => offset(p, 90, 200));
+    const list = parseBuildings({ elements: [
+      { type: 'way', tags: { name: 'Far Hall' }, geometry: other.map((p) => ({ lat: p.lat, lon: p.lng })) },
+      { type: 'way', tags: { name: 'Here Mall' }, geometry: ring.map((p) => ({ lat: p.lat, lon: p.lng })) },
+    ] });
+    expect(pickBuilding(list, offset(offset(sign, 90, 25), 180, 20))!.name).toBe('Here Mall');
+    expect(pickBuilding(list, offset(sign, 90, 190))!.name).toBe('Far Hall'); // outside both: nearest
+  });
+  test('a white-on-black board is recognised and corrected through its negative', () => {
+    const w = 120, h = 90, r: Raster = { w, h, data: new Uint8ClampedArray(w * h * 4) };
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const v = 20 + (x / w) * 70 + (x % 15 === 0 ? 150 : 0); // board brighter to the right, light lines
+      r.data.set([v, v, v, 255], (y * w + x) * 4);
+    }
+    expect(isDark(r)).toBe(true);
+    expect(isDark(invert(r))).toBe(false);
+    const g = (q: Raster, x: number) => q.data[(45 * w + x) * 4];
+    const fixed = evenLightingAuto(r);
+    expect(Math.abs(g(fixed, 112) - g(fixed, 7))).toBeLessThan(Math.abs(g(r, 112) - g(r, 7)) / 2); // board evened out
+    expect(g(fixed, 60)).toBeGreaterThan(g(fixed, 67) + 60); // lines still stand out
   });
 });
 

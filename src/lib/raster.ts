@@ -41,6 +41,29 @@ export function sampleColour(r: Raster, x: number, y: number, radius = 5): RGB {
  * branches mirrored in the glass) are not removed: a single photo cannot tell
  * them from print.
  */
+/** True for a picture that is mostly dark: a white-on-black print rather than black-on-white. */
+export function isDark(r: Raster): boolean {
+  let dark = 0, n = 0;
+  for (let i = 0; i < r.data.length; i += 40, n++) if (0.299 * r.data[i] + 0.587 * r.data[i + 1] + 0.114 * r.data[i + 2] < 110) dark++;
+  return dark > n * 0.55;
+}
+
+/** The negative of a picture. */
+export function invert(r: Raster): Raster {
+  const out = new Uint8ClampedArray(r.data.length);
+  for (let i = 0; i < out.length; i += 4) { out[i] = 255 - r.data[i]; out[i + 1] = 255 - r.data[i + 1]; out[i + 2] = 255 - r.data[i + 2]; out[i + 3] = 255; }
+  return { w: r.w, h: r.h, data: out };
+}
+
+/**
+ * Even lighting for either kind of print. A white-on-black board is turned into its negative
+ * first, so that its board plays the part of the white paper, corrected, and turned back.
+ * Glare on a dark board becomes shade on the negative, which is what the correction removes.
+ */
+export function evenLightingAuto(r: Raster, dark = isDark(r)): Raster {
+  return dark ? invert(evenLighting(invert(r))) : evenLighting(r);
+}
+
 export function evenLighting(r: Raster): Raster {
   const cells = 8;
   const size = Math.max(8, Math.ceil(Math.max(r.w, r.h) / cells));
@@ -661,7 +684,9 @@ export function bridgeGaps(net: Network, maxGap: number): Network {
  * clearly brighter than its own surroundings, which holds inside a glare
  * patch and outside it alike.
  */
-export function lightLines(r: Raster, contrast = 28): Mask {
+export function lightLines(src: Raster, contrast = 28): Mask {
+  // A black-on-white plan is handled as its negative, so both kinds go through the same test.
+  const r = isDark(src) ? src : invert(src);
   const { w, h } = r, n = w * h;
   const lum = new Float32Array(n);
   for (let p = 0, i = 0; p < n; p++, i += 4) lum[p] = 0.299 * r.data[i] + 0.587 * r.data[i + 1] + 0.114 * r.data[i + 2];

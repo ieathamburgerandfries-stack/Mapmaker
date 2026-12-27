@@ -75,3 +75,14 @@ const s = StyleSheet.create({
   },
   btnText: { fontSize: 15, fontWeight: '600', color: colors.ink },
 });
+
+/** A two-way question. Resolves true for the first choice, false for the second. */
+export function confirmChoice(title: string, message: string, first: string, second: string): Promise<boolean> {
+  if (Platform.OS === 'web') return Promise.resolve(window.confirm(`${title}\n\n${message}\n\nOK = ${first}. Cancel = ${second}.`));
+  return new Promise((resolve) =>
+    Alert.alert(title, message, [
+      { text: second, onPress: () => resolve(false) },
+      { text: first, onPress: () => resolve(true) },
+    ], { cancelable: false }),
+  );
+}
