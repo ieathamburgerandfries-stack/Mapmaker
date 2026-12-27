@@ -76,6 +76,28 @@ Better source pictures help more than any algorithm: square-on, filling the fram
 reflections (shoot from slightly to one side, or shade the glass), and one close-up per
 quarter of the sign if the trails are thin.
 
+## Test case: floor plans (fire-escape plans, white lines on black)
+
+Two photos, run 27 Dec 2026 (not in the repository).
+
+| Photo | Result |
+| --- | --- |
+| Hotel floor (matt board, taken at an angle) | With dash joining on, both the blue accessible route and the red escape route are traced nearly completely, with one or two false bridges. Without it only the blue one is found. |
+| Mall floor (glossy board, glare patches) | The orange "You are here" dot is found by colour. The blue dashed route is traced for roughly 40% of its length with dash joining: straight horizontal and vertical runs are found, sloping runs and the parts under glare are not, and there is one false bridge. |
+
+What these showed:
+- The marked routes are dashed or dotted, which the detector dropped as specks. Added a
+  "Dashed" switch that closes the gaps before tracing.
+- The routes shown are escape routes, not all the corridors. The corridors themselves are the
+  empty space between wall lines, which nothing in the app extracts yet (it would need the
+  walls traced and the free space between them thinned to centre lines).
+- Even lighting assumes white paper; on a black board it should be left off. A dark-background
+  version (scale to the darkest tones) is not built.
+- No north arrow or scale bar on either plan, so calibration has to come from pins, or from
+  fitting the plan's outer wall to the building's outline (not built).
+- Finding a solid coloured "You are here" dot by colour works when its colour is unique on the
+  plan (the orange dot); the hotel's red dot shares its colour with the fire symbols.
+
 ## Requested, not built yet
 
 1. **Perspective from the circle plus real roads.** A circle seen at an angle is exactly an
@@ -135,6 +157,7 @@ belong to someone else, and location-tagged floor plans of private buildings are
 Detection
 - Works by colour, so it needs lines drawn in a colour distinct from their surroundings.
 - Lines 1-2 px wide at the 1000 px working size are mostly missed.
+- Dashed lines need the Dashed switch; sloping dashes and widely spaced dots are still missed.
 - Low-contrast lines (grey roads on white) are broken up by reflections.
 - Gap bridging is a guess. On the clean sample map it currently adds a few short bridges at
   place markers near the picture edge; they are harmless but wrong.

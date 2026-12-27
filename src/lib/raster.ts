@@ -423,6 +423,11 @@ export type DetectOptions = {
    * strokes much thinner (lettering, symbols) or much thicker (filled areas) in the same colour are dropped.
    */
   seeds?: Px[];
+  /**
+   * For dashed or dotted lines: close gaps up to about twice this many pixels, so the dashes
+   * merge into one line before it is traced. 0 or omitted for solid lines.
+   */
+  join?: number;
 };
 
 /** For every set pixel, roughly how many pixels it is from the nearest unset one (half the stroke width at a centre line). */
@@ -454,7 +459,14 @@ export function detectWalkways(r: Raster, colours: RGB[], opts: DetectOptions = 
   const dist = colourDistance(r, colours);
   const tolerance = opts.tolerance ?? autoTolerance(dist);
   const area = r.w * r.h;
-  const mask = fillHoles(removeSmall(close(colourMask(r, colours, tolerance, dist)), Math.max(12, area * 0.0004)), area * 0.004);
+  let raw = colourMask(r, colours, tolerance, dist);
+  if (opts.join) {
+    // Dashes are tiny separate marks: swell them until they touch, then shrink back.
+    const n = Math.round(opts.join);
+    for (let i = 0; i < n; i++) raw = morph(raw, true);
+    for (let i = 0; i < n; i++) raw = morph(raw, false);
+  }
+  const mask = fillHoles(removeSmall(close(raw), Math.max(12, area * 0.0004)), area * 0.004);
   const centre = thin(mask);
   if (opts.seeds?.length) {
     // Thickness of the line the user tapped = the deepest mask pixel near each tap.

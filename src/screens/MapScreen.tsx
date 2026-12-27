@@ -60,6 +60,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   const [tool, setTool] = useState<{ kind: 'north' | 'scale'; pts: Px[] } | null>(null);
   const [lengthText, setLengthText] = useState('');
   const [swatches, setSwatches] = useState<RGB[]>([]);
+  const [dashed, setDashed] = useState(false); // the line being detected is dashed or dotted
   // Detected stretches with no real path under them (indices into map.edges), after a cross-check.
   const [doubt, setDoubt] = useState<number[] | null>(null);
   // Paths
@@ -238,12 +239,13 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   }, [averaging]);
 
   // ---- Walkway detection ---------------------------------------------------
-  async function runDetect(colours: RGB[], seeds: Px[], tolerance?: number) {
+  async function runDetect(colours: RGB[], seeds: Px[], tolerance?: number, join = dashed) {
     setBusy('Finding walkways…');
     try {
       pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
       const { raster, scale } = pixels.current;
-      const found = detectWalkways(raster, colours, { tolerance, scale, seeds });
+      // Dashed lines: close gaps of up to about 1.5% of the picture's longer side.
+      const found = detectWalkways(raster, colours, { tolerance, scale, seeds, join: join ? Math.round(Math.max(raster.w, raster.h) * 0.008) : 0 });
       edit((m) => ({ ...m, nodes: found.nodes, edges: found.edges, routes: colours }));
       setSelected(null);
       setDetect({ colours, seeds, tolerance: found.tolerance, found: found.edges.length, inferred: found.edges.filter((e) => e.inferred).length });
@@ -658,6 +660,8 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
           onPress={() => runDetect(detect.colours, detect.seeds, detect.tolerance! * 0.8)} />
         <Button label="Wider" style={{ flex: 1 }} disabled={!detect.tolerance || !!busy}
           onPress={() => runDetect(detect.colours, detect.seeds, detect.tolerance! * 1.25)} />
+        <Button label={dashed ? 'Dashed ✓' : 'Dashed?'} style={{ flex: 1 }} disabled={!!busy}
+          onPress={() => { setDashed(!dashed); if (detect.colours.length) void runDetect(detect.colours, detect.seeds, detect.tolerance, !dashed); }} />
         <Button label="Start over" style={{ flex: 1 }} disabled={!detect.colours.length || !!busy}
           onPress={() => { edit((m) => ({ ...m, nodes: [], edges: [], routes: [] })); setDetect({ colours: [], seeds: [] }); }} />
         <Button label="Done" kind="primary" style={{ flex: 1 }} onPress={() => setDetect(null)} />
