@@ -1,7 +1,7 @@
-# Routemaker
+# Mapmaker
 
 Turn a picture of any map into a live map. Photograph a theme-park map, a trail board or a
-mall floor plan, tell Routemaker where two spots on it are in the real world, and it shows
+mall floor plan, tell Mapmaker where two spots on it are in the real world, and it shows
 where you are, which way you are facing, and a route to wherever you tap.
 
 ![Navigate, Calibrate and Paths screens](docs/screens.png)
@@ -10,18 +10,22 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 
 ## What it does
 
-| Requirement | How it works |
+| Need | How it works |
 | --- | --- |
-| Take in pictures of maps and floor plans | Take a photo or choose one from the library. Each map is tagged *Outdoor map* or *Floor plan*. |
-| Angled photos | **Straighten**: drag four handles onto the map's corners and the picture is re-projected as if photographed square-on. |
-| Faded or yellowed maps | **Restore colours**: stretches each colour channel back to full range and lifts saturation. |
-| Take in the user's GPS position | `expo-location`, foreground only, highest accuracy, then smoothed (see below). |
-| Show live position and facing direction | **Calibrate** ties the picture to the world, by pins or automatically against OpenStreetMap. A blue dot, accuracy halo and facing cone are drawn on the picture. |
-| Walkway detection | **Paths → Detect from picture**: tap a walkway; everything in that colour is followed and turned into an editable path network. |
+| Pictures of maps and floor plans | Take a photo or choose one. Each map is tagged *Outdoor map* or *Floor plan*. |
+| Angled photos | **Corners**: drag four handles onto the map's corners. **Circle**: for maps drawn inside a circle, drag five handles onto its rim and the picture is stretched until round. |
+| Shade, dim light, fading | **Even lighting** flattens shade and dimness; **Restore colours** undoes fading and colour cast. |
+| Live position and facing direction | **Calibrate** ties the picture to the world: by pins, by the map's own north arrow + scale bar + one pin, or automatically against real path data. |
+| "You are here" | The photo's location (from its EXIF tag, or the phone's position when taken in-app) can be dropped on the marker as a pin in one tap. |
+| Walkway detection | **Paths → Detect from picture**: tap a walkway or pick its colour from swatches of the picture's main colours. Lettering and filled areas in the same colour are left out by line thickness. |
+| Colour-coded routes | Pick several colours; each stretch remembers which colour it was drawn in. |
 | Maps partly covered (moss, stickers, wear) | Detected paths that stop dead are joined to the path they most plausibly continued into (dashed lines). |
-| Optimise a route and show progress | Shortest path over the network; walked part grey, distance and time left, re-plans if you stray. |
+| Floor plans | GPS that lands just outside the plan is pulled back inside it; *I'm here* places you by hand. |
+| Routes and progress | Shortest path over the network; walked part grey, distance and time left, re-plans if you stray. |
 
 ![Detect walkways, align with OpenStreetMap, straighten, result](docs/screens-2.png)
+
+![Colour swatches, circle correction, north arrow and scale bar](docs/screens-3.png)
 
 ## How the position is made accurate
 
@@ -33,10 +37,12 @@ Position and facing accuracy is the priority of this version. Five things contri
    one, the dot is shown on it, which removes most sideways wobble. Toggle it in the status bar.
 3. **Averaged pins.** *I'm standing here* collects five seconds of GPS and takes the
    accuracy-weighted average instead of a single reading.
-4. **Alignment with OpenStreetMap.** With one rough pin and the detected walkways, Routemaker
-   fetches the real footpaths nearby and slides, turns and scales the picture until its walkways
-   sit on them, then allows a little stretch. The proposal is drawn over the picture (purple) with
-   a match score for you to accept or discard.
+4. **Automatic alignment.** With one rough pin and the detected lines, Mapmaker fetches real
+   path geometry nearby and slides, turns and scales the picture until the two line up, then
+   allows a little stretch. Sources: OpenStreetMap footpaths, OpenStreetMap footpaths + roads,
+   and in Singapore the NParks Park Connector and Tracks datasets from data.gov.sg. The proposal
+   is drawn over the picture (purple) with a match score to accept or discard. If the north
+   arrow and scale bar have been read, the search starts from them.
 5. **Facing direction.** The compass is smoothed; when it reports low confidence and you are
    walking, the direction of travel from GPS is used instead, and the status bar says which.
 
@@ -102,7 +108,7 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 - **Walkway detection works by colour.** It needs walkways drawn in a colour distinct from their
   surroundings. Photos with strong shadows or glare, or maps where paths and buildings share a
   colour, will need *Narrower*, a second colour, or hand tidying.
-- **Covered areas are bridged, not redrawn.** Where something hides the map, Routemaker joins the
+- **Covered areas are bridged, not redrawn.** Where something hides the map, Mapmaker joins the
   walkways across the gap. It does not repaint the hidden picture; that needs a generative image
   model, which this version does not use.
 - **Alignment needs OpenStreetMap coverage** and an internet connection, and looks 900 m around
@@ -110,7 +116,7 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 - **Picture processing runs in JavaScript.** Straightening a large photo can take several seconds on a
   phone; pictures are reduced to 1400 px on the long side when straightened or restored.
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Not yet run on a physical device.** The logic is unit-tested (30 tests, including detection on
+- **Not yet run on a physical device.** The logic is unit-tested (41 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and every flow has been driven in a
   browser with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing on a phone still need a device.
@@ -120,12 +126,13 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 ```
 App.tsx                      two screens: map list, one map
 src/lib/                     pure logic, no React (unit-tested)
+                             see docs/ROADMAP.md for limitations and future work
   geo.ts                     distances, local metres <-> lat/lng, formatting
   georef.ts                  fit picture <-> world from control points (least squares)
-  raster.ts                  restore colours, walkway detection, gap bridging
-  homography.ts              perspective correction
+  raster.ts                  lighting, colours, palette, walkway detection, gap bridging
+  homography.ts              perspective correction, circle (ellipse) correction
   align.ts                   automatic alignment against OpenStreetMap footpaths
-  osm.ts                     Overpass query for footpaths
+  osm.ts                     reference paths: OpenStreetMap (Overpass), NParks (data.gov.sg); photo location
   filter.ts                  GPS smoothing, facing direction, pin averaging
   routing.ts                 snap to network + Dijkstra
   polyline.ts                progress along a route
@@ -138,8 +145,6 @@ src/store.ts                 maps saved to AsyncStorage, images to the document 
 
 `AGENTS.md` is Expo's guidance file for AI coding tools; it came with the project template.
 
-## Ideas for later
+## Limitations and future work
 
-Native document scanner for automatic corners, local warping for maps that are not to scale,
-indoor positioning, multi-floor buildings, named places and search, repainting hidden areas with
-an image model, sharing a calibrated map with other people.
+Kept in one place: [docs/ROADMAP.md](docs/ROADMAP.md).

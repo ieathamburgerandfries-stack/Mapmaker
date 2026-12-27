@@ -5,7 +5,7 @@ import type { Px } from './types';
 export type H = number[];
 
 /** Solves A x = b by Gaussian elimination with partial pivoting. Returns null if singular. */
-function solve(A: number[][], b: number[]): number[] | null {
+export function solve(A: number[][], b: number[]): number[] | null {
   const n = b.length;
   const M = A.map((row, i) => [...row, b[i]]);
   for (let c = 0; c < n; c++) {
@@ -72,13 +72,17 @@ export function straighten(src: Raster, quad: Px[], size = rectifiedSize(quad)):
     [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }],
     quad,
   );
-  if (!back) return null;
+  return back ? warp(src, back, w, h) : null;
+}
+
+/** Builds a w x h picture where each output pixel takes its colour from `back`(pixel) in `src` (bilinear). */
+export function warp(src: Raster, back: H, w: number, h: number): Raster {
   const out = new Uint8ClampedArray(w * h * 4);
   const s = src.data, sw = src.w, sh = src.h;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const px = x + 0.5, py = y + 0.5;
-      const ww = back[6] * px + back[7] * py + 1;
+      const ww = back[6] * px + back[7] * py + back[8];
       const fx = Math.min(sw - 1.001, Math.max(0, (back[0] * px + back[1] * py + back[2]) / ww - 0.5));
       const fy = Math.min(sh - 1.001, Math.max(0, (back[3] * px + back[4] * py + back[5]) / ww - 0.5));
       const x0 = fx | 0, y0 = fy | 0, ax = fx - x0, ay = fy - y0;
@@ -91,4 +95,56 @@ export function straighten(src: Raster, quad: Px[], size = rectifiedSize(quad)):
     }
   }
   return { w, h, data: out };
+}
+
+// ---- Circle correction -------------------------------------------------------
+
+export type Ellipse = { cx: number; cy: number; /** Semi-axes, a >= b. */ a: number; b: number; /** Direction of the long axis, radians. */ angle: number };
+
+/** Least-squares ellipse through five or more points on its outline. Null if they do not form an ellipse. */
+export function fitEllipse(pts: Px[]): Ellipse | null {
+  if (pts.length < 5) return null;
+  const mx = pts.reduce((t, p) => t + p.x, 0) / pts.length, my = pts.reduce((t, p) => t + p.y, 0) / pts.length;
+  const sc = Math.max(1e-9, Math.max(...pts.map((p) => Math.hypot(p.x - mx, p.y - my))));
+  // Conic A x^2 + B xy + C y^2 + D x + E y = 1 in centred, scaled coordinates.
+  const N = Array.from({ length: 5 }, () => new Array(5).fill(0)), rhs = new Array(5).fill(0);
+  for (const p of pts) {
+    const x = (p.x - mx) / sc, y = (p.y - my) / sc, row = [x * x, x * y, y * y, x, y];
+    for (let i = 0; i < 5; i++) { rhs[i] += row[i]; for (let j = 0; j < 5; j++) N[i][j] += row[i] * row[j]; }
+  }
+  const q = solve(N, rhs);
+  if (!q) return null;
+  const [A, B, C, D, E] = q;
+  const disc = 4 * A * C - B * B;
+  if (disc <= 1e-12) return null; // a hyperbola or parabola
+  const x0 = (B * E - 2 * C * D) / disc, y0 = (B * D - 2 * A * E) / disc;
+  const f = 1 - (A * x0 * x0 + B * x0 * y0 + C * y0 * y0 + D * x0 + E * y0); // A u^2 + B uv + C v^2 = f about the centre
+  const mean = (A + C) / 2, diff = Math.hypot((A - C) / 2, B / 2);
+  const l1 = mean - diff, l2 = mean + diff; // l1 <= l2: l1 belongs to the long axis
+  if (f <= 0 || l1 <= 0) return null;
+  return {
+    cx: mx + x0 * sc, cy: my + y0 * sc,
+    a: Math.sqrt(f / l1) * sc, b: Math.sqrt(f / l2) * sc,
+    angle: Math.abs(B) < 1e-12 && A <= C ? 0 : Math.atan2(l1 - A, B / 2),
+  };
+}
+
+/**
+ * Many maps are drawn inside a circle. Photographed at an angle the circle
+ * becomes an ellipse, and stretching the picture until it is a circle again
+ * undoes the tilt. This fixes the squash, not the "far side looks smaller"
+ * effect; for that, use the four corners.
+ */
+export function unsquash(src: Raster, e: Ellipse): Raster {
+  const k = e.a / e.b, c = Math.cos(e.angle), s = Math.sin(e.angle);
+  // Forward: stretch by k along the short axis, about the ellipse centre.
+  const m = [c * c + k * s * s, (1 - k) * c * s, (1 - k) * c * s, s * s + k * c * c];
+  const fwd = (p: Px) => ({ x: m[0] * (p.x - e.cx) + m[1] * (p.y - e.cy), y: m[2] * (p.x - e.cx) + m[3] * (p.y - e.cy) });
+  const corners = [{ x: 0, y: 0 }, { x: src.w, y: 0 }, { x: src.w, y: src.h }, { x: 0, y: src.h }].map(fwd);
+  const minX = Math.min(...corners.map((p) => p.x)), minY = Math.min(...corners.map((p) => p.y));
+  const w = Math.round(Math.max(...corners.map((p) => p.x)) - minX), h = Math.round(Math.max(...corners.map((p) => p.y)) - minY);
+  const det = m[0] * m[3] - m[1] * m[2];
+  const i = [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det];
+  // Back: output pixel -> source pixel.
+  return warp(src, [i[0], i[1], i[0] * minX + i[1] * minY + e.cx, i[2], i[3], i[2] * minX + i[3] * minY + e.cy, 0, 0, 1], w, h);
 }

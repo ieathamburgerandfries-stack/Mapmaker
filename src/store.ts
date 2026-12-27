@@ -10,7 +10,7 @@ import type { MapDoc } from './lib/types';
  * Map images are copied into the app's document directory so they survive
  * the photo being deleted from the camera roll.
  */
-const KEY = 'routemaker.maps.v1';
+const KEY = 'mapmaker.maps.v1';
 
 type State = { maps: MapDoc[]; loaded: boolean };
 let state: State = { maps: [], loaded: false };
@@ -24,7 +24,7 @@ function set(maps: MapDoc[], save = true) {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     AsyncStorage.setItem(KEY, JSON.stringify(state.maps)).catch((e) =>
-      console.warn('Routemaker: could not save maps', e),
+      console.warn('Mapmaker: could not save maps', e),
     );
   }, 250);
 }
@@ -34,7 +34,7 @@ export async function loadMaps() {
     const raw = await AsyncStorage.getItem(KEY);
     set(raw ? (JSON.parse(raw) as MapDoc[]) : [], false);
   } catch (e) {
-    console.warn('Routemaker: could not load maps', e);
+    console.warn('Mapmaker: could not load maps', e);
     set([], false);
   }
 }
@@ -65,7 +65,7 @@ export function removeMap(id: string) {
       const f = new File(Paths.document, doc.image);
       if (f.exists) f.delete();
     } catch (e) {
-      console.warn('Routemaker: could not delete image', e);
+      console.warn('Mapmaker: could not delete image', e);
     }
   }
 }

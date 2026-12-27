@@ -29,8 +29,22 @@ export const MIN_SPREAD_M = 5;
  *   are nearly on one line.
  * Returns null when there are fewer than 2 points or they are too close together.
  */
-export function fitGeoRef(points: ControlPoint[]): GeoRef | null {
+export type GeoHints = { north?: number; metersPerPx?: number };
+
+export function fitGeoRef(points: ControlPoint[], hints: GeoHints = {}): GeoRef | null {
   const n = points.length;
+  // One pin is enough when the map's own north arrow and scale bar have been read:
+  // they give the rotation and the scale, the pin gives the position.
+  if (n === 1 && hints.north !== undefined && hints.metersPerPx) {
+    const k = 1 / hints.metersPerPx; // pixels per metre
+    const nx = Math.cos(hints.north), ny = Math.sin(hints.north); // north on the picture
+    // East is north turned a quarter-turn clockwise on screen; south is opposite north.
+    const a = k * -ny, c = k * nx, b = k * -nx, d = k * -ny;
+    return {
+      origin: points[0].geo, a, b, c, d, tx: points[0].px.x, ty: points[0].px.y,
+      model: 'similarity', metersPerPx: hints.metersPerPx, rmsMeters: 0,
+    };
+  }
   if (n < 2) return null;
 
   const origin: LatLng = {

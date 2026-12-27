@@ -16,8 +16,8 @@ import { MapCanvas, MapCanvasHandle } from '../components/MapCanvas';
 import { loadPixels } from '../imageio';
 import { alignToOsm, Alignment } from '../lib/align';
 import { averageFixes, Fix } from '../lib/filter';
-import { fetchFootpaths, OSM_CREDIT } from '../lib/osm';
-import { detectWalkways, Raster, RGB, sampleColour } from '../lib/raster';
+import { fetchFootpaths, fetchSgLines, inSingapore, OSM_CREDIT, SG_CREDIT, SG_DATASETS } from '../lib/osm';
+import { detectWalkways, palette, Raster, RGB, sampleColour } from '../lib/raster';
 import { useLocation } from '../hooks/useLocation';
 import { formatDistance, formatWalkTime, offset, parseLatLng } from '../lib/geo';
 import { controlSpread, fitGeoRef, geoToPx, pxToGeo } from '../lib/georef';
@@ -55,10 +55,14 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   const [coordText, setCoordText] = useState('');
   const [averaging, setAveraging] = useState(0); // seconds left while averaging GPS for a pin
   const fixes = useRef<Fix[]>([]);
-  const [candidate, setCandidate] = useState<{ alignment: Alignment; osm: LatLng[][] } | null>(null);
+  const [candidate, setCandidate] = useState<{ alignment: Alignment; osm: LatLng[][]; credit: string } | null>(null);
+  // Reading the map's own north arrow or scale bar: two taps each.
+  const [tool, setTool] = useState<{ kind: 'north' | 'scale'; pts: Px[] } | null>(null);
+  const [lengthText, setLengthText] = useState('');
+  const [swatches, setSwatches] = useState<RGB[]>([]);
   // Paths
   const [selected, setSelected] = useState<string | null>(null);
-  const [detect, setDetect] = useState<{ colours: RGB[]; tolerance?: number; found?: number; inferred?: number } | null>(null);
+  const [detect, setDetect] = useState<{ colours: RGB[]; seeds: Px[]; tolerance?: number; found?: number; inferred?: number } | null>(null);
   const pixels = useRef<{ raster: Raster; scale: number } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [snap, setSnap] = useState(true);
@@ -72,10 +76,20 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   const diag = Math.hypot(map.width, map.height);
 
   // ---- Where is the user on the picture? ---------------------------------
-  const savedRef = useMemo(() => fitGeoRef(map.controlPoints), [map.controlPoints]);
+  const hints = useMemo(() => ({ north: map.north, metersPerPx: map.metersPerPx }), [map.north, map.metersPerPx]);
+  const savedRef = useMemo(() => fitGeoRef(map.controlPoints, hints), [map.controlPoints, hints]);
   const georef = candidate?.alignment.ref ?? savedRef; // preview a proposed alignment before it is accepted
   const mPerPx = georef?.metersPerPx ?? null;
-  const gpsPx = useMemo(() => (georef && loc.coords ? geoToPx(georef, loc.coords) : null), [georef, loc.coords]);
+  const gpsPx = useMemo(() => {
+    if (!georef || !loc.coords) return null;
+    const p = geoToPx(georef, loc.coords);
+    // Inside a building you cannot be outside its floor plan: if GPS says just outside
+    // (within its own error radius), pull the dot back to the nearest point of the plan.
+    if (map.kind !== 'floorplan') return p;
+    const slack = (loc.coords.accuracy ?? 15) / georef.metersPerPx;
+    const q = { x: Math.max(0, Math.min(map.width, p.x)), y: Math.max(0, Math.min(map.height, p.y)) };
+    return Math.hypot(q.x - p.x, q.y - p.y) <= slack ? q : p;
+  }, [georef, loc.coords, map.kind, map.width, map.height]);
   // People walk on walkways. When GPS puts the user near one (within its own error radius),
   // show them on it: this removes most of the sideways GPS wobble.
   const snapped = useMemo(() => {
@@ -132,7 +146,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
     if (!userPx) {
       return notify(
         'Where are you?',
-        'Routemaker does not know your position on this map yet. Calibrate the map, or tap where you are and choose "I\'m here".',
+        'Mapmaker does not know your position on this map yet. Calibrate the map, or tap where you are and choose "I\'m here".',
       );
     }
     setNav({ from: userPx, dest });
@@ -145,6 +159,14 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
     if (mode === 'navigate') return setTapped(p);
     if (mode === 'calibrate') {
       if (candidate || averaging) return;
+      if (tool) {
+        const ptsNow = [...tool.pts, p].slice(-2);
+        if (tool.kind === 'north' && ptsNow.length === 2) {
+          edit((m) => ({ ...m, north: Math.atan2(ptsNow[1].y - ptsNow[0].y, ptsNow[1].x - ptsNow[0].x) }));
+          return setTool(null);
+        }
+        return setTool({ ...tool, pts: ptsNow });
+      }
       setCoordText('');
       return setPending(p);
     }
@@ -214,15 +236,15 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   }, [averaging]);
 
   // ---- Walkway detection ---------------------------------------------------
-  async function runDetect(colours: RGB[], tolerance?: number) {
+  async function runDetect(colours: RGB[], seeds: Px[], tolerance?: number) {
     setBusy('Finding walkways…');
     try {
-      pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 640);
+      pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
       const { raster, scale } = pixels.current;
-      const found = detectWalkways(raster, colours, { tolerance, scale });
-      edit((m) => ({ ...m, nodes: found.nodes, edges: found.edges }));
+      const found = detectWalkways(raster, colours, { tolerance, scale, seeds });
+      edit((m) => ({ ...m, nodes: found.nodes, edges: found.edges, routes: colours }));
       setSelected(null);
-      setDetect({ colours, tolerance: found.tolerance, found: found.edges.length, inferred: found.edges.filter((e) => e.inferred).length });
+      setDetect({ colours, seeds, tolerance: found.tolerance, found: found.edges.length, inferred: found.edges.filter((e) => e.inferred).length });
     } catch (e) {
       notify('Could not read the picture', String((e as Error)?.message ?? e));
     } finally {
@@ -232,38 +254,60 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   async function sampleWalkway(p: Px) {
     setBusy('Finding walkways…');
     try {
-      pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 640);
+      pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
       const { raster, scale } = pixels.current;
+      const at = { x: p.x / scale, y: p.y / scale };
       // A new colour changes what "similar" means, so let the tolerance be chosen afresh.
-      await runDetect([...(detect?.colours ?? []), sampleColour(raster, p.x / scale, p.y / scale)]);
+      await runDetect([...(detect?.colours ?? []), sampleColour(raster, at.x, at.y)], [...(detect?.seeds ?? []), at]);
     } catch (e) {
       setBusy(null);
       notify('Could not read the picture', String((e as Error)?.message ?? e));
     }
   }
 
-  // ---- Alignment with OpenStreetMap ---------------------------------------
-  async function alignWithOsm() {
+  /** Opens detection and offers the picture's main colours as swatches. */
+  async function startDetect() {
+    setSelected(null);
+    setDetect({ colours: [], seeds: [] });
+    try {
+      pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
+      setSwatches(palette(pixels.current.raster));
+    } catch {
+      /* swatches are a convenience; tapping the picture still works */
+    }
+  }
+
+  // ---- Alignment with reference paths --------------------------------------
+  async function alignWith(source: 'osm' | 'osm-roads' | 'nparks') {
     const pins = map.controlPoints;
-    setBusy('Fetching footpaths from OpenStreetMap…');
+    setBusy(source === 'nparks' ? 'Fetching park connectors from NParks…' : 'Fetching paths from OpenStreetMap…');
     try {
       const centre = {
         lat: pins.reduce((t, c) => t + c.geo.lat, 0) / pins.length,
         lng: pins.reduce((t, c) => t + c.geo.lng, 0) / pins.length,
       };
-      const osm = (await fetchFootpaths(centre, 900)).slice(0, 600);
-      if (!osm.length) return notify('No footpaths found', 'OpenStreetMap has no footpaths mapped within 900 m of your pins.');
+      // How far to look: the picture's own size if its scale is known, otherwise a generous default.
+      const radius = Math.min(4000, Math.max(900, (map.metersPerPx ?? 0) * Math.hypot(map.width, map.height)));
+      const osm = (
+        source === 'nparks'
+          ? [
+              ...(await fetchSgLines(SG_DATASETS.parkConnectorLoop, centre, radius)),
+              ...(await fetchSgLines(SG_DATASETS.nparksTracks, centre, radius)),
+            ]
+          : await fetchFootpaths(centre, radius, source === 'osm-roads')
+      ).slice(0, 1500);
+      if (!osm.length) return notify('Nothing found', 'No reference paths are mapped around your pins.');
       setBusy('Lining the map up with the real paths…');
       await new Promise((r) => setTimeout(r, 50)); // let the message paint before the heavy search
-      const alignment = alignToOsm({ network: { nodes: map.nodes, edges: map.edges }, width: map.width, height: map.height, osm, pins });
+      const alignment = alignToOsm({ network: { nodes: map.nodes, edges: map.edges }, width: map.width, height: map.height, osm, pins, hints });
       if (!alignment || alignment.match < 0.5) {
         return notify(
           'No convincing match',
-          'The walkways on this picture do not line up with the footpaths OpenStreetMap has here. The area may not be mapped in detail, or the picture may be drawn too freely. Your pins are unchanged.',
+          'The lines found on this picture do not line up with the reference paths here. Try the other source, set the north arrow and scale first, or detect a different colour (roads often match best). Your pins are unchanged.',
         );
       }
       setPending(null);
-      setCandidate({ alignment, osm });
+      setCandidate({ alignment, osm, credit: source === 'nparks' ? SG_CREDIT : OSM_CREDIT });
     } catch (e) {
       notify('Could not align', String((e as Error)?.message ?? e));
     } finally {
@@ -272,6 +316,11 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   }
 
   // ---- Drawing -----------------------------------------------------------
+  // Each route type gets its own overlay colour, chosen to stand out from the map rather than to match it.
+  const routeColours = useMemo(
+    () => (map.routes && map.routes.length > 1 ? map.routes.map((_c, i) => ['#f97316', '#1a73e8', '#d92d20', '#12805c', '#7a2e8e', '#b54708'][i % 6]) : []),
+    [map.routes],
+  );
   const osmLines = candidate?.osm ?? map.osm;
   const osmPx = useMemo(
     () => (mode === 'calibrate' && georef && osmLines ? osmLines.map((l) => pts(l.map((g) => geoToPx(georef, g)))) : null),
@@ -285,7 +334,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         {map.edges.map((e, i) => {
           const a = nodeById.get(e.a), b = nodeById.get(e.b);
           return a && b ? (
-            <Line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={colors.path}
+            <Line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={routeColours[e.route ?? -1] ?? colors.path}
               strokeWidth={(mode === 'paths' ? 4 : 2.5) * k} strokeLinecap="round"
               strokeDasharray={e.inferred ? `${6 * k} ${7 * k}` : undefined} />
           ) : null;
@@ -332,6 +381,9 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         <Circle cx={pending.x} cy={pending.y} r={11 * k} fill="none" stroke={colors.ok} strokeWidth={3 * k}
           strokeDasharray={`${4 * k} ${3 * k}`} />
       )}
+      {tool?.pts.map((q, i) => (
+        <Circle key={`t${i}`} cx={q.x} cy={q.y} r={7 * k} fill="#fff" stroke={colors.danger} strokeWidth={3 * k} />
+      ))}
       {mode === 'navigate' && tapped && (
         <Circle cx={tapped.x} cy={tapped.y} r={8 * k} fill="#fff" stroke={colors.ink} strokeWidth={3 * k} />
       )}
@@ -431,15 +483,43 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
       </Text>
       <Text style={s.hint}>
         The purple lines are real footpaths. If they sit on the picture&apos;s walkways, use it. Typical offset{' '}
-        {candidate.alignment.meanError.toFixed(1)} m · 1 px ≈ {candidate.alignment.ref.metersPerPx.toFixed(2)} m. {OSM_CREDIT}
+        {candidate.alignment.meanError.toFixed(1)} m · 1 px ≈ {candidate.alignment.ref.metersPerPx.toFixed(2)} m. {candidate.credit}
       </Text>
       <View style={[s.row, { marginTop: 8 }]}>
         <Button label="Use this" kind="primary" style={{ flex: 1 }}
           onPress={() => {
             edit((m) => ({ ...m, controlPoints: candidate.alignment.controlPoints, osm: candidate.osm }));
+            setTool(null);
             setCandidate(null);
           }} />
         <Button label="Discard" style={{ flex: 1 }} onPress={() => setCandidate(null)} />
+      </View>
+    </>
+  ) : tool ? (
+    <>
+      <Text style={s.panelTitle}>{tool.kind === 'north' ? 'Read the north arrow' : 'Read the scale bar'}</Text>
+      <Text style={s.hint}>
+        {tool.kind === 'north'
+          ? tool.pts.length === 0 ? 'Tap the tail of the map\'s north arrow…' : '…now tap its tip.'
+          : tool.pts.length < 2 ? `Tap the two ends of the scale bar (${tool.pts.length} of 2).` : 'Type the distance the bar stands for, in metres.'}
+      </Text>
+      <View style={[s.row, { marginTop: 8 }]}>
+        {tool.kind === 'scale' && tool.pts.length === 2 && (
+          <>
+            <TextInput style={s.input} placeholder="e.g. 500" placeholderTextColor={colors.mute} keyboardType="numeric"
+              value={lengthText} onChangeText={setLengthText} />
+            <Button label="Save" kind="primary" disabled={!(Number(lengthText) > 0)}
+              onPress={() => {
+                edit((m) => ({ ...m, metersPerPx: Number(lengthText) / dist(tool.pts[0], tool.pts[1]) }));
+                setTool(null); setLengthText('');
+              }} />
+          </>
+        )}
+        {tool.kind === 'north' && (
+          <Button label="North is straight up" style={{ flex: 1 }}
+            onPress={() => { edit((m) => ({ ...m, north: -Math.PI / 2 })); setTool(null); }} />
+        )}
+        <Button label="Cancel" onPress={() => setTool(null)} />
       </View>
     </>
   ) : pending ? (
@@ -455,6 +535,10 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         />
         <Button label="Cancel" onPress={() => { setAveraging(0); setPending(null); }} />
       </View>
+      {map.takenAt && (
+        <Button label="This is where the photo was taken (You are here)" style={{ marginTop: 8 }}
+          onPress={() => addPin(map.takenAt!)} />
+      )}
       <View style={[s.row, { marginTop: 8 }]}>
         <TextInput
           style={s.input}
@@ -474,13 +558,13 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         {georef
           ? `Calibrated · 1 px ≈ ${georef.metersPerPx.toFixed(2)} m · pin error ±${georef.rmsMeters.toFixed(1)} m`
           : map.controlPoints.length < 2
-            ? `${map.controlPoints.length} of 2 pins placed`
+            ? `${map.controlPoints.length} of 2 pins placed${map.north !== undefined && map.metersPerPx ? ' (1 is enough: north and scale are set)' : ''}`
             : 'Pins are too close together'}
       </Text>
       <Text style={s.hint}>
         Tap a spot on the map you can find in real life (an entrance, a junction), then stand there or paste its
         coordinates. Two pins far apart are enough; four or more, spread out, correct for a distorted drawing.
-        {georef && spread < 50 ? ` Your pins are only ${Math.round(spread)} m apart: spread them out for a steadier fit.` : ''}
+        {georef && map.controlPoints.length > 1 && spread < 50 ? ` Your pins are only ${Math.round(spread)} m apart: spread them out for a steadier fit.` : ''}
       </Text>
       {map.controlPoints.length > 0 && (
         <View style={[s.row, { flexWrap: 'wrap', marginTop: 8 }]}>
@@ -492,15 +576,26 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
           ))}
         </View>
       )}
+      <View style={[s.row, { marginTop: 8 }]}>
+        <Button label={map.north === undefined ? 'Read north arrow' : 'North ✓'} style={{ flex: 1 }}
+          onPress={() => { setPending(null); setTool({ kind: 'north', pts: [] }); }} />
+        <Button label={map.metersPerPx ? `Scale ✓ ${map.metersPerPx.toFixed(2)} m/px` : 'Read scale bar'} style={{ flex: 1 }}
+          onPress={() => { setPending(null); setLengthText(''); setTool({ kind: 'scale', pts: [] }); }} />
+      </View>
       {map.controlPoints.length > 0 && (
         <>
-          <Button label="Align with OpenStreetMap footpaths" style={{ marginTop: 10 }}
-            disabled={!map.edges.length || !!busy} onPress={alignWithOsm} />
+          <View style={[s.row, { marginTop: 10, flexWrap: 'wrap' }]}>
+            <Button label="Align: footpaths" style={{ flex: 1 }} disabled={!map.edges.length || !!busy} onPress={() => alignWith('osm')} />
+            <Button label="Align: + roads" style={{ flex: 1 }} disabled={!map.edges.length || !!busy} onPress={() => alignWith('osm-roads')} />
+            {inSingapore(map.controlPoints[0].geo) && (
+              <Button label="Align: NParks" style={{ flex: 1 }} disabled={!map.edges.length || !!busy} onPress={() => alignWith('nparks')} />
+            )}
+          </View>
           <Text style={s.hint}>
             {map.edges.length
               ? `Matches this picture's walkways to the real footpaths around your pin${map.controlPoints.length > 1 ? 's' : ''}, so one rough pin can be enough.`
               : 'Needs the walkways first: go to Paths and choose Detect from picture.'}
-            {osmPx ? ` Purple lines: ${OSM_CREDIT}.` : ''}
+            {osmPx ? ` Purple lines: ${OSM_CREDIT}; ${SG_CREDIT}.` : ''}
           </Text>
         </>
       )}
@@ -516,14 +611,25 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
       </Text>
       <Text style={s.hint}>
         {detect.found === undefined
-          ? 'Routemaker picks up the colour you tap and follows everything in that colour.'
+          ? 'Tap a walkway, or pick its colour below. Tap several spots along it if the first tap misses; lettering and filled areas in the same colour are left out.'
           : 'Missing some? Tap a walkway that was missed to add its colour, or widen the match. Picking up lawns or water? Narrow it.'}
       </Text>
+      {swatches.length > 0 && (
+        <View style={[s.row, { marginTop: 8, flexWrap: 'wrap' }]}>
+          {swatches.map((c, i) => (
+            <Pressable key={i} accessibilityLabel={`Use colour ${i + 1}`} disabled={!!busy}
+              onPress={() => runDetect([...detect.colours, c], detect.seeds)}
+              style={[s.swatch, { backgroundColor: `rgb(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])})` }]} />
+          ))}
+        </View>
+      )}
       <View style={[s.row, { marginTop: 8 }]}>
         <Button label="Narrower" style={{ flex: 1 }} disabled={!detect.tolerance || !!busy}
-          onPress={() => runDetect(detect.colours, detect.tolerance! * 0.8)} />
+          onPress={() => runDetect(detect.colours, detect.seeds, detect.tolerance! * 0.8)} />
         <Button label="Wider" style={{ flex: 1 }} disabled={!detect.tolerance || !!busy}
-          onPress={() => runDetect(detect.colours, detect.tolerance! * 1.25)} />
+          onPress={() => runDetect(detect.colours, detect.seeds, detect.tolerance! * 1.25)} />
+        <Button label="Start over" style={{ flex: 1 }} disabled={!detect.colours.length || !!busy}
+          onPress={() => { edit((m) => ({ ...m, nodes: [], edges: [], routes: [] })); setDetect({ colours: [], seeds: [] }); }} />
         <Button label="Done" kind="primary" style={{ flex: 1 }} onPress={() => setDetect(null)} />
       </View>
     </>
@@ -538,7 +644,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
       </Text>
       <Button label="Detect from picture" kind="primary" style={{ marginTop: 8 }}
         onPress={() => {
-          const go = () => { setSelected(null); setDetect({ colours: [] }); };
+          const go = () => void startDetect();
           if (map.edges.length) confirm('Replace the current paths?', 'Detection redraws the whole path network from the picture.', 'Replace', go);
           else go();
         }} />
@@ -581,7 +687,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         <View style={s.tabs}>
           {MODES.map((m) => (
             <Pressable key={m.id} style={[s.tab, mode === m.id && s.tabOn]}
-              onPress={() => { setMode(m.id); setTapped(null); setPending(null); setSelected(null); setDetect(null); setCandidate(null); setAveraging(0); }}>
+              onPress={() => { setMode(m.id); setTapped(null); setPending(null); setSelected(null); setDetect(null); setCandidate(null); setAveraging(0); setTool(null); }}>
               <Text style={[s.tabText, mode === m.id && s.tabTextOn]}>{m.label}</Text>
             </Pressable>
           ))}
@@ -651,6 +757,7 @@ const s = StyleSheet.create({
     flex: 1, minHeight: 44, borderWidth: 1, borderColor: colors.line, borderRadius: 10, paddingHorizontal: 12,
     fontSize: 15, color: colors.ink,
   },
+  swatch: { width: 40, height: 40, borderRadius: 8, borderWidth: 2, borderColor: colors.line },
   chip: { paddingHorizontal: 12, minHeight: 36, justifyContent: 'center', borderRadius: 18, backgroundColor: colors.bg, borderWidth: 1, borderColor: colors.line },
   chipText: { fontSize: 13, fontWeight: '600', color: colors.ink },
 });

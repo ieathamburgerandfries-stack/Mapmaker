@@ -80,7 +80,7 @@ export function useLocation(): LocationState {
           /* no compass */
         }
       } catch (e) {
-        console.warn('Routemaker: location unavailable', e);
+        console.warn('Mapmaker: location unavailable', e);
         if (!cancelled) setState((s) => ({ ...s, status: 'unavailable' }));
       }
     })();

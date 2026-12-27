@@ -1,10 +1,12 @@
 import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
 import React, { useState } from 'react';
 import { FlatList, Image, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { fitGeoRef } from '../lib/georef';
-import type { MapDoc, MapKind } from '../lib/types';
+import { exifLocation } from '../lib/osm';
+import type { LatLng, MapDoc, MapKind } from '../lib/types';
 import { addMap, imageUri, importImage, newId, removeMap, useMaps } from '../store';
 import { Button, colors, confirm, notify } from '../ui';
 import { Prepared, PrepareScreen } from './PrepareScreen';
@@ -15,6 +17,8 @@ type Draft = {
   height: number;
   name: string;
   kind: MapKind;
+  /** Where the photo was taken (a sign's "You are here" spot), if known. */
+  takenAt?: LatLng;
   /** Set once the picture has been straightened or restored: it is already in app storage. */
   prepared?: Prepared;
 };
@@ -39,13 +43,19 @@ export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
       }
       const res =
         from === 'camera'
-          ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.9 })
-          : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
+          ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.9, exif: true })
+          : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9, exif: true });
       if (res.canceled || !res.assets?.[0]) return;
       const a = res.assets[0];
       // Ask the image itself for its size: the picker's numbers ignore EXIF rotation on some phones.
       const size = await imageSize(a.uri).catch(() => ({ width: a.width, height: a.height }));
-      setDraft({ uri: a.uri, ...size, name: `Map ${maps.length + 1}`, kind: 'outdoor' });
+      // Where was this taken? The photo's own location tag, or for a fresh photo, where the phone is now.
+      let takenAt = exifLocation(a.exif) ?? undefined;
+      if (!takenAt && from === 'camera') {
+        const last = await Location.getLastKnownPositionAsync({ maxAge: 60000 }).catch(() => null);
+        if (last) takenAt = { lat: last.coords.latitude, lng: last.coords.longitude };
+      }
+      setDraft({ uri: a.uri, ...size, name: `Map ${maps.length + 1}`, kind: 'outdoor', takenAt });
     } catch (e) {
       notify('Could not open that picture', String((e as Error)?.message ?? e));
     }
@@ -63,6 +73,7 @@ export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
         image: draft.prepared?.image ?? (await importImage(draft.uri, id)),
         width: draft.prepared?.width ?? draft.width,
         height: draft.prepared?.height ?? draft.height,
+        takenAt: draft.takenAt,
         controlPoints: [],
         nodes: [],
         edges: [],
@@ -81,7 +92,7 @@ export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
   return (
     <View style={[s.screen, { paddingTop: insets.top }]}>
       <View style={s.header}>
-        <Text style={s.title}>Routemaker</Text>
+        <Text style={s.title}>Mapmaker</Text>
         <Text style={s.sub}>Turn any map picture into a live map.</Text>
       </View>
 
@@ -95,13 +106,13 @@ export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
               <Text style={s.emptyTitle}>No maps yet</Text>
               <Text style={s.emptyText}>
                 Photograph a park map or a floor plan, or pick a picture you already have. Then pin two
-                places on it and Routemaker will show where you are.
+                places on it and Mapmaker will show where you are.
               </Text>
             </View>
           ) : undefined
         }
         renderItem={({ item }) => {
-          const calibrated = !!fitGeoRef(item.controlPoints);
+          const calibrated = !!fitGeoRef(item.controlPoints, item);
           return (
             <Pressable style={s.card} onPress={() => onOpen(item.id)}>
               <Image source={{ uri: imageUri(item) }} style={s.thumb} resizeMode="cover" />

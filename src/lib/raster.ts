@@ -8,17 +8,74 @@ export type RGB = [number, number, number];
 
 // ---- Colour ----------------------------------------------------------------
 
-/** Average colour of a small square around (x, y). */
-export function sampleColour(r: Raster, x: number, y: number, radius = 2): RGB {
-  let n = 0;
-  const sum = [0, 0, 0];
+/**
+ * The colour of the line under a tap. A walkway on a map is often only a few
+ * pixels wide and a finger is not, so a plain average would mostly pick up the
+ * background. Instead: look at the patch around the tap, take its commonest
+ * colour as the background, and return the average of the pixels that differ
+ * most from it. On a broad area of one colour this is just that colour.
+ */
+export function sampleColour(r: Raster, x: number, y: number, radius = 5): RGB {
+  const px: RGB[] = [];
   for (let yy = Math.max(0, Math.round(y) - radius); yy <= Math.min(r.h - 1, Math.round(y) + radius); yy++)
     for (let xx = Math.max(0, Math.round(x) - radius); xx <= Math.min(r.w - 1, Math.round(x) + radius); xx++) {
       const i = (yy * r.w + xx) * 4;
-      sum[0] += r.data[i]; sum[1] += r.data[i + 1]; sum[2] += r.data[i + 2];
-      n++;
+      px.push([r.data[i], r.data[i + 1], r.data[i + 2]]);
     }
-  return [sum[0] / n, sum[1] / n, sum[2] / n];
+  const med = [0, 1, 2].map((c) => px.map((p) => p[c]).sort((a, b) => a - b)[px.length >> 1]);
+  const far = px
+    .map((p) => ({ p, d: Math.abs(p[0] - med[0]) + Math.abs(p[1] - med[1]) + Math.abs(p[2] - med[2]) }))
+    .sort((a, b) => b.d - a.d);
+  // Uniform patch: nothing stands out, so use it all. Otherwise the most different sixth.
+  const pick = far[0].d < 40 ? far : far.slice(0, Math.max(3, Math.round(px.length / 6)));
+  const sum = [0, 0, 0];
+  for (const { p } of pick) { sum[0] += p[0]; sum[1] += p[1]; sum[2] += p[2]; }
+  return [sum[0] / pick.length, sum[1] / pick.length, sum[2] / pick.length];
+}
+
+/**
+ * Evens out lighting: shade from a tree, a dim evening, one side brighter than
+ * the other. The picture is divided into a coarse grid; the brightest tones in
+ * each cell are taken to be the map's paper, and every pixel is scaled so the
+ * paper comes out equally bright everywhere. Sharp reflections (a building or
+ * branches mirrored in the glass) are not removed: a single photo cannot tell
+ * them from print.
+ */
+export function evenLighting(r: Raster): Raster {
+  const cells = 8;
+  const size = Math.max(8, Math.ceil(Math.max(r.w, r.h) / cells));
+  const gw = Math.ceil(r.w / size), gh = Math.ceil(r.h / size);
+  const paper = new Float32Array(gw * gh);
+  for (let gy = 0; gy < gh; gy++)
+    for (let gx = 0; gx < gw; gx++) {
+      const hist = new Uint32Array(256);
+      let n = 0;
+      for (let y = gy * size; y < Math.min(r.h, (gy + 1) * size); y += 2)
+        for (let x = gx * size; x < Math.min(r.w, (gx + 1) * size); x += 2) {
+          const i = (y * r.w + x) * 4;
+          hist[Math.round(0.299 * r.data[i] + 0.587 * r.data[i + 1] + 0.114 * r.data[i + 2])]++;
+          n++;
+        }
+      let acc = 0, v = 255;
+      for (; v > 0 && acc + hist[v] < n * 0.1; v--) acc += hist[v];
+      paper[gy * gw + gx] = Math.max(v, 24);
+    }
+  const sorted = Array.from(paper).sort((a, b) => a - b);
+  const target = sorted[Math.floor(sorted.length * 0.75)];
+  const out = new Uint8ClampedArray(r.data.length);
+  for (let y = 0; y < r.h; y++) {
+    const fy = Math.min(gh - 1, Math.max(0, y / size - 0.5)), y0 = Math.floor(fy), y1 = Math.min(gh - 1, y0 + 1), ay = fy - y0;
+    for (let x = 0; x < r.w; x++) {
+      const fx = Math.min(gw - 1, Math.max(0, x / size - 0.5)), x0 = Math.floor(fx), x1 = Math.min(gw - 1, x0 + 1), ax = fx - x0;
+      const here =
+        (paper[y0 * gw + x0] * (1 - ax) + paper[y0 * gw + x1] * ax) * (1 - ay) +
+        (paper[y1 * gw + x0] * (1 - ax) + paper[y1 * gw + x1] * ax) * ay;
+      const gain = Math.min(3, Math.max(0.5, target / here));
+      const i = (y * r.w + x) * 4;
+      out[i] = r.data[i] * gain; out[i + 1] = r.data[i + 1] * gain; out[i + 2] = r.data[i + 2] * gain; out[i + 3] = 255;
+    }
+  }
+  return { w: r.w, h: r.h, data: out };
 }
 
 /**
@@ -102,6 +159,29 @@ export function colourMask(r: Raster, colours: RGB[], tolerance: number, dist = 
   const data = new Uint8Array(r.w * r.h);
   for (let p = 0; p < data.length; p++) if (dist[p] <= tolerance) data[p] = 1;
   return { w: r.w, h: r.h, data };
+}
+
+/**
+ * The main colours of a picture, most common first, so the user can simply
+ * point at "this colour is the roads" instead of hitting a thin line with a
+ * finger. Taken from the picture itself, so it reflects the lighting it was shot in.
+ */
+export function palette(r: Raster, max = 8): RGB[] {
+  const bins = new Map<number, { n: number; s: [number, number, number] }>();
+  for (let i = 0; i < r.data.length; i += 16) { // every fourth pixel is plenty
+    const key = ((r.data[i] >> 4) << 8) | ((r.data[i + 1] >> 4) << 4) | (r.data[i + 2] >> 4);
+    const b = bins.get(key) ?? bins.set(key, { n: 0, s: [0, 0, 0] }).get(key)!;
+    b.n++; b.s[0] += r.data[i]; b.s[1] += r.data[i + 1]; b.s[2] += r.data[i + 2];
+  }
+  const total = r.data.length / 16;
+  const out: { c: RGB; n: number }[] = [];
+  for (const b of [...bins.values()].sort((x, y) => y.n - x.n)) {
+    const c: RGB = [b.s[0] / b.n, b.s[1] / b.n, b.s[2] / b.n];
+    const near = out.find((o) => Math.abs(o.c[0] - c[0]) + Math.abs(o.c[1] - c[1]) + Math.abs(o.c[2] - c[2]) < 70);
+    if (near) near.n += b.n;
+    else if (out.length < max * 2) out.push({ c, n: b.n });
+  }
+  return out.filter((o) => o.n > total * 0.004).sort((x, y) => y.n - x.n).slice(0, max).map((o) => o.c);
 }
 
 // ---- Mask clean-up ---------------------------------------------------------
@@ -338,7 +418,30 @@ export type DetectOptions = {
   scale?: number;
   /** Join line ends across gaps up to this fraction of the picture diagonal. 0 turns it off. */
   bridge?: number;
+  /**
+   * Where the user tapped (in this raster's pixels). The line's thickness there is measured and
+   * strokes much thinner (lettering, symbols) or much thicker (filled areas) in the same colour are dropped.
+   */
+  seeds?: Px[];
 };
+
+/** For every set pixel, roughly how many pixels it is from the nearest unset one (half the stroke width at a centre line). */
+function depth(m: Mask): Float32Array {
+  const { w, h } = m;
+  const d = new Float32Array(w * h);
+  for (let i = 0; i < d.length; i++) d[i] = m.data[i] ? 1e6 : 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = y * w + x;
+    if (!d[p]) continue;
+    if (x === 0 || y === 0 || x === w - 1 || y === h - 1) { d[p] = 1; continue; }
+    d[p] = Math.min(d[p], d[p - 1] + 1, d[p - w] + 1, d[p - w - 1] + 1.414, d[p - w + 1] + 1.414);
+  }
+  for (let y = h - 2; y >= 1; y--) for (let x = w - 2; x >= 1; x--) {
+    const p = y * w + x;
+    if (d[p]) d[p] = Math.min(d[p], d[p + 1] + 1, d[p + w] + 1, d[p + w + 1] + 1.414, d[p + w - 1] + 1.414);
+  }
+  return d;
+}
 
 /**
  * Finds the walkway network in a (downscaled) picture from one or more colour
@@ -346,13 +449,30 @@ export type DetectOptions = {
  * nodes and edges -> drop specks and stubs -> bridge gaps.
  */
 export function detectWalkways(r: Raster, colours: RGB[], opts: DetectOptions = {}): Detection {
-  const { scale = 1, bridge = 0.1 } = opts;
+  const { scale = 1, bridge = 0.12 } = opts;
   const diag = Math.hypot(r.w, r.h);
   const dist = colourDistance(r, colours);
   const tolerance = opts.tolerance ?? autoTolerance(dist);
   const area = r.w * r.h;
   const mask = fillHoles(removeSmall(close(colourMask(r, colours, tolerance, dist)), Math.max(12, area * 0.0004)), area * 0.004);
   const centre = thin(mask);
+  if (opts.seeds?.length) {
+    // Thickness of the line the user tapped = the deepest mask pixel near each tap.
+    const deep = depth(mask);
+    let half = 0;
+    const reach = Math.max(4, Math.round(diag * 0.012));
+    for (const sd of opts.seeds) {
+      let best = 0;
+      for (let y = Math.max(0, Math.round(sd.y) - reach); y <= Math.min(r.h - 1, Math.round(sd.y) + reach); y++)
+        for (let x = Math.max(0, Math.round(sd.x) - reach); x <= Math.min(r.w - 1, Math.round(sd.x) + reach); x++)
+          best = Math.max(best, deep[y * r.w + x]);
+      half = half ? Math.min(half, best) : best; // several taps: go by the thinnest tapped line
+    }
+    if (half > 0) {
+      const lo = half >= 2.5 ? half * 0.5 : 0, hi = Math.max(4, half * 3);
+      for (let i = 0; i < centre.data.length; i++) if (centre.data[i] && (deep[i] < lo || deep[i] > hi)) centre.data[i] = 0;
+    }
+  }
   const { nodes, lines } = traceSkeleton(centre);
 
   // Remove short stubs sticking out of a path (thinning leaves them at corners and wide spots).
@@ -395,7 +515,40 @@ export function detectWalkways(r: Raster, colours: RGB[], opts: DetectOptions = 
       prev = cur;
     }
   }
-  return { ...(bridge > 0 ? bridgeGaps(out, bridge * diag * scale) : out), tolerance };
+  // Several colours were given: note which colour each stretch is drawn in (route types).
+  if (colours.length > 1) {
+    const pos = new Map(out.nodes.map((n) => [n.id, n]));
+    for (const e of out.edges) {
+      const a = pos.get(e.a)!, b = pos.get(e.b)!;
+      const x = Math.min(r.w - 1, Math.max(0, Math.round((a.x + b.x) / 2 / scale))), y = Math.min(r.h - 1, Math.max(0, Math.round((a.y + b.y) / 2 / scale)));
+      const here = ycc(r.data[(y * r.w + x) * 4], r.data[(y * r.w + x) * 4 + 1], r.data[(y * r.w + x) * 4 + 2]);
+      let best = 0, bd = Infinity;
+      colours.forEach((c, i) => {
+        const k = ycc(c[0], c[1], c[2]);
+        const dd = (here[0] - k[0]) ** 2 + (here[1] - k[1]) ** 2 + (here[2] - k[2]) ** 2;
+        if (dd < bd) { bd = dd; best = i; }
+      });
+      e.route = best;
+    }
+  }
+  const joined = bridge > 0 ? bridgeGaps(out, bridge * diag * scale) : out;
+  return { ...dropSmallPieces(joined, diag * scale * 0.07), tolerance };
+}
+
+/** Removes separate pieces of network whose total length is under `minLength` (stray marks that survived). */
+export function dropSmallPieces(net: Network, minLength: number): Network {
+  const parent = new Map<string, string>(net.nodes.map((n) => [n.id, n.id]));
+  const find = (x: string): string => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x)!)!); x = parent.get(x)!; } return x; };
+  for (const e of net.edges) parent.set(find(e.a), find(e.b));
+  const pos = new Map(net.nodes.map((n) => [n.id, n]));
+  const total = new Map<string, number>();
+  for (const e of net.edges) {
+    const a = pos.get(e.a)!, b = pos.get(e.b)!;
+    total.set(find(e.a), (total.get(find(e.a)) ?? 0) + Math.hypot(a.x - b.x, a.y - b.y));
+  }
+  const edges = net.edges.filter((e) => total.get(find(e.a))! >= minLength);
+  const used = new Set(edges.flatMap((e) => [e.a, e.b]));
+  return { nodes: net.nodes.filter((n) => used.has(n.id)), edges };
 }
 
 /** Shortest distance from `from` to `to` along the network, or Infinity if it is more than `limit`. */

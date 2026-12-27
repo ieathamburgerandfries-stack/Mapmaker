@@ -1,3 +1,4 @@
+import { haversine } from './geo';
 import type { LatLng } from './types';
 
 /**
@@ -7,13 +8,14 @@ import type { LatLng } from './types';
 export const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
 export const OSM_CREDIT = '© OpenStreetMap contributors';
 
-/** Everything a visitor can walk along within `radius` metres of `centre`. */
-export function overpassQuery(centre: LatLng, radius: number): string {
+/** Everything a visitor can walk along within `radius` metres of `centre`; with `roads`, streets too. */
+export function overpassQuery(centre: LatLng, radius: number, roads = false): string {
   const around = `(around:${Math.round(radius)},${centre.lat.toFixed(6)},${centre.lng.toFixed(6)})`;
   return (
     `[out:json][timeout:25];(` +
     `way${around}[highway~"^(footway|path|pedestrian|steps|track|cycleway|bridleway|living_street|corridor)$"];` +
     `way${around}[highway=service][foot!=no];` +
+    (roads ? `way${around}[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential)(_link)?$"];` : '') +
     `);out geom;`
   );
 }
@@ -26,12 +28,75 @@ export function parseOverpass(json: unknown): LatLng[][] {
     .map((e) => e.geometry!.map((g) => ({ lat: g.lat, lng: g.lon })));
 }
 
-export async function fetchFootpaths(centre: LatLng, radius: number): Promise<LatLng[][]> {
+export async function fetchFootpaths(centre: LatLng, radius: number, roads = false): Promise<LatLng[][]> {
   const res = await fetch(OVERPASS_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: 'data=' + encodeURIComponent(overpassQuery(centre, radius)),
+    body: 'data=' + encodeURIComponent(overpassQuery(centre, radius, roads)),
   });
   if (!res.ok) throw new Error(`OpenStreetMap server replied ${res.status}. Try again in a minute.`);
   return parseOverpass(await res.json());
+}
+
+// ---- Singapore: NParks open data ----------------------------------------------
+
+/**
+ * NParks publishes the Park Connector Network and park tracks as GeoJSON on
+ * data.gov.sg under Singapore's Open Data Licence. These are the official
+ * lines the park signs are drawn from, so they are the best reference for
+ * aligning a photographed PCN sign.
+ */
+export const SG_DATASETS = {
+  parkConnectorLoop: 'd_a69ef89737379f231d2ae93fd1c5707f',
+  nparksTracks: 'd_42e47d730a9d5e1fbce131e648c46866',
+};
+export const SG_CREDIT = 'Contains information from NParks via data.gov.sg (Singapore Open Data Licence)';
+export const inSingapore = (p: LatLng) => p.lat > 1.15 && p.lat < 1.48 && p.lng > 103.59 && p.lng < 104.1;
+
+/** Lines from a GeoJSON FeatureCollection that come within `radius` metres of `centre`. */
+export function parseGeoJsonLines(json: unknown, centre: LatLng, radius: number): LatLng[][] {
+  type Geom = { type: string; coordinates: unknown };
+  const feats = (json as { features?: { geometry?: Geom }[] })?.features ?? [];
+  const out: LatLng[][] = [];
+  for (const f of feats) {
+    const g = f.geometry;
+    if (!g) continue;
+    const parts = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? (g.coordinates as unknown[]) : [];
+    for (const part of parts as number[][][]) {
+      const line = part.map(([lng, lat]) => ({ lat, lng }));
+      if (line.length >= 2 && line.some((p) => haversine(p, centre) <= radius)) out.push(line);
+    }
+  }
+  return out;
+}
+
+/** Downloads one data.gov.sg dataset (a few MB, islandwide) and keeps the lines near `centre`. */
+export async function fetchSgLines(datasetId: string, centre: LatLng, radius: number): Promise<LatLng[][]> {
+  const poll = await fetch(`https://api-open.data.gov.sg/v1/public/api/datasets/${datasetId}/poll-download`);
+  const info = (await poll.json()) as { code: number; data?: { url?: string } };
+  if (info.code !== 0 || !info.data?.url) throw new Error('data.gov.sg did not provide the dataset. Try again in a minute.');
+  return parseGeoJsonLines(await (await fetch(info.data.url)).json(), centre, radius);
+}
+
+// ---- Photo location -------------------------------------------------------------
+
+/** Where a photo was taken, from its EXIF data. Handles the shapes iOS and Android report. */
+export function exifLocation(exif: Record<string, unknown> | null | undefined): LatLng | null {
+  if (!exif) return null;
+  const gps = (exif['{GPS}'] as Record<string, unknown> | undefined) ?? {};
+  const num = (v: unknown): number | null => {
+    if (typeof v === 'number') return v;
+    if (Array.isArray(v) && v.length === 3) return Number(v[0]) + Number(v[1]) / 60 + Number(v[2]) / 3600;
+    if (typeof v === 'string') {
+      const parts = v.split(',').map((t) => { const [n, d] = t.split('/').map(Number); return d ? n / d : n; });
+      if (parts.length === 3 && parts.every(isFinite)) return parts[0] + parts[1] / 60 + parts[2] / 3600;
+      if (parts.length === 1 && isFinite(parts[0])) return parts[0];
+    }
+    return null;
+  };
+  let lat = num(exif.GPSLatitude ?? gps.Latitude), lng = num(exif.GPSLongitude ?? gps.Longitude);
+  if (lat === null || lng === null || (lat === 0 && lng === 0)) return null;
+  if (String(exif.GPSLatitudeRef ?? gps.LatitudeRef ?? '').toUpperCase().startsWith('S')) lat = -Math.abs(lat);
+  if (String(exif.GPSLongitudeRef ?? gps.LongitudeRef ?? '').toUpperCase().startsWith('W')) lng = -Math.abs(lng);
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
 }

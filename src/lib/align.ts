@@ -1,5 +1,5 @@
 import { fromLocal, toLocal } from './geo';
-import { fitGeoRef, GeoRef } from './georef';
+import { fitGeoRef, GeoHints, GeoRef } from './georef';
 import type { Network } from './raster';
 import type { ControlPoint, LatLng, Px } from './types';
 
@@ -82,6 +82,8 @@ export function alignToOsm(input: {
   osm: LatLng[][];
   /** At least one. With two or more, the search starts from their fit and stays near it. */
   pins: ControlPoint[];
+  /** North arrow and scale bar readings, if any: with one pin they also give a starting fit. */
+  hints?: GeoHints;
 }): Alignment | null {
   const { network, width, height, osm, pins } = input;
   if (!pins.length || !network.edges.length || !osm.length) return null;
@@ -140,7 +142,7 @@ export function alignToOsm(input: {
   // Coarse search.
   type Cand = { m: number; r: number; sx: number; sy: number; c: number };
   const cands: Cand[] = [];
-  const start = pins.length >= 2 ? fitGeoRef(pins) : null;
+  const start = fitGeoRef(pins, input.hints);
   if (start) {
     const m0 = start.metersPerPx;
     const r0 = Math.atan2(-start.b, start.a) * -1; // world->px rotation, inverted

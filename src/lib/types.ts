@@ -10,7 +10,13 @@ export type ControlPoint = { id: string; px: Px; geo: LatLng };
 /** Walkable network drawn by the user on top of the image. */
 export type PathNode = { id: string; x: number; y: number };
 /** `inferred` marks a link the app guessed across a gap (something covering the map), not one it saw. */
-export type PathEdge = { a: string; b: string; inferred?: boolean };
+export type PathEdge = {
+  a: string;
+  b: string;
+  inferred?: boolean;
+  /** Index into MapDoc.routes: which colour-coded route this stretch belongs to. */
+  route?: number;
+};
 
 export type MapKind = 'outdoor' | 'floorplan';
 
@@ -27,5 +33,13 @@ export type MapDoc = {
   edges: PathEdge[];
   /** Footpaths from OpenStreetMap near this map, kept for the alignment check overlay. */
   osm?: LatLng[][];
+  /** Colours of the route types found on this map (red, green, blue 0..255), as picked during detection. */
+  routes?: [number, number, number][];
+  /** Direction of north on the picture, radians, measured like Math.atan2(dy, dx) with y down. Up is -PI/2. */
+  north?: number;
+  /** Real-world size of one picture pixel, from the map's scale bar. */
+  metersPerPx?: number;
+  /** Where the photo was taken. For a sign, this is its "You are here" spot. */
+  takenAt?: LatLng;
   createdAt: number;
 };
