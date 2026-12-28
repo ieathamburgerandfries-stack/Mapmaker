@@ -3,7 +3,7 @@ import { stretchToOutline } from '../footprint';
 import { fitGeoRef, geoToPx, pxToGeo, withTies } from '../georef';
 import { readPdf, writePdf } from '../pdf';
 import { keepParts, partAt, planParts } from '../plan';
-import type { Raster } from '../raster';
+import { isDark, type Raster } from '../raster';
 import type { ControlPoint, MapDoc, Px } from '../types';
 
 const W = 420, H = 320;
@@ -36,6 +36,32 @@ describe('clean prints', () => {
     const same = { h: [1, 0, 0, 0, 1, 0, 0, 0, 1], inliers: 99, spread: 1 } as never;
     const merged = mergeAngles(photo(0), [40, 85].map((s) => ({ raster: photo(s), reg: same })));
     expect(miss(cleanPrint(merged, false))).toBeLessThan(miss(cleanPrint(photo(0), false)));
+  });
+  // Brushed metal: darker than the red printed on it, grainy, with a sheen across it.
+  const metal = make((x, y) => {
+    const sheen = 0.8 + 0.25 * Math.sin(x / 90), grain = ((x * 7 + y * 131) % 9) - 4;
+    if ((x > 60 && x < 64) || (y > 100 && y < 103) || (x > 300 && x < 303) || (y > 250 && y < 253)) return [22, 20, 20];
+    if (x > 120 && x < 200 && y > 150 && y < 200) return [165 * sheen, 38 * sheen, 52 * sheen];
+    return [104 * sheen + grain, 98 * sheen + grain, 90 * sheen + grain];
+  });
+  test('bare metal is not a black board, and turns white', () => {
+    expect(isDark(metal)).toBe(false);
+    const c = cleanPrint(metal);
+    let white = 0, n = 0;
+    for (let y = 110; y < 145; y++) for (let x = 70; x < 290; x++) { n++; if (Math.min(...at(c, x, y)) > 235) white++; }
+    expect(white / n).toBeGreaterThan(0.97);
+    expect(at(c, 62, 200)[0]).toBeLessThan(90);
+  });
+  test('red on metal stays red and does not turn pink', () => {
+    const [r, g, b] = at(cleanPrint(metal), 160, 175);
+    expect(r).toBeGreaterThan(180);
+    expect(Math.max(g, b)).toBeLessThan(0.45 * r);
+  });
+  test('a photo a few pixels out of place does not double the lines', () => {
+    const near = { h: [1, 0, 3, 0, 1, -2, 0, 0, 1], inliers: 99, spread: 1 } as never;
+    const m = mergeAngles(photo(0), [{ raster: photo(60), reg: near }]);
+    const dark = (r: Raster) => { let k = 0; for (let x = 235; x < 268; x++) if (at(r, x, 80)[1] < 90) k++; return k; };
+    expect(dark(cleanPrint(m, false))).toBeLessThanOrEqual(4);
   });
   test('white on black comes out as black on white', () => {
     const board = make((x, y) => { const glow = 40 + (60 * y) / H, line = (x > 60 && x < 63) || (y > 100 && y < 103) || (y > 220 && y < 223); const v = line ? glow + 130 : glow; return [v, v, v]; });

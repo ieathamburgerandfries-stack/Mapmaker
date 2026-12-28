@@ -61,11 +61,25 @@ export function sampleColour(r: Raster, x: number, y: number, radius = 5): RGB {
  * branches mirrored in the glass) are not removed: a single photo cannot tell
  * them from print.
  */
-/** True for a picture that is mostly dark: a white-on-black print rather than black-on-white. */
+/**
+ * True for a white-on-black print rather than black-on-white: mostly dark, and with lines lighter than what is around them.
+ * Darkness alone would take bare metal, or a white sign at dusk, for a black board.
+ */
 export function isDark(r: Raster): boolean {
   let dark = 0, n = 0;
   for (let i = 0; i < r.data.length; i += 40, n++) if (0.299 * r.data[i] + 0.587 * r.data[i + 1] + 0.114 * r.data[i + 2] < 110) dark++;
-  return dark > n * 0.55;
+  if (dark <= n * 0.55) return false;
+  const k = Math.max(1, Math.round(Math.max(r.w, r.h) / 1000)), d = 4, w = Math.floor(r.w / k), h = Math.floor(r.h / k);
+  const lum = (x: number, y: number) => { const i = (y * r.w + x) * k * 4; return 0.299 * r.data[i] + 0.587 * r.data[i + 1] + 0.114 * r.data[i + 2]; };
+  let light = 0, black = 0;
+  for (let y = d; y < h - d; y += 2) for (let x = d; x < w - d; x++) {
+    const v = lum(x, y), step = Math.max(8, 0.16 * v);
+    for (const [a, b] of [[lum(x - d, y), lum(x + d, y)], [lum(x, y - d), lum(x, y + d)]]) {
+      if (v - Math.max(a, b) > step) light++;
+      else if (Math.min(a, b) - v > step) black++;
+    }
+  }
+  return light >= black;
 }
 
 /** The negative of a picture. */

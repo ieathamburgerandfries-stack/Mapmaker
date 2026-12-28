@@ -145,15 +145,20 @@ export const trusted = (r: Registration | null): r is Registration => !!r && r.i
 /** A picture reduced to its distinctive points. Small, and quick to compare with many others. */
 export type Fingerprint = { features: Feature[]; k: number; w: number; h: number };
 
-export function fingerprint(r: Raster, max = 900): Fingerprint {
-  const k = Math.min(1, MATCH_EDGE / Math.max(r.w, r.h));
+export function fingerprint(r: Raster, max = 900, edge = MATCH_EDGE): Fingerprint {
+  const k = Math.min(1, edge / Math.max(r.w, r.h));
   const w = Math.round(r.w * k), h = Math.round(r.h * k);
   return { features: features(toGray(r, w, h), max), k, w, h };
 }
 
 /** Finds how photo `b` sits on photo `a`. Null when they do not show enough of the same thing. */
 export function register(a: Raster, b: Raster): Registration | null {
-  return registerPrints(fingerprint(a), fingerprint(b));
+  const A = fingerprint(a), first = registerPrints(A, fingerprint(b));
+  if (trusted(first)) return first;
+  // Taken from further away, the board is small in `b`: look at that photo more closely. More points then come from
+  // the wall around it too, so more are kept.
+  const again = registerPrints(A, fingerprint(b, 2600, MATCH_EDGE * 2));
+  return trusted(again) || !first ? again : first;
 }
 
 /** As `register`, from fingerprints taken earlier. */
@@ -219,7 +224,7 @@ export function registerPrints(A: Fingerprint, B: Fingerprint): Registration | n
     h[6] * kb, h[7] * kb, 1,
   ];
   // A camera cannot turn a rectangle inside out or squeeze it to a sliver: reject such answers.
-  const box = [{ x: 0, y: 0 }, { x: MATCH_EDGE, y: 0 }, { x: MATCH_EDGE, y: MATCH_EDGE }, { x: 0, y: MATCH_EDGE }].map((p) => applyH(h!, p));
+  const box = [{ x: 0, y: 0 }, { x: B.w, y: 0 }, { x: B.w, y: B.h }, { x: 0, y: B.h }].map((p) => applyH(h!, p));
   if (!isConvexQuad(box)) return null;
   // Area the agreeing points cover: count the cells of an 8 x 8 grid that hold at least one.
   const cells = new Set(agreed.map((k) => Math.floor((k.q.x / wa) * 8) + 8 * Math.floor((k.q.y / ha) * 8)));

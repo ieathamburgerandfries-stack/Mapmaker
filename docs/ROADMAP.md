@@ -5,7 +5,7 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (115 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (118 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: six numbered steps, any of which can be redone from a dropdown, ending in a Finish screen. Using a map is separate.
@@ -36,7 +36,7 @@ road placement depends on it (all road tests used saved OpenStreetMap data). Tri
 How to take them is in [CAPTURE_GUIDE.md](CAPTURE_GUIDE.md). In rough order of usefulness:
 
 1. **Two to four photos of the same sign from different angles**, all with visible reflections.
-   Tests combining them for real (one photo is tested for real, several only on artificial ones).
+   Tests combining them where the glare is strong. (Junction 8's three photos had none that hid the print.)
 2. **A set of 4-9 overlapping close-ups of one sign**, plus one whole-sign photo. Tests joining,
    and how much finer detail it gives (MacRitchie's thin trails are now followed without it).
 3. **A walk with the phone**: stand at 3-4 identifiable spots shown on one map and note where
@@ -225,9 +225,9 @@ one sign from photo to Finish, two floors chosen together, a sheet with three fl
 
 | Test | Colour error before | After |
 | --- | --- | --- |
-| Real photo of the MacRitchie sign, against the official print | 49.5 as taken, 25.5 with the old lighting | 13.3 |
+| Real photo of the MacRitchie sign, against the official print | 49.5 as taken, 25.5 with the old lighting | 13.2 |
 | Official print with artificial reflections, 1 photo | | 6.5 |
-| Same, 2 / 3 / 4 photos | 27.6 (old way, 2 photos) | 4.8 / 4.5 / 4.1 |
+| Same, 2 / 3 / 4 photos | 27.6 (old way, 2 photos) | 5.0 / 4.6 / 4.2 |
 
 (Average difference per colour channel, 0 to 255.) 99% of the paper comes out exactly white.
 
@@ -246,6 +246,25 @@ data, 20 KB, in the app). By that rule Ang Mo Kio, Bishan-Ang Mo Kio Park, Pungg
 Next:
 - Read the building and floor off the picture (needs text recognition, so the app's own build).
 - Import PDFs made by others (needs a native module).
+
+## Test case: brushed metal (Junction 8)
+
+Three photos of one fire-escape plan printed on a lift's metal panel, 28 Dec 2026 (not in the repository). Neither white paper nor a black board, and
+the first real set of several photos of one board. The panel's corners were marked by hand.
+
+| Question | Result |
+| --- | --- |
+| Does the metal turn white? | Yes, from one photo: grain and sheen go, walls stay. The smallest lettering was blurred in the photo already. |
+| Placing it by the building's outline | 94% agreement the right way round, 73% for the next best. Typical gap from wall to outline 0.6 m, 0.3 m after stretching. |
+
+What it led to:
+- Black boards are recognised by lines lighter than their surroundings, not by darkness alone. The combined photo was a shade darker and came out as a negative.
+- Red no longer turns pink where the background is darker than the ink.
+- A board photographed from further away can now be matched to a closer photo (it was refused).
+- Combined photos are nudged into place piece by piece, and another photo is used only where the first is clearly worse. Before, walls came out double.
+  On this plate the extra photos add little: the single photo was good enough.
+
+Still open: which floor the plan shows was taken to be 1 (it has exits, a car park ramp and a fire command centre). To be confirmed on site.
 
 ## Can OpenStreetMap alone straighten a map?
 

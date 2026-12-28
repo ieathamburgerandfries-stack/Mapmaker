@@ -24,7 +24,7 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Glare and reflections | **Clean up** takes reflections out of a single photo: they add light but leave the ink's colour, so the print can be told from them. More photos from other angles improve it, since reflections move and the print does not. |
 | Everything around the plan | Turned to plain white. Tap a part to keep it or leave it out. |
 | Big maps from close-ups | **Extend map**: add an overlapping photo; it is matched and joined on. Repeat for more. |
-| Shade, dim light, dark boards | The paper becomes exactly white, the ink keeps its colour, and white-on-black boards become black on white. |
+| Shade, dim light, metal, dark boards | The background becomes white, the ink keeps its colour, and white-on-black boards become black on white. |
 | Live position and facing direction | **Calibrate** ties the picture to the world: by pins, by the map's own north arrow + scale bar + one pin, or automatically against real path data. |
 | Roads as free pins | From one rough pin, road junctions on the picture are matched to real ones, which gives direction, scale and local corrections. If the match is not convincing, the app says so. |
 | Several floors, stations | Box each floor on the sheet and tap a lift they share. Place one floor by two named exits and the others follow. |
@@ -145,7 +145,7 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
 - **Picture processing runs in JavaScript.** Cleaning a 3-megapixel picture took 5.5 s and writing its PDF 4 s in the phone's
   JavaScript engine on a computer; a phone may be slower or faster. Straightening by the roads takes minutes.
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (115 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (118 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
