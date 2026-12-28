@@ -4,6 +4,7 @@ import { Image } from 'react-native';
 
 import { exifLens, exifLocation } from './lib/osm';
 import type { LatLng } from './lib/types';
+import { once } from './once';
 import { notify } from './ui';
 
 export type Shot = { uri: string; width: number; height: number; /** Where it was taken, if known. */ takenAt?: LatLng; /** 35 mm-equivalent focal length, if it says. */ lens?: number; fileName?: string };
@@ -20,10 +21,10 @@ export async function getPictures(from: 'camera' | 'library', several = false): 
       return [];
     }
   }
-  const res = from === 'camera'
-    ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.9, exif: true })
-    : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9, exif: true, allowsMultipleSelection: several, orderedSelection: several, selectionLimit: several ? 0 : 1 });
-  if (res.canceled) return [];
+  const res = await once(() => from === 'camera'
+    ? ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.9, exif: true })
+    : ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9, exif: true, allowsMultipleSelection: several, orderedSelection: several, selectionLimit: several ? 0 : 1 }));
+  if (!res || res.canceled) return [];
   const out: Shot[] = [];
   for (const a of res.assets ?? []) {
     // Ask the image itself for its size: the picker's numbers ignore EXIF rotation on some phones.

@@ -1,4 +1,4 @@
-import { invertH, warp } from './homography';
+import { invertH } from './homography';
 import type { Registration } from './match';
 import { isDark, Raster } from './raster';
 
@@ -24,6 +24,18 @@ function read(g: Grid, x: number, y: number): number {
   const fx = Math.min(g.gw - 1, Math.max(0, x / g.size - 0.5)), x0 = fx | 0, x1 = Math.min(g.gw - 1, x0 + 1), ax = fx - x0;
   const a = y0 * g.gw, b = y1 * g.gw;
   return (g.v[a + x0] * (1 - ax) + g.v[a + x1] * ax) * (1 - ay) + (g.v[b + x0] * (1 - ax) + g.v[b + x1] * ax) * ay;
+}
+
+/** The grid read at every pixel at once: the same as `read`, without a call per pixel. */
+function spread(g: Grid, w: number, h: number): Float32Array {
+  const out = new Float32Array(w * h), row = new Float32Array(g.gw), X = new Int32Array(w), X1 = new Int32Array(w), A = new Float32Array(w);
+  for (let x = 0; x < w; x++) { const f = Math.min(g.gw - 1, Math.max(0, x / g.size - 0.5)); X[x] = f | 0; X1[x] = Math.min(g.gw - 1, X[x] + 1); A[x] = f - X[x]; }
+  for (let y = 0, p = 0; y < h; y++) {
+    const f = Math.min(g.gh - 1, Math.max(0, y / g.size - 0.5)), y0 = f | 0, a = y0 * g.gw, b = Math.min(g.gh - 1, y0 + 1) * g.gw, t = f - y0;
+    for (let i = 0; i < g.gw; i++) row[i] = g.v[a + i] * (1 - t) + g.v[b + i] * t;
+    for (let x = 0; x < w; x++, p++) { const l = row[X[x]]; out[p] = l + (row[X1[x]] - l) * A[x]; }
+  }
+  return out;
 }
 
 /** The p-th percentile, cell by cell, of the pixels for which `value` is not negative. Cells with too few borrow from their neighbours. */
@@ -62,23 +74,21 @@ function percentileGrid(w: number, h: number, cells: number, p: number, value: (
   return { gw, gh, size, v };
 }
 
-/** Mean over a square of side 2R+1, in two passes. */
+/** Mean over a square of side 2R+1, in two passes; at the edges, over what there is. No calls in the loops: it runs on every pixel many times. */
 function blur(v: Float32Array, w: number, h: number, R: number): Float32Array {
-  const pass = (src: Float32Array, n: number, m: number, sn: number, sm: number) => {
-    const out = new Float32Array(src.length);
-    for (let j = 0; j < m; j++) {
-      let t = 0, c = 0;
-      const at = j * sm;
-      for (let i = 0; i < Math.min(R, n); i++) { t += src[at + i * sn]; c++; }
-      for (let i = 0; i < n; i++) {
-        if (i + R < n) { t += src[at + (i + R) * sn]; c++; }
-        if (i - R - 1 >= 0) { t -= src[at + (i - R - 1) * sn]; c--; }
-        out[at + i * sn] = t / c;
-      }
-    }
-    return out;
-  };
-  return pass(pass(v, w, h, 1, w), h, w, w, 1);
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h), kx = new Float64Array(w), sum = new Float64Array(w);
+  for (let x = 0; x < w; x++) kx[x] = 1 / (Math.min(w - 1, x + R) - Math.max(0, x - R) + 1);
+  for (let y = 0, row = 0; y < h; y++, row += w) {
+    let t = 0;
+    for (let x = 0; x < R && x < w; x++) t += v[row + x];
+    for (let x = 0, p = row; x < w; x++, p++) { if (x + R < w) t += v[p + R]; if (x > R) t -= v[p - R - 1]; tmp[p] = t * kx[x]; }
+  }
+  for (let y = 0; y < R && y < h; y++) for (let x = 0, p = y * w; x < w; x++, p++) sum[x] += tmp[p];
+  for (let y = 0, p = 0; y < h; y++) {
+    const lead = y + R < h ? R * w : -1, trail = y > R ? (R + 1) * w : -1, k = 1 / (Math.min(h - 1, y + R) - Math.max(0, y - R) + 1);
+    for (let x = 0; x < w; x++, p++) { let t = sum[x]; if (lead >= 0) t += tmp[p + lead]; if (trail >= 0) t -= tmp[p - trail]; sum[x] = t; out[p] = t * k; }
+  }
+  return out;
 }
 
 function shrink(r: Raster, edge: number): { small: Raster; k: number } {
@@ -99,7 +109,7 @@ function shrink(r: Raster, edge: number): { small: Raster; k: number } {
 }
 
 /** The reflection's strength at every pixel of a small copy, and the level the bare paper has there, per channel. */
-function measureLight(r: Raster): { over: Float32Array; paper: Grid[] } {
+function measureLight(r: Raster): { over: Float32Array; paper: Float32Array[] } {
   const { w, h, data } = r, n = w * h;
   const lum = new Float32Array(n), sat = new Float32Array(n);
   for (let p = 0, i = 0; p < n; p++, i += 4) {
@@ -109,12 +119,12 @@ function measureLight(r: Raster): { over: Float32Array; paper: Grid[] } {
   }
   // Bright and hardly coloured compared with its surroundings: paper, with or without a reflection on it. The tint of
   // the light itself is judged against the paper's own.
-  const top = percentileGrid(w, h, 10, 0.9, (p) => lum[p]);
+  const top = percentileGrid(w, h, 10, 0.9, (p) => lum[p]), topAt = spread(top, w, h);
   const isPaper = new Uint8Array(n);
   // The usual tint of bright, hardly coloured pixels is the paper's (blue in the shade, yellow with age).
   const tint = [0, 2].map((c) => {
     const q: number[] = [];
-    for (let y = 0; y < h; y += 3) for (let x = 0; x < w; x += 3) { const p = y * w + x; if (lum[p] > 0.8 * read(top, x, y) && sat[p] < 0.2 * lum[p] + 14) q.push(data[p * 4 + c] / Math.max(1, data[p * 4 + 1])); }
+    for (let y = 0; y < h; y += 3) for (let x = 0; x < w; x += 3) { const p = y * w + x; if (lum[p] > 0.8 * topAt[p] && sat[p] < 0.2 * lum[p] + 14) q.push(data[p * 4 + c] / Math.max(1, data[p * 4 + 1])); }
     q.sort((a, b) => a - b);
     return q.length ? q[q.length >> 1] : 1;
   });
@@ -132,15 +142,15 @@ function measureLight(r: Raster): { over: Float32Array; paper: Grid[] } {
     const mid = q[q.length >> 1] ?? 0;
     if (cells[y * bare.gw + x] < 0.88 * mid) bare.v[y * bare.gw + x] = mid;
   }
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const p = y * w + x; if (neutral[p] && lum[p] > 0.86 * read(bare, x, y)) isPaper[p] = 1; }
+  const bareAt = spread(bare, w, h);
+  for (let p = 0; p < n; p++) if (neutral[p] && lum[p] > 0.86 * bareAt[p]) isPaper[p] = 1;
   // Bare paper is the darker part of it: the rest has light on top.
-  const paper = [0, 1, 2].map((c) => percentileGrid(w, h, 14, 0.25, (p) => (isPaper[p] ? data[p * 4 + c] : -1)));
+  const paper = [0, 1, 2].map((c) => spread(percentileGrid(w, h, 14, 0.25, (p) => (isPaper[p] ? data[p * 4 + c] : -1)), w, h)), [P0, P1, P2] = paper;
 
   // Inks: pixels grouped by the differences between their channels, once the paper is made neutral.
   const STEP = 14, SIDE = 40, OFF = SIDE >> 1, bin = new Int16Array(n).fill(-1), level = new Float32Array(n), lamp = new Float32Array(n);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const p = y * w + x, i = p * 4;
-    const kr = PAPER / Math.max(40, read(paper[0], x, y)), kg = PAPER / Math.max(40, read(paper[1], x, y)), kb = PAPER / Math.max(40, read(paper[2], x, y));
+  for (let p = 0, i = 0; p < n; p++, i += 4) {
+    const kr = PAPER / Math.max(40, P0[p]), kg = PAPER / Math.max(40, P1[p]), kb = PAPER / Math.max(40, P2[p]);
     const a = data[i] * kr, b = data[i + 1] * kg, c = data[i + 2] * kb;
     level[p] = 0.299 * a + 0.587 * b + 0.114 * c;
     lamp[p] = kg;
@@ -244,54 +254,101 @@ function dropSpecks(r: Raster): Raster {
 /** A clean print of a photographed board: reflections and shade removed, paper pure white. Boards in white on black come out as black on white. */
 export function cleanPrint(r: Raster, dark = isDark(r)): Raster {
   if (dark) return cleanDark(r);
-  const { small, k } = shrink(r, WORK), { over, paper } = measureLight(small), { w, h } = small;
-  const out = new Uint8ClampedArray(r.data.length), value = [0, 0, 0];
-  for (let y = 0; y < r.h; y++) {
-    const sy = Math.min(h - 1.001, Math.max(0, (y + 0.5) / k - 0.5)), y0 = sy | 0, ay = sy - y0, r0 = y0 * w, r1 = Math.min(h - 1, y0 + 1) * w;
-    for (let x = 0; x < r.w; x++) {
-      const sx = Math.min(w - 1.001, Math.max(0, (x + 0.5) / k - 0.5)), x0 = sx | 0, x1 = Math.min(w - 1, x0 + 1), ax = sx - x0;
-      const light = (over[r0 + x0] * (1 - ax) + over[r0 + x1] * ax) * (1 - ay) + (over[r1 + x0] * (1 - ax) + over[r1 + x1] * ax) * ay;
-      const i = (y * r.w + x) * 4;
-      let low = 255, high = 0;
-      for (let c = 0; c < 3; c++) {
-        const v = ((r.data[i + c] - light) * 262) / Math.max(40, read(paper[c], sx, sy));
-        out[i + c] = value[c] = v;
-        if (v < low) low = v;
-        if (v > high) high = v;
-      }
+  const { small, k } = shrink(r, WORK), { over, paper } = measureLight(small), { w, h } = small, src = r.data, W = r.w;
+  const out = new Uint8ClampedArray(src.length), [K0, K1, K2] = paper.map((v) => v.map((q) => 262 / Math.max(40, q)));
+  // Where each column falls in the small copy: between which two pixels, how far along, and which is nearest.
+  const X = new Int32Array(W), A = new Float32Array(W), N = new Int32Array(W);
+  for (let x = 0; x < W; x++) { const f = Math.min(w - 1.001, Math.max(0, (x + 0.5) / k - 0.5)); X[x] = f | 0; A[x] = f - X[x]; N[x] = Math.min(w - 1, Math.round(f)); }
+  for (let y = 0, i = 0; y < r.h; y++) {
+    const sy = Math.min(h - 1.001, Math.max(0, (y + 0.5) / k - 0.5)), y0 = sy | 0, ay = sy - y0, r0 = y0 * w, r1 = Math.min(h - 1, y0 + 1) * w, near = Math.min(h - 1, Math.round(sy)) * w;
+    for (let x = 0; x < W; x++, i += 4) {
+      const a = r0 + X[x], b = r1 + X[x], u = A[x], q = near + N[x];
+      const o0 = over[a], o1 = over[a + 1], o2 = over[b], o3 = over[b + 1], light = o0 || o1 || o2 || o3 ? (o0 + (o1 - o0) * u) * (1 - ay) + (o2 + (o3 - o2) * u) * ay : 0;
+      let v0 = (src[i] - light) * K0[q], v1 = (src[i + 1] - light) * K1[q], v2 = (src[i + 2] - light) * K2[q];
+      let low = v0 < v1 ? v0 : v1; if (v2 < low) low = v2;
+      // Nearly paper is paper.
+      if (low >= 240) { out[i] = out[i + 1] = out[i + 2] = out[i + 3] = 255; continue; }
+      let high = v0 > v1 ? v0 : v1; if (v2 > high) high = v2;
       // On a dull background (metal, grey card) a coloured ink can be brighter than the "paper" in its own colour. Cut off
       // at white it would change hue, red to pink, so the whole colour comes down together.
-      if (high > 255 && low < 200) { const q = 255 / high; for (let c = 0; c < 3; c++) out[i + c] = value[c] * q; low *= q; }
-      // Nearly paper is paper.
-      if (low > 226) { const t = Math.min(1, (low - 226) / 14); for (let c = 0; c < 3; c++) out[i + c] += (255 - out[i + c]) * t; }
-      out[i + 3] = 255;
+      if (high > 255 && low < 200) { const d = 255 / high; v0 *= d; v1 *= d; v2 *= d; }
+      else if (low > 226) { const t = (low - 226) / 14; if (v0 < 255) v0 += (255 - v0) * t; if (v1 < 255) v1 += (255 - v1) * t; if (v2 < 255) v2 += (255 - v2) * t; }
+      out[i] = v0; out[i + 1] = v1; out[i + 2] = v2; out[i + 3] = 255;
     }
   }
   return { w: r.w, h: r.h, data: out };
 }
 
+/** Grey copy at 1/k size, by averaging. */
+function greyAt(r: Raster, k: number): { w: number; h: number; v: Float32Array } {
+  const w = Math.max(1, Math.floor(r.w / k)), h = Math.max(1, Math.floor(r.h / k)), v = new Float32Array(w * h), s = r.data, f = 1 / (k * k);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let t = 0;
+    for (let j = 0; j < k; j++) { let i = ((y * k + j) * r.w + x * k) * 4; for (let q = 0; q < k; q++, i += 4) t += 0.299 * s[i] + 0.587 * s[i + 1] + 0.114 * s[i + 2]; }
+    v[y * w + x] = t * f;
+  }
+  return { w, h, v };
+}
+
+type Shift = (x: number, y: number) => { x: number; y: number };
 /**
- * Nudges photo `b`, already laid on `a`, into place piece by piece. One transform for the whole board leaves a few pixels
- * of error where few points matched or the board is not flat, and a line that is a few pixels out shows up twice.
+ * Calls `each` for every pixel of a w x h picture with its place in another. The place is worked out exactly at the corners
+ * of small blocks and evenly in between, which is a hundred times less work and never more than a hair off.
  */
-function settle(a: Float32Array, b: Float32Array, has: Float32Array, w: number, h: number): (x: number, y: number) => [number, number] {
-  const edge = Math.max(w, h), cell = Math.max(24, Math.round(edge / 16)), reach = Math.max(4, Math.round(edge / 130));
+function eachPlace(w: number, h: number, to: Shift, each: (p: number, x: number, y: number) => void, want?: (x0: number, y0: number, x1: number, y1: number) => boolean) {
+  const B = 16;
+  for (let y0 = 0; y0 < h; y0 += B) for (let x0 = 0; x0 < w; x0 += B) {
+    const x1 = Math.min(w, x0 + B), y1 = Math.min(h, y0 + B);
+    if (want && !want(x0, y0, x1, y1)) continue;
+    const a = to(x0, y0), b = to(x0 + B, y0), c = to(x0, y0 + B), d = to(x0 + B, y0 + B);
+    for (let y = y0; y < y1; y++) {
+      const t = (y - y0) / B, lx = a.x + (c.x - a.x) * t, ly = a.y + (c.y - a.y) * t, sx = (b.x + (d.x - b.x) * t - lx) / B, sy = (b.y + (d.y - b.y) * t - ly) / B;
+      for (let x = x0, p = y * w + x0, X = lx, Y = ly; x < x1; x++, p++, X += sx, Y += sy) each(p, X, Y);
+    }
+  }
+}
+
+/** A grey picture seen through `to`, and which of its pixels the other picture covers. */
+function lay(g: { w: number; h: number; v: Float32Array }, w: number, h: number, to: Shift): { v: Float32Array; has: Float32Array } {
+  const v = new Float32Array(w * h), has = new Float32Array(w * h), s = g.v, gw = g.w, X = gw - 1, Y = g.h - 1;
+  eachPlace(w, h, to, (p, x, y) => {
+    if (!(x >= 0 && y >= 0 && x < X && y < Y)) return;
+    const x0 = x | 0, y0 = y | 0, u = x - x0, t = y - y0, i = y0 * gw + x0;
+    v[p] = (s[i] * (1 - u) + s[i + 1] * u) * (1 - t) + (s[i + gw] * (1 - u) + s[i + gw + 1] * u) * t;
+    has[p] = 1;
+  });
+  return { v, has };
+}
+
+/**
+ * How far photo `b`, already laid on `a`, is out of place, piece by piece. One transform for the whole board leaves a few
+ * pixels of error where few points matched or the board is not flat, and a line that is a few pixels out shows up twice.
+ */
+function settle(a: Float32Array, b: Float32Array, has: Float32Array, w: number, h: number): Shift {
+  const edge = Math.max(w, h), cell = Math.max(24, Math.round(edge / 16)), reach = Math.max(3, Math.round(edge / 130));
   // Only detail counts: light and shade differ between the photos.
   const sharp = (v: Float32Array) => { const m = blur(v, w, h, Math.max(3, Math.round(edge / 150))); for (let p = 0; p < v.length; p++) m[p] = v[p] - m[p]; return m; };
   const A = sharp(a), B = sharp(b), gw = Math.ceil(w / cell), gh = Math.ceil(h / cell);
-  const found: ([number, number] | null)[] = [];
+  const found: ([number, number] | null)[] = [], at = new Int32Array(1200);
+  const most = Array.from(A, Math.abs).filter((_, i) => i % 61 === 0).sort((x, y) => x - y), telling = Math.max(3, most[Math.floor(most.length * 0.7)] ?? 3);
   for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
-    const o = cell >> 1, x0 = Math.max(reach, gx * cell - o), x1 = Math.min(w - reach, (gx + 1) * cell + o), y0 = Math.max(reach, gy * cell - o), y1 = Math.min(h - reach, (gy + 1) * cell + o);
-    const score = (dx: number, dy: number, step: number) => {
+    const o = cell >> 1, x0 = Math.max(reach + 1, gx * cell - o), x1 = Math.min(w - reach - 1, (gx + 1) * cell + o), y0 = Math.max(reach + 1, gy * cell - o), y1 = Math.min(h - reach - 1, (gy + 1) * cell + o);
+    // Only places with something on them can tell: lines, and the paper right beside them.
+    let n = 0, seen = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0 + (y & 1); x < x1; x += 2) { const p = y * w + x; if (has[p] && Math.abs(A[p]) > telling) { if (n < at.length) at[n++] = p; else at[(seen * 7919) % n] = p; seen++; } }
+    if (n < 40) { found.push(null); continue; }
+    const score = (dx: number, dy: number) => {
       let ab = 0, aa = 0, bb = 0;
-      for (let y = y0; y < y1; y += step) for (let x = x0; x < x1; x += step) { const p = y * w + x, q = p + dy * w + dx; if (has[q] < 1) continue; ab += A[p] * B[q]; aa += A[p] * A[p]; bb += B[q] * B[q]; }
+      const m = dy * w + dx;
+      for (let i = 0; i < n; i++) { const p = at[i], u = A[p], v = B[p + m]; ab += u * v; aa += u * u; bb += v * v; }
       return aa && bb ? ab / Math.sqrt(aa * bb) : 0;
     };
-    let best = 0, at: [number, number] = [0, 0];
-    for (let dy = -reach; dy <= reach; dy += 2) for (let dx = -reach; dx <= reach; dx += 2) { const s = score(dx, dy, 3); if (s > best) { best = s; at = [dx, dy]; } }
-    const c = at; best = 0;
-    for (let dy = Math.max(-reach, c[1] - 1); dy <= Math.min(reach, c[1] + 1); dy++) for (let dx = Math.max(-reach, c[0] - 1); dx <= Math.min(reach, c[0] + 1); dx++) { const s = score(dx, dy, 2); if (s > best) { best = s; at = [dx, dy]; } }
-    found.push(best > 0.45 ? at : null);
+    let best = 0, bx = 0, by = 0;
+    for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) { const s = score(dx, dy); if (s > best) { best = s; bx = dx; by = dy; } }
+    if (best < 0.45) { found.push(null); continue; }
+    // Between whole pixels: the top of the curve through the three best.
+    const top = (l: number, r: number) => { const k = l - 2 * best + r; return k < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (l - r)) / k)) : 0; };
+    found.push([bx + top(score(bx - 1, by), score(bx + 1, by)), by + top(score(bx, by - 1), score(bx, by + 1))]);
   }
   // The middle value of the cells around: one cell fooled by a repeating pattern does not count.
   const mid = (v: number[]) => v.sort((p, q) => p - q)[v.length >> 1] ?? 0;
@@ -302,61 +359,75 @@ function settle(a: Float32Array, b: Float32Array, has: Float32Array, w: number, 
     gx[y * gw + x] = mid(near.map((n) => n[0])); gy[y * gw + x] = mid(near.map((n) => n[1]));
   }
   const X: Grid = { gw, gh, size: cell, v: gx }, Y: Grid = { gw, gh, size: cell, v: gy };
-  return (x, y) => [read(X, x, y), read(Y, x, y)];
+  return (x, y) => ({ x: read(X, x, y), y: read(Y, x, y) });
 }
 
 /**
  * Several photos of the same board from different angles, best first. Each spot is taken from whichever photos have the
  * least light on it there. Judged over a small neighbourhood, not pixel by pixel, so that lines are taken whole from
  * one photo: picking the darker pixel each time thickens every line that is a hair out of place.
+ *
+ * The deciding is done on small copies. At full size only the parts where another photo is really used are worked on.
  */
 export function mergeAngles(a: Raster, others: { raster: Raster; reg: Registration }[]): Raster {
-  const { w, h } = a, n = w * h, R = Math.max(2, Math.round(Math.max(w, h) / 160));
-  const lumOf = (r: Raster, gain = [1, 1, 1]) => { const v = new Float32Array(n); for (let p = 0, i = 0; p < n; p++, i += 4) v[p] = 0.299 * r.data[i] * gain[0] + 0.587 * r.data[i + 1] * gain[1] + 0.114 * r.data[i + 2] * gain[2]; return v; };
-  const first = lumOf(a);
-  const layers = [{ data: a.data as ArrayLike<number>, gain: [1, 1, 1], low: blur(first, w, h, R) }];
-  for (const o of others) {
-    const b = warp(o.raster, invertH(o.reg.h), w, h, false);
+  const { w, h } = a, edge = Math.max(w, h), half = edge > 700 ? 2 : 1, k = half * (edge > 700 ? 2 : 1); // k: size of the copy that decides
+  const fine = greyAt(a, half), rough = greyAt(a, k), sw = rough.w, sh = rough.h, R = Math.max(1, Math.round(edge / 160 / k));
+  const base = blur(rough.v, sw, sh, R);
+  const layers: { r: Raster; to: Shift; gain: number[]; low: Float32Array; share: Float32Array }[] = [];
+  for (const { raster: b, reg } of others) {
+    const H = invertH(reg.h), g = greyAt(b, half);
+    const straight = (x: number, y: number) => { const q = H[6] * x + H[7] * y + H[8]; return { x: (H[0] * x + H[1] * y + H[2]) / q, y: (H[3] * x + H[4] * y + H[5]) / q }; };
+    /** From pixel numbers in a copy of `a` at 1/s size to those in a copy of `b` at 1/t size. */
+    const between = (s: number, t: number, f: Shift): Shift => (x, y) => { const q = f((x + 0.5) * s, (y + 0.5) * s); return { x: q.x / t - 0.5, y: q.y / t - 0.5 }; };
+    const first = lay(g, fine.w, fine.h, between(half, half, straight)), move = settle(fine.v, first.v, first.has, fine.w, fine.h);
+    const to: Shift = (x, y) => { const m = move(x / half, y / half); return straight(x + m.x * half, y + m.y * half); };
     // The exposure is matched on the darker half of the ratio, where neither photo has a reflection.
-    const gain = [0, 1, 2].map((c) => {
-      const q: number[] = [];
-      for (let i = 0; i < b.data.length; i += 4 * 37) if (b.data[i + 3] && b.data[i + c] > 20) q.push(a.data[i + c] / b.data[i + c]);
-      q.sort((x, y) => x - y);
-      return q.length ? Math.min(3, Math.max(0.33, q[q.length >> 1])) : 1;
-    });
-    const cover = new Float32Array(n);
-    for (let p = 0; p < n; p++) cover[p] = b.data[p * 4 + 3] ? 1 : 0;
-    const move = settle(first, lumOf(b, gain), cover, w, h), src = b.data;
-    b.data = new Uint8ClampedArray(n * 4);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const [dx, dy] = move(x, y), i = (y * w + x) * 4;
-      const fx = Math.min(w - 1.001, Math.max(0, x + dx)), fy = Math.min(h - 1.001, Math.max(0, y + dy)), x0 = fx | 0, y0 = fy | 0, u = fx - x0, v = fy - y0, j = (y0 * w + x0) * 4, J = j + w * 4;
-      if (!src[j + 3] || !src[j + 7] || !src[J + 3] || !src[J + 7]) continue;
-      for (let c = 0; c < 3; c++) b.data[i + c] = (src[j + c] * (1 - u) + src[j + 4 + c] * u) * (1 - v) + (src[J + c] * (1 - u) + src[J + 4 + c] * u) * v;
-      b.data[i + 3] = 255;
+    const q: number[][] = [[], [], []];
+    for (let y = 3; y < h; y += 11) for (let x = 3; x < w; x += 7) {
+      const s = straight(x + 0.5, y + 0.5), X = s.x | 0, Y = s.y | 0;
+      if (s.x < 0 || s.y < 0 || X >= b.w || Y >= b.h) continue;
+      const i = (Y * b.w + X) * 4, j = (y * w + x) * 4;
+      for (let c = 0; c < 3; c++) if (b.data[i + c] > 20) q[c].push(a.data[j + c] / b.data[i + c]);
     }
-    const lum = lumOf(b, gain);
-    for (let p = 0; p < n; p++) { cover[p] = b.data[p * 4 + 3] ? 1 : 0; if (!cover[p]) lum[p] = 0; }
-    const low = blur(lum, w, h, R), full = blur(cover, w, h, R);
-    for (let p = 0; p < n; p++) low[p] = full[p] > 0.98 ? low[p] / full[p] : 1e6; // near this photo's edge it has no say
-    layers.push({ data: b.data, gain, low });
+    const gain = q.map((v) => { v.sort((x, y) => x - y); return v.length ? Math.min(3, Math.max(0.33, v[v.length >> 1])) : 1; });
+    const seen = lay(g, sw, sh, between(k, half, to)), full = blur(seen.has, sw, sh, R), low = blur(seen.v, sw, sh, R), bright = 0.299 * gain[0] + 0.587 * gain[1] + 0.114 * gain[2];
+    for (let p = 0; p < low.length; p++) low[p] = full[p] > 0.98 ? (low[p] / full[p]) * bright : 1e6; // near this photo's edge it has no say
+    layers.push({ r: b, to: between(1, 1, to), gain, low, share: new Float32Array(low.length) });
   }
   // A little light is taken out of a single photo well enough. Only where the base has clearly more is another worth its softer lines.
-  const SLACK = 12;
-  const out = new Uint8ClampedArray(n * 4);
-  for (let p = 0, i = 0; p < n; p++, i += 4) {
-    let least = Infinity;
+  const SLACK = 12, n = sw * sh;
+  for (let p = 0; p < n; p++) {
+    let least = base[p];
     for (const l of layers) if (l.low[p] < least) least = l.low[p];
-    let t = 0, x = 0, y = 0, z = 0;
-    for (let k = 0; k < layers.length; k++) {
-      const l = layers[k], d = (l.low[p] - least) / (k ? 5 : SLACK);
-      if (d > 6) continue;
-      // The base photo is preferred while it is as good as any: mixing photos softens the print.
-      const q = Math.exp(-d * d) * (k ? 1 : 8);
-      t += q; x += q * l.data[i] * l.gain[0]; y += q * l.data[i + 1] * l.gain[1]; z += q * l.data[i + 2] * l.gain[2];
-    }
-    out[i] = x / t; out[i + 1] = y / t; out[i + 2] = z / t; out[i + 3] = 255;
+    const d = (base[p] - least) / SLACK;
+    let t = 8 * Math.exp(-d * d);
+    for (const l of layers) { const e = (l.low[p] - least) / 5; t += l.share[p] = e > 6 ? 0 : Math.exp(-e * e); }
+    for (const l of layers) l.share[p] = l.share[p] / t < 0.02 ? 0 : l.share[p] / t;
+  }
+  const out = new Uint8ClampedArray(a.data), took = new Float32Array(w * h), add = new Float32Array(w * h * 3);
+  for (const { r: b, to, gain, share } of layers) {
+    const s = b.data, bw = b.w, X = bw - 1, Y = b.h - 1, [g0, g1, g2] = gain;
+    eachPlace(w, h, to, (p, x, y) => {
+      if (!(x >= 0 && y >= 0 && x < X && y < Y)) return;
+      // This photo's share here, read smoothly from the small copy.
+      const px = p % w, fx = Math.min(sw - 1.001, Math.max(0, (px + 0.5) / k - 0.5)), fy = Math.min(sh - 1.001, Math.max(0, ((p - px) / w + 0.5) / k - 0.5)), cx = fx | 0, cy = fy | 0, au = fx - cx, av = fy - cy, c = cy * sw + cx;
+      const m = (share[c] * (1 - au) + share[c + 1] * au) * (1 - av) + (share[c + sw] * (1 - au) + share[c + sw + 1] * au) * av;
+      if (m < 0.01) return;
+      const x0 = x | 0, y0 = y | 0, u = x - x0, t = y - y0, i = (y0 * bw + x0) * 4, j = i + bw * 4, A = (1 - u) * (1 - t) * m, B = u * (1 - t) * m, C = (1 - u) * t * m, D = u * t * m, o = p * 3;
+      took[p] += m;
+      add[o] += (s[i] * A + s[i + 4] * B + s[j] * C + s[j + 4] * D) * g0;
+      add[o + 1] += (s[i + 1] * A + s[i + 5] * B + s[j + 1] * C + s[j + 5] * D) * g1;
+      add[o + 2] += (s[i + 2] * A + s[i + 6] * B + s[j + 2] * C + s[j + 6] * D) * g2;
+    }, (x0, y0, x1, y1) => {
+      const c0 = Math.max(0, ((x0 / k) | 0) - 1), c1 = Math.min(sw - 1, ((x1 / k) | 0) + 1), r1 = Math.min(sh - 1, ((y1 / k) | 0) + 1);
+      for (let y = Math.max(0, ((y0 / k) | 0) - 1); y <= r1; y++) for (let x = c0; x <= c1; x++) if (share[y * sw + x]) return true;
+      return false;
+    });
+  }
+  for (let p = 0, i = 0, o = 0; p < took.length; p++, i += 4, o += 3) {
+    if (!took[p]) continue;
+    const m = 1 - took[p];
+    out[i] = a.data[i] * m + add[o]; out[i + 1] = a.data[i + 1] * m + add[o + 1]; out[i + 2] = a.data[i + 2] * m + add[o + 2];
   }
   return { w, h, data: out };
 }
-

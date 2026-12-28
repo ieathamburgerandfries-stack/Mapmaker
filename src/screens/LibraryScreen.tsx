@@ -1,5 +1,6 @@
+import Constants from 'expo-constants';
 import React, { useEffect, useState } from 'react';
-import { FlatList, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { backUp, lastBackup, mapsUnder, noteBackup, restoreFromFile, restoreFromMac, savePdf, useMac } from '../keep';
@@ -146,6 +147,7 @@ export function LibraryScreen(props: {
         renderItem={row}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ padding: 16, paddingTop: 6, gap: 10, paddingBottom: 24 }}
+        ListFooterComponent={__DEV__ && Platform.OS !== 'web' && !here && !searching ? <FromComputer /> : undefined}
         ListEmptyComponent={
           loaded && !trouble ? (
             <View style={s.empty}>
@@ -241,6 +243,20 @@ export function LibraryScreen(props: {
 }
 
 /** Copies of the maps kept outside the app, and getting them back. */
+/** Shown only when the app is being served by the computer: that entry in Expo Go stops working when the computer does. */
+function FromComputer() {
+  const app = Constants.expoConfig, id = app?.extra?.eas?.projectId;
+  if (!id) return null;
+  const open = () => Linking.openURL(`exp://u.expo.dev/${id}?runtime-version=${app.version}&channel-name=main`)
+    .catch((e) => notify('Could not open it', String((e as Error)?.message ?? e)));
+  return (
+    <View style={s.computer}>
+      <Text style={s.cardMeta}>This copy runs from your computer: slower, and it cannot be opened when the computer is off. The published copy can, and has the same maps.</Text>
+      <Button label="Open the published copy" onPress={open} />
+    </View>
+  );
+}
+
 function BackupSheet({ count, onClose }: { count: number; onClose: () => void }) {
   const mac = useMac();
   const [last, setLast] = useState<number | null>(null);
@@ -316,6 +332,7 @@ const s = StyleSheet.create({
     backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line,
   },
   edit: { fontSize: 14, color: colors.accent, fontWeight: '600', paddingVertical: 4 },
+  computer: { gap: 8, padding: 14, borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.card, marginTop: 14 },
   empty: { paddingVertical: 48, paddingHorizontal: 24, alignItems: 'center' },
   emptyTitle: { fontSize: 17, fontWeight: '600', color: colors.ink, textAlign: 'center' },
   emptyText: { fontSize: 15, lineHeight: 21, color: colors.mute, textAlign: 'center', marginTop: 6 },

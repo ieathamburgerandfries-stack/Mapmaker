@@ -12,6 +12,7 @@ import { floorOrder, pathTo, within } from './lib/library';
 import { OSM_CREDIT, SG_CREDIT } from './lib/osm';
 import { looksLikePdf, readPdf, writePdf } from './lib/pdf';
 import type { MapDoc } from './lib/types';
+import { once } from './once';
 import { current, imageUri, newId, onChange, readPicture, restore } from './store';
 
 /**
@@ -51,7 +52,7 @@ async function hand(name: string, content: string | Uint8Array, mimeType: string
   const file = new File(Paths.cache, name);
   if (file.exists) file.delete();
   await file.write(content);
-  await Sharing.shareAsync(file.uri, { mimeType, UTI, dialogTitle });
+  await once(() => Sharing.shareAsync(file.uri, { mimeType, UTI, dialogTitle }));
 }
 
 const fileName = (t: string) => t.replace(/[^\p{L}\p{N} ._()-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Map';
@@ -84,8 +85,8 @@ export function mapsUnder(folder: string): MapDoc[] {
 
 /** Null if the person changed their mind. */
 export async function restoreFromFile(): Promise<{ added: number; updated: number } | null> {
-  const r = await DocumentPicker.getDocumentAsync({ type: Platform.OS === 'web' ? ['application/json', 'application/pdf'] : '*/*', copyToCacheDirectory: true });
-  if (r.canceled) return null;
+  const r = await once(() => DocumentPicker.getDocumentAsync({ type: Platform.OS === 'web' ? ['application/json', 'application/pdf'] : '*/*', copyToCacheDirectory: true }));
+  if (!r || r.canceled) return null;
   const a = r.assets[0];
   const bytes = Platform.OS === 'web' ? new Uint8Array(await a.file!.arrayBuffer()) : await new File(a.uri).bytes();
   if (!looksLikePdf(bytes)) return restore(parseBackup(Platform.OS === 'web' ? await a.file!.text() : await new File(a.uri).text()));

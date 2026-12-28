@@ -1,4 +1,4 @@
-import { applyH, H, homography, homographyLsq, invertH, isConvexQuad, warp } from './homography';
+import { applyH, H, homographyLsq, invertH, isConvexQuad, warp } from './homography';
 import type { Raster } from './raster';
 import type { Px } from './types';
 
@@ -20,38 +20,41 @@ type Feature = { x: number; y: number; desc: Uint32Array };
 
 const MATCH_EDGE = 720;
 
+/** Which cell of a smaller row each position falls in. */
+const cellsOf = (from: number, to: number) => Int32Array.from({ length: from }, (_, i) => Math.min(to - 1, Math.floor((i * to) / from)));
+
 function toGray(r: Raster, w: number, h: number): Gray {
   // Area-average downscale.
-  const d = new Float32Array(w * h), n = new Uint16Array(w * h);
-  for (let y = 0; y < r.h; y++) {
-    const gy = Math.min(h - 1, Math.floor((y * h) / r.h));
-    for (let x = 0; x < r.w; x++) {
-      const i = (y * r.w + x) * 4, g = gy * w + Math.min(w - 1, Math.floor((x * w) / r.w));
-      d[g] += 0.299 * r.data[i] + 0.587 * r.data[i + 1] + 0.114 * r.data[i + 2];
-      n[g]++;
-    }
+  const d = new Float32Array(w * h), n = new Uint16Array(w * h), s = r.data, rw = r.w, rh = r.h, X = cellsOf(rw, w), Y = cellsOf(rh, h);
+  for (let y = 0, i = 0; y < rh; y++) {
+    const row = Y[y] * w;
+    for (let x = 0; x < rw; x++, i += 4) { const g = row + X[x]; d[g] += 0.299 * s[i] + 0.587 * s[i + 1] + 0.114 * s[i + 2]; n[g]++; }
   }
-  for (let i = 0; i < d.length; i++) d[i] /= Math.max(1, n[i]);
+  for (let i = 0; i < d.length; i++) d[i] /= n[i] || 1;
+  return { w, h, d };
+}
+function smaller(g: Gray, w: number, h: number): Gray {
+  const d = new Float32Array(w * h), n = new Uint16Array(w * h), X = cellsOf(g.w, w), Y = cellsOf(g.h, h);
+  for (let y = 0, i = 0; y < g.h; y++) { const row = Y[y] * w; for (let x = 0; x < g.w; x++, i++) { const k = row + X[x]; d[k] += g.d[i]; n[k]++; } }
+  for (let i = 0; i < d.length; i++) d[i] /= n[i] || 1;
   return { w, h, d };
 }
 
+/** Mean over a square, the edge pixels standing in for those beyond the edge. Written row by row and without calls in the loops: this runs on every pixel many times. */
 function boxBlur(g: Gray, rad: number): Gray {
-  const { w, h } = g, tmp = new Float32Array(w * h), out = new Float32Array(w * h);
-  for (let y = 0; y < h; y++) {
-    let acc = 0;
-    for (let x = -rad; x <= rad; x++) acc += g.d[y * w + Math.min(w - 1, Math.max(0, x))];
-    for (let x = 0; x < w; x++) {
-      tmp[y * w + x] = acc / (2 * rad + 1);
-      acc += g.d[y * w + Math.min(w - 1, x + rad + 1)] - g.d[y * w + Math.max(0, x - rad)];
-    }
+  const { w, h, d } = g, tmp = new Float32Array(w * h), out = new Float32Array(w * h), inv = 1 / (2 * rad + 1);
+  for (let y = 0, row = 0; y < h; y++, row += w) {
+    const a = d[row], z = d[row + w - 1], end = row + w;
+    let acc = a * (rad + 1);
+    for (let x = 0; x < rad; x++) acc += x < w ? d[row + x] : z;
+    for (let p = row, lead = row + rad, trail = row - rad - 1; p < end; p++, lead++, trail++) { acc += (lead < end ? d[lead] : z) - (trail >= row ? d[trail] : a); tmp[p] = acc * inv; }
   }
-  for (let x = 0; x < w; x++) {
-    let acc = 0;
-    for (let y = -rad; y <= rad; y++) acc += tmp[Math.min(h - 1, Math.max(0, y)) * w + x];
-    for (let y = 0; y < h; y++) {
-      out[y * w + x] = acc / (2 * rad + 1);
-      acc += tmp[Math.min(h - 1, y + rad + 1) * w + x] - tmp[Math.max(0, y - rad) * w + x];
-    }
+  const sum = new Float64Array(w), last = (h - 1) * w;
+  for (let x = 0; x < w; x++) sum[x] = tmp[x] * (rad + 1);
+  for (let y = 0; y < rad; y++) { const r = y < h ? y * w : last; for (let x = 0; x < w; x++) sum[x] += tmp[r + x]; }
+  for (let y = 0, p = 0; y < h; y++) {
+    const lead = y + rad < h ? (y + rad) * w : last, trail = y - rad - 1 >= 0 ? (y - rad - 1) * w : 0;
+    for (let x = 0; x < w; x++, p++) { const v = sum[x] + tmp[lead + x] - tmp[trail + x]; sum[x] = v; out[p] = v * inv; }
   }
   return { w, h, d: out };
 }
@@ -60,7 +63,7 @@ function boxBlur(g: Gray, rad: number): Gray {
 const PAIRS = (() => {
   let seed = 12345;
   const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * 24 - 12;
-  return Array.from({ length: 256 }, () => [rnd(), rnd(), rnd(), rnd()]);
+  return Float64Array.from({ length: 1024 }, rnd);
 })();
 const BORDER = 20;
 
@@ -70,12 +73,13 @@ function features(g0: Gray, max: number): Feature[] {
   for (const level of [1, 0.72, 0.52]) {
     const w = Math.round(g0.w * level), h = Math.round(g0.h * level);
     if (Math.min(w, h) < 3 * BORDER) continue;
-    const g = level === 1 ? g0 : toGray({ w: g0.w, h: g0.h, data: grayToRgba(g0) }, w, h);
+    const g = level === 1 ? g0 : smaller(g0, w, h);
     const sm = boxBlur(g, 2);
     // Harris corner strength.
     const ixx = new Float32Array(w * h), iyy = new Float32Array(w * h), ixy = new Float32Array(w * h);
-    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
-      const p = y * w + x, dx = sm.d[p + 1] - sm.d[p - 1], dy = sm.d[p + w] - sm.d[p - w];
+    const S = sm.d;
+    for (let y = 1; y < h - 1; y++) for (let p = y * w + 1, end = p + w - 2; p < end; p++) {
+      const dx = S[p + 1] - S[p - 1], dy = S[p + w] - S[p - w];
       ixx[p] = dx * dx; iyy[p] = dy * dy; ixy[p] = dx * dy;
     }
     const A = boxBlur({ w, h, d: ixx }, 3).d, B = boxBlur({ w, h, d: iyy }, 3).d, C = boxBlur({ w, h, d: ixy }, 3).d;
@@ -83,8 +87,9 @@ function features(g0: Gray, max: number): Feature[] {
     const cand: { x: number; y: number; r: number }[] = [];
     for (let cy = BORDER; cy < h - BORDER; cy += 8) for (let cx = BORDER; cx < w - BORDER; cx += 8) {
       let best = 0, bx = 0, by = 0;
-      for (let y = cy; y < Math.min(h - BORDER, cy + 8); y++) for (let x = cx; x < Math.min(w - BORDER, cx + 8); x++) {
-        const p = y * w + x, det = A[p] * B[p] - C[p] * C[p], tr = A[p] + B[p];
+      const y1 = Math.min(h - BORDER, cy + 8), x1 = Math.min(w - BORDER, cx + 8);
+      for (let y = cy; y < y1; y++) for (let x = cx, p = y * w + cx; x < x1; x++, p++) {
+        const det = A[p] * B[p] - C[p] * C[p], tr = A[p] + B[p];
         const r = det - 0.05 * tr * tr;
         if (r > best) { best = r; bx = x; by = y; }
       }
@@ -103,7 +108,7 @@ function features(g0: Gray, max: number): Feature[] {
       const ang = Math.atan2(m01, m10), cs = Math.cos(ang), sn = Math.sin(ang);
       const desc = new Uint32Array(8);
       for (let i = 0; i < 256; i++) {
-        const [x1, y1, x2, y2] = PAIRS[i];
+        const x1 = PAIRS[i * 4], y1 = PAIRS[i * 4 + 1], x2 = PAIRS[i * 4 + 2], y2 = PAIRS[i * 4 + 3];
         const a = sm.d[Math.round(c.y + sn * x1 + cs * y1) * w + Math.round(c.x + cs * x1 - sn * y1)];
         const b = sm.d[Math.round(c.y + sn * x2 + cs * y2) * w + Math.round(c.x + cs * x2 - sn * y2)];
         if (a < b) desc[i >> 5] |= 1 << (i & 31);
@@ -114,17 +119,8 @@ function features(g0: Gray, max: number): Feature[] {
   return out;
 }
 
-function grayToRgba(g: Gray): Uint8ClampedArray {
-  const o = new Uint8ClampedArray(g.w * g.h * 4);
-  for (let i = 0; i < g.d.length; i++) { o[i * 4] = o[i * 4 + 1] = o[i * 4 + 2] = g.d[i]; o[i * 4 + 3] = 255; }
-  return o;
-}
-
-function bits(v: number): number {
-  v = v - ((v >>> 1) & 0x55555555);
-  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
-  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
-}
+/** How many bits are set, for every 16-bit number. Looked up, since the phone's JavaScript has no quicker way to count them. */
+const SET = (() => { const t = new Uint8Array(65536); for (let i = 1; i < 65536; i++) t[i] = t[i >> 1] + (i & 1); return t; })();
 export type Registration = {
   /** Carries a pixel of the second photo onto the first. */
   h: H;
@@ -152,13 +148,37 @@ export function fingerprint(r: Raster, max = 900, edge = MATCH_EDGE): Fingerprin
 }
 
 /** Finds how photo `b` sits on photo `a`. Null when they do not show enough of the same thing. */
-export function register(a: Raster, b: Raster): Registration | null {
-  const A = fingerprint(a), first = registerPrints(A, fingerprint(b));
+export function register(a: Raster, b: Raster, /** Taken from `a` earlier, if several photos are compared with it. */ A = fingerprint(a)): Registration | null {
+  const first = registerPrints(A, fingerprint(b));
   if (trusted(first)) return first;
   // Taken from further away, the board is small in `b`: look at that photo more closely. More points then come from
   // the wall around it too, so more are kept.
-  const again = registerPrints(A, fingerprint(b, 2600, MATCH_EDGE * 2));
+  const again = registerPrints(A, fingerprint(b, 1600, MATCH_EDGE * 2));
   return trusted(again) || !first ? again : first;
+}
+
+/** The transform through four pairs (x, y, u, v in a row in `P`). Same as `homography`, but without making an object per number: it runs thousands of times. */
+function fromFour(P: Float64Array, four: number[], M: Float64Array): H | null {
+  // Eight equations in eight unknowns, nine numbers a row.
+  for (let i = 0; i < 4; i++) {
+    const k = four[i] * 4, x = P[k], y = P[k + 1], u = P[k + 2], v = P[k + 3], a = i * 18, b = a + 9;
+    M[a] = x; M[a + 1] = y; M[a + 2] = 1; M[a + 3] = M[a + 4] = M[a + 5] = 0; M[a + 6] = -u * x; M[a + 7] = -u * y; M[a + 8] = u;
+    M[b] = M[b + 1] = M[b + 2] = 0; M[b + 3] = x; M[b + 4] = y; M[b + 5] = 1; M[b + 6] = -v * x; M[b + 7] = -v * y; M[b + 8] = v;
+  }
+  for (let c = 0; c < 8; c++) {
+    let top = c;
+    for (let r = c + 1; r < 8; r++) if (Math.abs(M[r * 9 + c]) > Math.abs(M[top * 9 + c])) top = r;
+    const lead = M[top * 9 + c];
+    if (Math.abs(lead) < 1e-9) return null;
+    if (top !== c) for (let j = c; j < 9; j++) { const t = M[c * 9 + j]; M[c * 9 + j] = M[top * 9 + j]; M[top * 9 + j] = t; }
+    for (let r = c + 1; r < 8; r++) {
+      const f = M[r * 9 + c] / lead;
+      if (f) for (let j = c; j < 9; j++) M[r * 9 + j] -= f * M[c * 9 + j];
+    }
+  }
+  const h = new Array(9).fill(1);
+  for (let r = 7; r >= 0; r--) { let t = M[r * 9 + 8]; for (let j = r + 1; j < 8; j++) t -= M[r * 9 + j] * h[j]; h[r] = t / M[r * 9 + r]; }
+  return h;
 }
 
 /** As `register`, from fingerprints taken earlier. */
@@ -174,14 +194,19 @@ export function registerPrints(A: Fingerprint, B: Fingerprint): Registration | n
   const A1 = best(na), B1 = best(nb);
   const flat = (f: Feature[]) => { const o = new Int32Array(f.length * 8); f.forEach((x, i) => o.set(x.desc, i * 8)); return o; };
   const da = flat(fa), db = flat(fb);
+  const T = SET, bd1 = B1.d1, bd2 = B1.d2, bat = B1.at, ad1 = A1.d1, ad2 = A1.d2, aat = A1.at;
   for (let i = 0; i < nb; i++) {
-    for (let k = 0; k < na; k++) {
-      const p = i * 8, q = k * 8, need = Math.max(B1.d2[i], A1.d2[k]);
-      let d = bits(db[p] ^ da[q]) + bits(db[p + 1] ^ da[q + 1]) + bits(db[p + 2] ^ da[q + 2]);
-      if (d >= need) continue;
-      d += bits(db[p + 3] ^ da[q + 3]) + bits(db[p + 4] ^ da[q + 4]) + bits(db[p + 5] ^ da[q + 5]) + bits(db[p + 6] ^ da[q + 6]) + bits(db[p + 7] ^ da[q + 7]);
-      if (d < B1.d1[i]) { B1.d2[i] = B1.d1[i]; B1.d1[i] = d; B1.at[i] = k; } else if (d < B1.d2[i]) B1.d2[i] = d;
-      if (d < A1.d1[k]) { A1.d2[k] = A1.d1[k]; A1.d1[k] = d; A1.at[k] = i; } else if (d < A1.d2[k]) A1.d2[k] = d;
+    const p = i * 8, b0 = db[p], b1 = db[p + 1], b2 = db[p + 2];
+    for (let k = 0, q = 0; k < na; k++, q += 8) {
+      let v = b0 ^ da[q], d = T[v & 65535] + T[v >>> 16];
+      v = b1 ^ da[q + 1]; d += T[v & 65535] + T[v >>> 16];
+      // Two unrelated fingerprints differ in about half their bits, and only distances under 80 are ever used, so most stop here.
+      if (d > 40) continue;
+      v = b2 ^ da[q + 2]; d += T[v & 65535] + T[v >>> 16];
+      if (d >= bd2[i] && d >= ad2[k]) continue;
+      for (let z = 3; z < 8; z++) { v = db[p + z] ^ da[q + z]; d += T[v & 65535] + T[v >>> 16]; }
+      if (d < bd1[i]) { bd2[i] = bd1[i]; bd1[i] = d; bat[i] = k; } else if (d < bd2[i]) bd2[i] = d;
+      if (d < ad1[k]) { ad2[k] = ad1[k]; ad1[k] = d; aat[k] = i; } else if (d < ad2[k]) ad2[k] = d;
     }
   }
   const good = (m: typeof A1, i: number) => (m.d1[i] < 80 && m.d1[i] < 0.85 * m.d2[i] ? m.at[i] : -1);
@@ -195,15 +220,30 @@ export function registerPrints(A: Fingerprint, B: Fingerprint): Registration | n
   const rnd = (n: number) => Math.floor(((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x80000000) * n);
   const tol = 3.5;
   const agree = (h: H) => pairs.filter(({ p, q }) => { const m = applyH(h, p); return Math.hypot(m.x - q.x, m.y - q.y) < tol; });
+  const P = Float64Array.from(pairs.flatMap(({ p, q }) => [p.x, p.y, q.x, q.y]));
+  /** How many agree; gives up once it cannot beat `least`. */
+  const count = (h: H, least: number) => {
+    const [a, b, c, d, e, f, g, i] = h;
+    let n = 0, left = P.length >> 2;
+    for (let k = 0; k < P.length; k += 4, left--) {
+      if (n + left <= least) return 0;
+      const x = P[k], y = P[k + 1], w = g * x + i * y + 1, dx = (a * x + b * y + c) / w - P[k + 2], dy = (d * x + e * y + f) / w - P[k + 3];
+      if (dx * dx + dy * dy < tol * tol) n++;
+    }
+    return n;
+  };
   let agreed: { p: Px; q: Px }[] = [];
-  for (let it = 0; it < 1500; it++) {
+  // Four pairs that all agree settle it. The larger the share that agrees, the sooner four such have been drawn: stop once missing
+  // them so far would be a one in a million chance.
+  let tries = 1500;
+  const M = new Float64Array(72);
+  for (let it = 0; it < tries; it++) {
     const pick = new Set<number>();
     while (pick.size < 4) pick.add(rnd(pairs.length));
-    const four = [...pick].map((i) => pairs[i]);
-    const h = homography(four.map((k) => k.p), four.map((k) => k.q));
-    if (!h) continue;
-    const ok = agree(h);
-    if (ok.length > agreed.length) agreed = ok;
+    const h = fromFour(P, [...pick], M);
+    if (!h || count(h, agreed.length) <= agreed.length) continue;
+    agreed = agree(h);
+    tries = Math.min(tries, Math.max(150, Math.ceil(Math.log(1e-6) / Math.log(1 - (agreed.length / pairs.length) ** 4 + 1e-12))));
   }
   if (agreed.length < 12) return null;
   // Refit on everything that agreed (in units of ~1 for a well-behaved solve), twice.

@@ -88,7 +88,8 @@ anywhere and choose **I'm here** to place yourself by hand.
 Expo can host the app, so it opens in Expo Go anywhere. `npm run share` publishes the current code (signed in with
 `npx expo login`). In Expo Go, signed in to the account that owns the project, open
 `exp://u.expo.dev/c30c4905-a6f0-452e-b419-b69a198c6a96?runtime-version=1.0.0&channel-name=main`. The entry left behind by
-`npx expo start` still needs the computer; it is not the published copy. Publish again after each update. Maps made before the project was linked to an Expo
+`npx expo start` still needs the computer; it is not the published copy. The home page says so when that is the one running, with a button to the other.
+For an icon on an iPhone's home screen: Shortcuts app, new shortcut, *Open URLs* with that address, then *Add to Home Screen*. Publish again after each update. Maps made before the project was linked to an Expo
 account are kept apart by Expo Go and may not appear in the published copy.
 
 ### Keeping your maps
@@ -142,10 +143,10 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
   model, which this version does not use.
 - **Alignment needs OpenStreetMap coverage** and an internet connection, and looks up to 6 km around
   your pins.
-- **Picture processing runs in JavaScript.** Cleaning a 3-megapixel picture took 5.5 s and writing its PDF 4 s in the phone's
-  JavaScript engine on a computer; a phone may be slower or faster. Straightening by the roads takes minutes.
+- **Picture processing runs in JavaScript.** Combining and cleaning three photos took about 24 s in the phone's
+  JavaScript engine on a computer, and longer when served by `npx expo start`; a phone may be slower or faster. Straightening by the roads takes minutes.
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (118 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (121 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
@@ -176,6 +177,7 @@ src/lib/                     pure logic, no React (unit-tested)
   pcn.ts, pcnData.ts         where the park connectors run (NParks, Singapore Open Data Licence)
 src/imageio.ts               picture pixels in and out (expo-image-manipulator + jpeg-js)
 src/components/MapCanvas.tsx pan / pinch / tap picture with an SVG overlay
+src/once.ts                  one system screen (picker, camera, share sheet) at a time
 src/steps.tsx                the numbered steps and their dropdown
 src/screens/                 LibraryScreen (home), MakeScreen (the steps: AddMap, Clean, Floors, Details, Done), PrepareScreen (straighten), MapScreen (place, paths, use)
 src/hooks/useLocation.ts     smoothed GPS + facing direction

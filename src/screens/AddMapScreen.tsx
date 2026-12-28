@@ -2,11 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { loadPixels, savePixels } from '../imageio';
+import { breathe, loadPixels, savePixels } from '../imageio';
 import { restoreFromFile } from '../keep';
 import { mergeAngles } from '../lib/clean';
 import { nextName, parseFloor } from '../lib/library';
-import { register, Registration, stitch, trusted } from '../lib/match';
+import { Fingerprint, fingerprint, register, Registration, stitch, trusted } from '../lib/match';
 import type { Raster } from '../lib/raster';
 import type { MapDoc, MapKind } from '../lib/types';
 import { getPictures, Shot } from '../pick';
@@ -100,7 +100,11 @@ export function AddMapScreen(props: {
     { title: 'Close-ups, each overlapping the last by a third', why: 'Joined on for fine detail and thin lines. Add as many as you like, all at once from your photos or one by one.' },
   ];
   const [guide, setGuide] = useState<{ step: number; log: string[]; left: number } | null>(null);
-  const work = useRef<{ front: Raster | null; base: Raster | null; angles: { raster: Raster; reg: Registration }[]; first: Shot | null; queue: Promise<void> }>({ front: null, base: null, angles: [], first: null, queue: Promise.resolve() });
+  type Guided = { front: Raster | null; print: Fingerprint | null; base: Raster | null; angles: { raster: Raster; reg: Registration }[]; /** Angles matched but not combined yet. */ due: boolean; first: Shot | null; queue: Promise<void> };
+  const blank = (): Guided => ({ front: null, print: null, base: null, angles: [], due: false, first: null, queue: Promise.resolve() });
+  const work = useRef<Guided>(blank());
+  /** The angles are combined once, when no more are coming, and not again after each. */
+  const combine = async (w: Guided) => { if (!w.due || !w.front) return; w.due = false; await breathe(); w.base = mergeAngles(w.front, w.angles); };
   const say = (line: string) => setGuide((g) => (g ? { ...g, log: [...g.log, line], left: g.left - 1 } : g));
 
   async function guidedPhotos(from: 'camera' | 'library') {
@@ -114,12 +118,13 @@ export function AddMapScreen(props: {
       for (const [i, shot] of got.entries()) w.queue = w.queue.then(async () => {
         const which = got.length > 1 ? ` ${i + 1} of ${got.length}` : '';
         try {
-          await new Promise((r) => setTimeout(r, 30)); // let the screen catch up between photos
+          await breathe();
           const { raster } = await loadPixels(shot.uri, shot.width, shot.height, 1600);
-          if (step === 0 || !w.front || !w.base) { w.front = w.base = raster; w.angles = []; w.first = shot; return say('Base picture ready.'); }
-          const reg = register(step === 1 ? w.front : w.base, raster);
+          if (step === 0 || !w.front || !w.base) { w.front = w.base = raster; w.print = fingerprint(raster); w.angles = []; w.due = false; w.first = shot; return say('Base picture ready.'); }
+          if (step === 2) await combine(w);
+          const reg = step === 1 ? register(w.front, raster, w.print ?? undefined) : register(w.base, raster);
           if (!trusted(reg)) return say(step === 1 ? `Angle${which} could not be matched: left out.` : `Close-up${which} could not be matched: left out. Overlap it more with what is already covered.`);
-          if (step === 1) { w.angles.push({ raster, reg }); w.base = mergeAngles(w.front, w.angles); say(`Angle${which} used: ${w.angles.length + 1} photos combined.`); }
+          if (step === 1) { w.angles.push({ raster, reg }); w.due = true; say(`Angle${which} matched.`); }
           else { w.base = stitch(w.base, raster, reg); say(`Close-up${which} joined on (now ${w.base.w} × ${w.base.h}).`); }
         } catch (e) {
           say('A picture could not be read: left out. ' + String((e as Error)?.message ?? e));
@@ -134,6 +139,7 @@ export function AddMapScreen(props: {
     try {
       const w = work.current;
       await w.queue;
+      await combine(w);
       if (!w.base || !w.first) return setGuide(null);
       await begin([w.first], { image: await savePixels(w.base, newId(), 94), width: w.base.w, height: w.base.h });
     } catch (e) {
@@ -173,7 +179,7 @@ export function AddMapScreen(props: {
             <Text style={s.label}>{props.replace ? 'Get a new picture' : 'Get the picture'}</Text>
             <View style={{ gap: 8 }}>
               <Button label="Guided capture (best with glare)" kind="primary" disabled={!kind || !!busy}
-                onPress={() => { work.current = { front: null, base: null, angles: [], first: null, queue: Promise.resolve() }; setGuide({ step: 0, log: [], left: 0 }); }} />
+                onPress={() => { work.current = blank(); setGuide({ step: 0, log: [], left: 0 }); }} />
               <Button label="Take one photo" disabled={!kind || !!busy} onPress={() => pick('camera')} />
               <Button label={props.replace ? 'Choose a picture' : 'Choose pictures (one or many)'} disabled={!kind || !!busy} onPress={() => pick('library')} />
             </View>

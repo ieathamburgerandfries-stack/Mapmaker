@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -23,11 +23,14 @@ export function Button(props: {
   style?: ViewStyle;
 }) {
   const kind = props.kind ?? 'plain';
+  // Taps made while the app was busy arrive in one burst. Only the first of a burst counts.
+  const last = useRef(0);
+  const press = () => { const now = Date.now(), burst = now - last.current < 250; last.current = now; if (!burst) props.onPress(); };
   return (
     <Pressable
       accessibilityRole="button"
       disabled={props.disabled}
-      onPress={props.onPress}
+      onPress={press}
       style={({ pressed }) => [
         s.btn,
         kind === 'primary' && { backgroundColor: colors.accent, borderColor: colors.accent },

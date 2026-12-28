@@ -4,11 +4,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { G, Rect } from 'react-native-svg';
 
 import { MapCanvas } from '../components/MapCanvas';
-import { loadPixels, savePixels } from '../imageio';
+import { breathe, loadPixels, savePixels } from '../imageio';
 import { cleanPrint, mergeAngles } from '../lib/clean';
 import { crop } from '../lib/homography';
 import { parseFloor } from '../lib/library';
-import { register, stitch, trusted } from '../lib/match';
+import { fingerprint, register, stitch, trusted } from '../lib/match';
 import { keepParts, keptBox, partAt, Parts, planParts } from '../lib/plan';
 import type { Raster } from '../lib/raster';
 import type { MapDoc } from '../lib/types';
@@ -78,16 +78,19 @@ export function CleanScreen({ map, onStep, onNext, onExit, onReplaced }: { map: 
     if (!shots.length) return;
     void attempt(`Combining ${shots.length + 1} photos…`, async () => {
       const { raster: base } = await loadPixels(imageUri(map), map.width, map.height, 1600);
+      const print = mode === 'angles' ? fingerprint(base) : undefined; // the same for every angle, so taken once
       let out = base, used = 0;
       const angles = [];
-      for (const b of shots) {
-        const { raster } = await loadPixels(b.uri, b.width, b.height, 1600), reg = register(mode === 'angles' ? base : out, raster);
+      for (const [i, b] of shots.entries()) {
+        setBusy(`Matching photo ${i + 1} of ${shots.length}…`);
+        await breathe();
+        const { raster } = await loadPixels(b.uri, b.width, b.height, 1600), reg = register(mode === 'angles' ? base : out, raster, print);
         if (!trusted(reg)) continue;
         used++;
         if (mode === 'angles') angles.push({ raster, reg }); else out = stitch(out, raster, reg);
       }
       if (!used) throw new Error(mode === 'angles' ? 'None of those photos could be matched to this one. They need to show the same map from a similar distance.' : 'None of those could be matched. Each needs to overlap the map by about a third.');
-      if (angles.length) out = mergeAngles(base, angles);
+      if (angles.length) { setBusy(`Combining ${angles.length + 1} photos…`); await breathe(); out = mergeAngles(base, angles); }
       if (used < shots.length) notify('Some were left out', `${used} of ${shots.length} photos could be matched and were used.`);
       take({ image: await savePixels(out, newId(), 94), width: out.w, height: out.h });
     });

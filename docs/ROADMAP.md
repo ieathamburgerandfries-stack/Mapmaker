@@ -5,7 +5,7 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (118 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (121 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: six numbered steps, any of which can be redone from a dropdown, ending in a Finish screen. Using a map is separate.
@@ -225,9 +225,9 @@ one sign from photo to Finish, two floors chosen together, a sheet with three fl
 
 | Test | Colour error before | After |
 | --- | --- | --- |
-| Real photo of the MacRitchie sign, against the official print | 49.5 as taken, 25.5 with the old lighting | 13.2 |
+| Real photo of the MacRitchie sign, against the official print | 49.5 as taken, 25.5 with the old lighting | 13.4 |
 | Official print with artificial reflections, 1 photo | | 6.5 |
-| Same, 2 / 3 / 4 photos | 27.6 (old way, 2 photos) | 5.0 / 4.6 / 4.2 |
+| Same, 2 / 3 / 4 photos | 27.6 (old way, 2 photos) | 5.1 / 4.7 / 4.2 |
 
 (Average difference per colour channel, 0 to 255.) 99% of the paper comes out exactly white.
 
@@ -429,13 +429,12 @@ Picture correction
 - Under the strongest reflections pale lines can fade away with them. The untouched picture is kept beside the clean one and used first for
   matching roads. A second photo from another angle fills such places in.
 - Whitening takes a very pale tint for paper.
-- Speed. Measured on a desktop for a 1300 x 1400 picture: reading the JPEG 0.19 s, straightening
-  0.07 s, even lighting 0.09 s, writing the JPEG 0.26 s. So the corrections themselves are
-  cheap; reading and writing JPEG in JavaScript is about three-quarters of the time. A phone's JavaScript
-  engine is several times slower (unmeasured). Done so far: guided capture keeps pictures in
-  memory and writes once at the end. Next: move pixel work to the GPU (a Skia or OpenGL
-  pipeline can decode, warp and encode natively), which removes the JPEG cost entirely.
-- Pictures are reduced to 2000 px when corrected; guided capture works at 1400 px.
+- Speed. Timed 28 Dec 2026 in the phone's JavaScript engine on a computer, for Junction 8's three photos (1600 px): matching, combining
+  and cleaning took about 80 s and now take about 24 s. Run from `npx expo start` it was about 130 s and is now about 35 s: that copy
+  is not optimised, so use the published one for real work. Not timed on a phone. What is left is spread out: reading
+  the three JPEGs 3.5 s, matching 7-10 s, combining 4-5 s, cleaning 2.5 s, saving 3 s. Next: pixel work on the GPU or in native code,
+  which Expo Go does not allow.
+- Pictures are reduced to 2000 px when corrected; photos that are combined, 1600 px.
 
 Calibration and position
 - Local correction needs matched road junctions. Pins alone give one turn and scale for the whole picture, so illustrated
@@ -447,7 +446,9 @@ Calibration and position
 - Position is foreground-only. No indoor positioning.
 
 App
-- The numbered steps, clean-up and PDF have not been run on a phone. GPS, compass and speed there are unmeasured.
+- The numbered steps are in use on a phone since 28 Dec 2026; GPS, compass and speed there are unmeasured.
+- **Photo picker that would not close** (reported and fixed 28 Dec 2026). Taps made while the app was busy opened the picker twice, and Expo's picker
+  answers only to the last opening. `once.ts` allows one system screen at a time. Replayed in a browser, not yet confirmed on the phone.
 - Published to Expo and opens in Expo Go (28 Dec 2026).
 - **Backups** (28 Dec 2026): automatic copy to the computer, backup file, restore. Tried in a browser against the real development server;
   the share sheet, file picker and phone-to-computer copy still need a try on the phone. The published copy cannot reach the computer by

@@ -25,6 +25,16 @@ export function toBase64(bytes: Uint8Array): string {
 }
 
 /**
+ * The picture saved last, kept as pixels. The next step nearly always starts by reading what the step before it wrote,
+ * which takes seconds on a phone. Nothing changes pixels in place once they are saved.
+ */
+let recent: { name: string; r: Raster } | null = null;
+const remember = (name: string, r: Raster) => { recent = { name, r }; return name; };
+
+/** Lets the screen catch up between two stretches of heavy work. */
+export const breathe = () => new Promise<void>((r) => setTimeout(r, 30));
+
+/**
  * Loads the picture's pixels, shrunk so its longer side is at most `maxEdge`.
  * `scale` converts a coordinate in the returned raster back to the full-size picture.
  */
@@ -35,6 +45,7 @@ export async function loadPixels(
   maxEdge: number,
   compress = 0.92,
 ): Promise<{ raster: Raster; scale: number }> {
+  if (recent && (uri === recent.name || uri.endsWith('/' + recent.name)) && Math.max(recent.r.w, recent.r.h) <= maxEdge) return { raster: recent.r, scale: width / recent.r.w };
   const k = Math.min(1, maxEdge / Math.max(width, height));
   const ctx = ImageManipulator.manipulate(uri);
   if (k < 1) ctx.resize({ width: Math.max(1, Math.round(width * k)) });
@@ -57,11 +68,11 @@ export async function savePixels(r: Raster, id: string, quality = 90): Promise<s
   } finally {
     if (lent) delete g.Buffer;
   }
-  if (Platform.OS === 'web') return 'data:image/jpeg;base64,' + toBase64(bytes);
+  if (Platform.OS === 'web') return remember('data:image/jpeg;base64,' + toBase64(bytes), r);
   const name = `map-${id}.jpg`;
   const file = new File(Paths.document, name);
   if (file.exists) file.delete();
   file.create();
   await file.write(bytes); // finished before anything refers to the picture
-  return name;
+  return remember(name, r);
 }
