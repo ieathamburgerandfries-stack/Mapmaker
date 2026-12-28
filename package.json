@@ -38,7 +38,7 @@
     "test": "jest",
     "typecheck": "tsc --noEmit",
     "lint": "expo lint",
-    "share": "npx --yes eas-cli@latest update --auto --environment production"
+    "share": "npx --yes eas-cli@latest update --channel main --auto --environment production"
   },
   "private": true
 }

@@ -81,10 +81,11 @@ anywhere and choose **I'm here** to place yourself by hand.
 
 ### Without the computer
 
-Expo can host the app, so it opens in Expo Go anywhere. Once, signed in with `npx expo login`: `npx eas-cli@latest init`, then
-commit the change it makes to `app.json`. After that, `npm run share` publishes the current code. In Expo Go, signed in to the
-same account, open Mapmaker from the list of projects. Only the account that owns the project can open it there. Publish again after
-each update. Maps saved while running from the computer may not appear in the published copy.
+Expo can host the app, so it opens in Expo Go anywhere. `npm run share` publishes the current code (signed in with
+`npx expo login`). In Expo Go, signed in to the account that owns the project, open
+`exp://u.expo.dev/c30c4905-a6f0-452e-b419-b69a198c6a96?runtime-version=1.0.0&channel-name=main`. The entry left behind by
+`npx expo start` still needs the computer; it is not the published copy. Publish again after each update. Maps saved while running
+from the computer may not appear in the published copy.
 
 Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 
