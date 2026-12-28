@@ -992,18 +992,27 @@ export function findYouAreHere(r: Raster): { tip: Px; box: { x0: number; y0: num
     // The box is where the red is dense: keep the rows and columns that are mostly red.
     const cols = new Map<number, number>(), rows = new Map<number, number>();
     for (const p of blob) { const x = p % w, y = (p - x) / w; cols.set(x, (cols.get(x) ?? 0) + 1); rows.set(y, (rows.get(y) ?? 0) + 1); }
-    const span = (c: Map<number, number>) => { const top = [...c.values()].sort((a, b) => b - a)[Math.floor(c.size * 0.15)]; const k = [...c].filter(([, v]) => v > top * 0.45).map(([q]) => q); return [k.reduce((a, b) => Math.min(a, b)), k.reduce((a, b) => Math.max(a, b))]; };
+    const span = (c: Map<number, number>) => { const top = [...c.values()].sort((a, b) => b - a)[Math.floor(c.size * 0.06)]; const k = [...c].filter(([, v]) => v > top * 0.45).map(([q]) => q); return [k.reduce((a, b) => Math.min(a, b)), k.reduce((a, b) => Math.max(a, b))]; };
     const [x0, x1] = span(cols), [y0, y1] = span(rows);
     const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
-    if (bw < 10 || bh < 7 || bw / bh > 4.5 || bh / bw > 1.4) continue;
-    let red = 0, pale = 0;
+    if (bw < 10 || bh < 7 || bw / bh > 9 || bh / bw > 1.4) continue;
+    let red = 0, pale = 0, dark = 0;
+    const reds: number[] = [];
+    let tint = 0; // towards orange (+) or pink (-)
+    for (let y = y0; y <= y1; y += 2) for (let x = x0; x <= x1; x += 2) { const i = (y * w + x) * 4; reds.push(r.data[i]); tint += (r.data[i + 1] - r.data[i + 2]) / Math.max(1, r.data[i]); }
+    tint /= reds.length;
+    const usual = reds.sort((a, b) => a - b)[reds.length >> 1];
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
       const i = (y * w + x) * 4;
-      if (mask[y * w + x]) red++;
+      if (mask[y * w + x]) { red++; if (r.data[i] < 0.8 * usual) dark++; }
       else if (Math.min(r.data[i], r.data[i + 1], r.data[i + 2]) > 105) pale++;
+      else if (Math.max(r.data[i], r.data[i + 1], r.data[i + 2]) < 150) dark++;
     }
-    const fill = red / (bw * bh), ink = pale / (bw * bh);
-    if (fill < 0.5 || fill > 0.97 || ink < 0.02) continue; // solid red with some pale lettering in it
+    // Lettering is usually white. Some plans print it in black, which over red comes out as a darker red; then only a
+    // long, flat label counts, or any red patch with a mark on it would do.
+    const area = bw * bh, long = bw / bh > 2.8, fill = red / area, ink = long ? Math.max(pale, dark) / area : pale / area;
+    if (Math.abs(tint) > 0.14 || (long && (usual < 140 || Math.abs(tint) > 0.12))) continue; // a brown board or an orange zone, not a label
+    if (fill < 0.5 || (fill > 0.97 && !long) || ink < (long && dark > pale ? 0.05 : 0.02) || (bw / bh > 4.5 && pale > dark)) continue;
     // The lettering sits inside a red margin. Red lettering on white (a logo, say) has no such margin.
     let rim = 0, rimRed = 0;
     const inset = Math.max(1, Math.round(bh * 0.06));

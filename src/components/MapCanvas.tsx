@@ -29,6 +29,8 @@ type Props = {
   height: number;
   /** `k` = image pixels per screen pixel at the current zoom (for hit-testing). */
   onTap?: (p: Px, k: number) => void;
+  /** Count taps just outside the picture as taps on its edge, for marking corners that lie right on it. */
+  edges?: boolean;
   /** Open here, at this zoom (1 = whole map), instead of on the whole map. */
   start?: { p: Px; zoom: number } | null;
   /**
@@ -52,7 +54,7 @@ const DOUBLE_MS = 280, DOUBLE_NEAR = 30;
  * what the `c` terms below account for).
  */
 export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
-  { uri, width, height, onTap, start, children },
+  { uri, width, height, onTap, edges, start, children },
   ref,
 ) {
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
@@ -76,6 +78,8 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
   const startRef = useRef(start); // only the opening view: later changes are the user's own
   const tapRef = useRef(onTap);
   tapRef.current = onTap;
+  const slackRef = useRef(0);
+  slackRef.current = edges ? 40 : 0;
 
   const api = useMemo(() => {
     const apply = (s: number, x: number, y: number) => {
@@ -231,8 +235,10 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
           }
           w.run(); // two quick taps in different places are two taps
         }
+        const W = geo.w / geo.fit, H = geo.h / geo.fit, off = slackRef.current / (geo.fit * cur.current.s);
         const p = { x: l.x / geo.fit, y: l.y / geo.fit };
-        if (p.x < 0 || p.y < 0 || p.x > geo.w / geo.fit || p.y > geo.h / geo.fit) return;
+        if (p.x < -off || p.y < -off || p.x > W + off || p.y > H + off) return;
+        p.x = Math.min(W, Math.max(0, p.x)); p.y = Math.min(H, Math.max(0, p.y));
         const k = 1 / (geo.fit * cur.current.s), run = () => { waiting = null; tapRef.current?.(p, k); };
         waiting = { timer: setTimeout(run, DOUBLE_MS), run, x: g.downX, y: g.downY };
       },

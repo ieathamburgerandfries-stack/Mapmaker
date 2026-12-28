@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { FlatList, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { fitGeoRef } from '../lib/georef';
+import { refOf } from '../lib/levels';
 import { filterMaps } from '../lib/library';
 import type { MapDoc } from '../lib/types';
 import { addFolder, imageUri, removeFolder, removeMap, renameFolder, updateMap, useMaps } from '../store';
@@ -43,7 +43,7 @@ export function LibraryScreen(props: {
   }
 
   const card = ({ item }: { item: MapDoc }) => {
-    const ready = !!fitGeoRef(item.controlPoints, item);
+    const ready = !!refOf(item, maps);
     return (
       <Pressable style={s.card} accessibilityLabel={`Open ${item.name}`} onPress={() => props.onOpen(item.id)}>
         <Image source={{ uri: imageUri(item) }} style={s.thumb} resizeMode="cover" />

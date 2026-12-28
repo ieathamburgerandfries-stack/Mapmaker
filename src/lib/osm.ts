@@ -22,6 +22,23 @@ export function overpassQuery(centre: LatLng, radius: number, roads = false): st
   );
 }
 
+/** Streets only: what a sign draws in grey. */
+export function roadsQuery(centre: LatLng, radius: number): string {
+  // Far out, small streets are too many to fetch and too fine to have been drawn.
+  const kinds = radius > 4500 ? '(motorway|trunk|primary|secondary|tertiary|unclassified)(_link)?' : '(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)(_link)?';
+  return `[out:json][timeout:25];way(around:${Math.round(radius)},${centre.lat.toFixed(6)},${centre.lng.toFixed(6)})[highway~"^${kinds}$"];out geom;`;
+}
+
+export async function fetchRoads(centre: LatLng, radius: number): Promise<LatLng[][]> {
+  const res = await fetch(OVERPASS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'User-Agent': APP_NAME },
+    body: 'data=' + encodeURIComponent(roadsQuery(centre, radius)),
+  });
+  if (!res.ok) throw new Error(`OpenStreetMap server replied ${res.status}. Try again in a minute.`);
+  return parseOverpass(await res.json());
+}
+
 /** Overpass JSON -> one list of points per path. */
 export function parseOverpass(json: unknown): LatLng[][] {
   const els = (json as { elements?: { type: string; geometry?: { lat: number; lon: number }[] }[] })?.elements ?? [];

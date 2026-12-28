@@ -5,6 +5,7 @@ import { BackHandler, Image, KeyboardAvoidingView, Platform, Pressable, ScrollVi
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { loadPixels, savePixels } from '../imageio';
+import { crop } from '../lib/homography';
 import { nextName } from '../lib/library';
 import { register, removeGlare, stitch, trusted } from '../lib/match';
 import { exifLens, exifLocation } from '../lib/osm';
@@ -12,11 +13,12 @@ import { evenLightingAuto, isDark, Raster } from '../lib/raster';
 import type { LatLng, MapDoc, MapKind } from '../lib/types';
 import { addMap, imageUri, importImage, newId, useMaps } from '../store';
 import { Button, colors, FolderChips, notify } from '../ui';
+import { Floor, FloorsScreen } from './FloorsScreen';
 import { Prepared, PrepareScreen } from './PrepareScreen';
 
 /** What each kind of place means for the rest of the process. Shown when choosing, so it is clear why it is asked. */
 const KINDS: { id: MapKind; title: string; what: string; scan: string }[] = [
-  { id: 'outdoor', title: 'Outdoor', what: 'Park, trail, campus or theme park sign', scan: 'Finds the walkways and lines them up with real paths.' },
+  { id: 'outdoor', title: 'Outdoor', what: 'Park, trail, campus or theme park sign', scan: 'Finds the roads and lines them up with real ones.' },
   { id: 'floorplan', title: 'Indoor', what: 'Mall, hotel or office floor plan', scan: 'Finds the walls and fits the plan to its building.' },
 ];
 
@@ -53,7 +55,7 @@ export function AddMapScreen({ folder, onDone, onCancel }: { folder?: string; on
   const [into, setInto] = useState<string | undefined>(folder);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
-  const [preparing, setPreparing] = useState<'straighten' | 'crop' | null>(null);
+  const [preparing, setPreparing] = useState<'straighten' | 'crop' | 'floors' | null>(null);
 
   /** Gets one picture from the camera or the library, with its true size and where it was taken. */
   async function acquire(from: 'camera' | 'library') {
@@ -213,6 +215,31 @@ export function AddMapScreen({ folder, onDone, onCancel }: { folder?: string; on
     }
   }
 
+  /** Cuts the sheet into one map per floor, tied together by the marks made on each. All keep the sheet's own scale. */
+  async function saveFloors(floors: Floor[]) {
+    if (!draft || !kind) return;
+    setPreparing(null);
+    setBusy(true);
+    try {
+      const cur = current(draft), sheet = newId(), title = draft.name.trim() || newDraftName();
+      const { raster, scale } = await loadPixels(cur.uri, cur.width, cur.height, 2600);
+      let first = '';
+      for (const [order, f] of floors.entries()) {
+        const part = crop(raster, f.a.x / scale, f.a.y / scale, f.b.x / scale, f.b.y / scale), id = newId();
+        addMap({
+          id, name: `${title}: ${f.name}`, kind, folder: into, image: await savePixels(part, id), width: part.w, height: part.h, takenAt: draft.takenAt,
+          controlPoints: [], nodes: [], edges: [], createdAt: Date.now() + floors.length - order,
+          sheet: { id: sheet, order, spots: f.spots.map((p) => ({ x: (p.x - f.a.x) / scale, y: (p.y - f.a.y) / scale })) },
+        });
+        first ||= id;
+      }
+      onDone(first);
+    } catch (e) {
+      notify('Could not cut the sheet up', String((e as Error)?.message ?? e));
+      setBusy(false);
+    }
+  }
+
   /** One step back: from the details to the choice of picture, from there out to the library. */
   function back() {
     if (busy) return;
@@ -226,7 +253,8 @@ export function AddMapScreen({ folder, onDone, onCancel }: { folder?: string; on
     return () => sub.remove();
   });
 
-  if (draft && preparing) {
+  if (draft && preparing === 'floors') return <FloorsScreen {...current(draft)} onCancel={() => setPreparing(null)} onDone={saveFloors} />;
+  if (draft && preparing && preparing !== 'floors') {
     return (
       <PrepareScreen
         key={preparing}
@@ -306,7 +334,10 @@ export function AddMapScreen({ folder, onDone, onCancel }: { folder?: string; on
             <Text style={s.label}>Clean up (optional)</Text>
             <View style={{ gap: 8 }}>
               <Button label={draft.prepared ? 'Straighten or restore again' : 'Straighten or restore colours'} disabled={busy} onPress={() => setPreparing('straighten')} />
-              <Button label="Crop" disabled={busy} onPress={() => setPreparing('crop')} />
+              <View style={s.row}>
+                <Button label="Crop" disabled={busy} style={{ flex: 1 }} onPress={() => setPreparing('crop')} />
+                {kind === 'floorplan' && <Button label="Several floors" disabled={busy} style={{ flex: 1 }} onPress={() => setPreparing('floors')} />}
+              </View>
               <View style={s.row}>
                 <Button label="Remove glare" disabled={busy} onPress={() => addPhoto('glare')} style={{ flex: 1 }} />
                 <Button label="Extend map" disabled={busy} onPress={() => addPhoto('extend')} style={{ flex: 1 }} />
@@ -321,7 +352,7 @@ export function AddMapScreen({ folder, onDone, onCancel }: { folder?: string; on
             <TextInput style={s.input} value={draft.name} onChangeText={(name) => setDraft({ ...draft, name })} selectTextOnFocus accessibilityLabel="Name" />
             <Text style={s.label}>Folder</Text>
             <FolderChips folders={folders} value={into ?? null} noneLabel="No folder" onChange={(f) => setInto(f ?? undefined)} />
-            <Button label={busy ? 'Please wait…' : kind === 'floorplan' ? 'Add and find the walls' : 'Add and find the walkways'}
+            <Button label={busy ? 'Please wait…' : kind === 'floorplan' ? 'Add and find the walls' : 'Add and place it'}
               kind="primary" disabled={busy} onPress={save} style={{ marginTop: 22 }} />
           </>
         )}

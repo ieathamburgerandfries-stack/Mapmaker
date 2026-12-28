@@ -45,5 +45,9 @@ export type MapDoc = {
   outline?: Px[];
   /** Where the photo was taken. For a sign, this is its "You are here" spot. */
   takenAt?: LatLng;
+  /** Placed by its road junctions: these pins replace `controlPoints` for placing (six or more also bend the map locally). */
+  roads?: { pins: ControlPoint[]; reach: number; noise: number };
+  /** One floor of several cut from the same sheet. `spots` are the same lifts or stairs on every floor, in the same order. */
+  sheet?: { id: string; order: number; spots: Px[] };
   createdAt: number;
 };

@@ -5,16 +5,17 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (71 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (80 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, custom folders, add button.
-- **Adding a map**: Outdoor or Indoor is asked first and decides the scan. Outdoor finds walkways
-  and lines them up with real paths; Indoor finds walls and fits the plan to its building.
+- **Adding a map**: Outdoor or Indoor is asked first and decides the scan. Outdoor finds the
+  roads and lines them up with real ones; Indoor finds walls and fits the plan to its building. Footpaths are optional.
 - **Pictures**: guided capture, straightening by the board's corners (placed under a magnifying glass,
   with slow movement geared down; the bottom may be cut off), cropping, lighting, colour restore, glare
   removal with a second photo, joining overlapping photos.
 - **Placing**: "You are here" finder, pins, north + scale + one pin, automatic alignment
   (OpenStreetMap or NParks), building fit by location or name, cross-check against real paths.
+- **Roads as free pins** and **stations with several floors**: see the two sections below.
 - **Levels of detail**: maps of one place find each other. See "Maps inside maps" below.
 - **Zooming**: double tap, pinch, +/-, and Fit; saved pictures now keep up to 2000 px.
 - **Using**: smoothed position, snap to paths, facing direction, routing and progress.
@@ -23,9 +24,10 @@ Stays an **Expo Go** build for now; function comes before publication. Expo Go o
 (58.0.9) matches this project's SDK 58, so it can be opened on an iPhone today.
 
 Not done yet: running on a physical phone or in Apple's iOS Simulator (which needs Xcode on the
-Mac; it is not installed). The Overpass server (footpaths, building near me) has not been seen to work:
+Mac; it is not installed). The Overpass server (roads, footpaths, building near me) has not been seen to work:
 a hand-made query from a browser was refused (406). The app now names itself in its requests, which that
-service asks for; check *Align: footpaths* early on the phone. Tried live: building search by name (Nominatim) and both NParks files.
+service asks for; check *Line up with real roads* early on the phone, since
+road placement depends on it (all road tests used saved OpenStreetMap data). Tried live: building search by name (Nominatim) and both NParks files.
 
 ## Materials needed (to collect)
 
@@ -45,9 +47,11 @@ How to take them is in [CAPTURE_GUIDE.md](CAPTURE_GUIDE.md). In rough order of u
 6. **A floor plan photographed where it hangs, with location on, and the building's name.**
    The name matters most. Funan (the mall plan already sent) is done; the hotel's name would help.
 7. **A short video sweep across a sign** (5-10 s), for when video capture is built.
-8. **Running the app on a phone**: any crash, anything slow (note roughly how many seconds),
+8. **Station plans: where the exits are.** For Bishan and Marina Bay, note which mark on the plan is which exit, and stand at
+   two of them with the app. For Marina Bay this is the only way to place it.
+9. **Running the app on a phone**: any crash, anything slow (note roughly how many seconds),
    and whether the compass cone points the right way.
-9. **Reply from NParks**, if asked, on whether sign artwork can be reused and whether a full
+10. **Reply from NParks**, if asked, on whether sign artwork can be reused and whether a full
    set of park map files exists beyond those on their website.
 
 ## Test case: Singapore Park Connector Network signs
@@ -121,9 +125,14 @@ light up when you walk into the detailed area or off its edge. Position and dest
 A new map can also be placed by pointing at the same spot on one that is placed already.
 
 Checked on the Central Urban Loop and Ang Mo Kio Ave 5 signs, placed by the real positions of parks
-printed on them (6 pins, typical error 109 m; 4 pins, 17 m). The overview has a red circle
+printed on them (6 pins and 4 pins). The overview has a red circle
 marking what the Ave 5 sign shows. The app's own answer for that circle was about 6 px (117 m) off
 centre, radius 52 px against 48 printed.
+
+**Correction:** the 4-pin placement of Ave 5 was first noted here as good to 17 m. That was only how well the pins agreed
+with each other. Against 39 separate junctions it was about 107 m off: one pin was misread by some 27 px and the fit
+skewed the whole map to suit it. Pins may now skew a map only when they prove the drawing is skewed (an F-test at 1%).
+The same four pins then give 21 m. The circle check above used the old placement.
 
 Not done:
 - **One route across both maps.** Each map plans on its own paths, so distances differ (an overview is
@@ -163,11 +172,46 @@ from the signs measured so far, and pin errors per axis of 3.3 m (open sky), 7 m
 
 These are errors in placing the map. The phone's own position error comes on top.
 
-**Next, and the most worthwhile step for accuracy: junctions as free pins.** Alignment already uses whole
-path lines, but only to find one stretch-and-turn for the picture. Matching junctions one by one and correcting
-locally is what gets below the drawing's own error. Needs: junctions of detected paths matched to real ones
-after alignment (a wrong match must be thrown out), a smooth local correction in `georef.ts`, and grey roads
-detected well enough on photos to have junctions.
+## Roads as free pins
+
+Built 28 Dec 2026 (`junctions.ts`). From one rough pin, usually "You are here", the app fetches the real roads, tries every
+direction and scale, matches road junctions one by one, throws out those that disagree, and corrects the
+drawing locally. No north arrow, scale bar or walk is needed.
+
+| Sign | Test | Result |
+| --- | --- | --- |
+| Ang Mo Kio Ave 5 | 16 tries, pin up to 35 m off, direction and scale unknown | All placed, 12-14 m typical error, 23-33 junctions |
+| Same, worst part | Where trees reflect in the board | About 48 m (90% figure) |
+| MacRitchie | 8 tries, few roads on the sign | All placed, 22-32 m from the trail-based placement (not from known positions) |
+| Both | 120 tries with the pin in a wrong place or on the wrong town | No wrong placement passes the final rule |
+
+A placement is accepted when 10 junctions agree. With fewer, the fit must be good, clearly better than any other answer, and
+explain the roads that are drawn. That last rule was added after wrong placements passed: they explained at most 11%
+of the drawn roads, right ones 38%, and the limit is 22%. The limit was chosen on these same tries, from two signs, so
+more signs are needed to trust it. If nothing passes, the app says so and asks for another pin.
+
+Next:
+- Try it on more signs, above all ones with few or curved roads.
+- Speed: about 2 s on a desktop for the search, plus 2.5 s to find roads. A phone may take several times longer.
+- Use park connectors, water and railway lines where there are few roads.
+
+## Stations and buildings with several floors
+
+Built 28 Dec 2026, tried on plans of Bishan and Marina Bay (not in the repository: they show staff and plant rooms).
+
+- **The outline is the wrong thing to match.** The footprint on a map is the whole site with its exits; the platform is a plain
+  rectangle underneath. On Marina Bay the best outline fit was 58% for the concourse and 52% for the platform, too weak to use.
+- **Exits place the concourse.** Tap an exit on the plan and choose its letter; two exits far apart are enough. OpenStreetMap
+  has Bishan's exits A to E. Marina Bay's were not found by name, so its pins must be made standing at the exits.
+- **A lift ties the floors.** One sheet is cut into floors by boxing each; tapping the same lift on every floor lets the platform
+  follow the concourse. A second shared spot handles floors drawn at different scales.
+- Accuracy is not known: the exits in the Bishan test were tapped by guess, to test the steps only.
+
+Next:
+- Take the platform's direction from the railway tracks on OpenStreetMap, which run along it.
+- Check Bishan by standing at two exits. Underground, GPS is close to useless, so *I'm here* at a lift or exit is the way to
+  restart the dot; walking on from there needs step counting (motion sensors).
+- Which floor you are on is chosen by hand. The phone's air-pressure sensor could suggest it.
 
 ## Boards with a cut-off edge
 
@@ -215,10 +259,8 @@ second photo from another angle remains the real fix for glare.
 
 Next for floor plans, in order of value:
 1. **Check the dot inside Funan**: stand at two or three spots and note where the dot is.
-2. **Upper floors from the ground floor.** The ground floor matches the footprint best. Other
-   floors can be tied to it by features that sit in the same place on every floor: lift
-   shafts and stair cores. Needs: a way to mark or detect lifts on each plan (the crossed-box
-   symbol is a good target), then a fit between the two sets of marks; and a floor picker.
+2. **Upper floors from the ground floor**: built for floors on one sheet (see stations above). Not built: floors
+   photographed as separate pictures, and finding the lift symbol automatically.
 3. Corridors: the free space between walls, thinned to centre lines, as the walkable network.
    Rooms are free space too, so this needs door gaps and room size to tell them apart.
 4. Stop the dot crossing walls: a position step that passes through a wall line is unlikely.
@@ -329,13 +371,13 @@ Picture correction
 - Cropping cannot be undone or redone after the map is saved.
 
 Calibration and position
-- One transform for the whole picture (rotation, scale, stretch, skew). Illustrated maps that
-  enlarge some areas will be off there; needs local (piecewise or thin-plate) warping.
+- Local correction needs matched road junctions. Pins alone give one turn and scale for the whole picture, so illustrated
+  maps that enlarge some areas will be off there.
 - Automatic alignment needs the reference data to contain the lines that were detected, and
   searches at most 6 km around the pins.
 - It does not notice a map whose paths have since been rebuilt.
 - Photo location from the library depends on the phone passing EXIF location through.
-- Position is foreground-only. No indoor positioning. One picture is one floor.
+- Position is foreground-only. No indoor positioning.
 
 App
 - Not run on a device. Camera, picker, GPS, compass, and speed are unverified.

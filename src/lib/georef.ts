@@ -16,6 +16,8 @@ export type GeoRef = {
   metersPerPx: number;
   /** How far, on average, the control points land from where the fit puts them. */
   rmsMeters: number;
+  /** Local correction: how far the picture is off, near each of many known spots. See withTies. */
+  bend?: { at: Px[]; w: Px[]; reach: number };
 };
 
 /** Control points closer together than this (in metres) cannot give a usable fit. */
@@ -23,10 +25,7 @@ export const MIN_SPREAD_M = 5;
 
 /**
  * Fits the image to the world from the control points (least squares).
- * - 2 or 3 points: similarity (4 unknowns). Stable under GPS noise.
- * - 4 or more: affine (6 unknowns), which also absorbs the uneven scaling
- *   common in illustrated park maps. Falls back to similarity when the points
- *   are nearly on one line.
+ * Turn, scale and shift; from four pins on also stretch and skew, if the pins prove that they are there.
  * Returns null when there are fewer than 2 points or they are too close together.
  */
 export type GeoHints = { north?: number; metersPerPx?: number };
@@ -67,24 +66,25 @@ export function fitGeoRef(points: ControlPoint[], hints: GeoHints = {}): GeoRef 
   const spread2 = see + sss;
   if (spread2 < MIN_SPREAD_M * MIN_SPREAD_M) return null;
 
-  let a: number, b: number, c: number, d: number;
+  // Turn, scale and shift only.
+  const p0 = (sex + ssy) / spread2, q0 = (sey - ssx) / spread2;
+  let a = p0, b = -q0, c = q0, d = p0;
   let model: GeoRef['model'] = 'similarity';
+  // With stretch and skew as well. Any four pins can be made to look good that way: a few metres of error, or
+  // pins near one line, shears the whole map while the pins themselves still seem perfect. So it must explain the pins
+  // better than chance would (an F test at 1%): four pins need near-perfect agreement, many pins much less.
   const det = see * sss - ses * ses;
-  // det / spread2^2 is 0 for collinear points and 0.25 for an evenly spread set.
   if (n >= 4 && det / (spread2 * spread2) > 0.01) {
-    model = 'affine';
-    a = (sex * sss - ssx * ses) / det;
-    b = (ssx * see - sex * ses) / det;
-    c = (sey * sss - ssy * ses) / det;
-    d = (ssy * see - sey * ses) / det;
-    if (a * d - b * c <= 0) model = 'similarity'; // mirrored fit: bad points, don't trust it
+    const A = (sex * sss - ssx * ses) / det, B = (ssx * see - sex * ses) / det, C = (sey * sss - ssy * ses) / det, D = (ssy * see - sey * ses) / det;
+    const miss = (a: number, b: number, c: number, d: number) => points.reduce((t, q, i) => {
+      const e = loc[i].e - me, s = loc[i].s - ms;
+      return t + (a * e + b * s - (q.px.x - mx)) ** 2 + (c * e + d * s - (q.px.y - my)) ** 2;
+    }, 0);
+    const plain = miss(a, b, c, d), bent = miss(A, B, C, D), free = 2 * n - 6;
+    const needed = (free / 2) * (0.01 ** (-2 / free) - 1);
+    const exact = points.every((q) => q.id.startsWith('auto')); // recorded by the app from a finished alignment
+    if (A * D - B * C > 0 && (exact || (plain - bent) / 2 > needed * Math.max(bent / free, 1e-9))) { model = 'affine'; a = A; b = B; c = C; d = D; }
   }
-  if (model === 'similarity') {
-    const p = (sex + ssy) / spread2;
-    const q = (sey - ssx) / spread2;
-    a = p; b = -q; c = q; d = p;
-  }
-  a = a!; b = b!; c = c!; d = d!;
   const scale = Math.sqrt(a * d - b * c); // pixels per metre
   if (!(scale > 0) || !isFinite(scale)) return null;
 
@@ -102,15 +102,60 @@ export function fitGeoRef(points: ControlPoint[], hints: GeoHints = {}): GeoRef 
   return ref;
 }
 
-export function geoToPx(ref: GeoRef, p: LatLng): Px {
+const straightToPx = (ref: GeoRef, p: LatLng): Px => {
   const { e, s } = toLocal(ref.origin, p);
   return { x: ref.a * e + ref.b * s + ref.tx, y: ref.c * e + ref.d * s + ref.ty };
+};
+
+/** The local correction at a spot (given where the straight fit puts it). */
+function bendAt(ref: GeoRef, p: Px): Px {
+  const { at, w, reach } = ref.bend!, k = 1 / (2 * reach * reach);
+  let x = 0, y = 0;
+  for (let i = 0; i < at.length; i++) {
+    const q = ((p.x - at[i].x) ** 2 + (p.y - at[i].y) ** 2) * k;
+    if (q < 12) { const g = Math.exp(-q); x += g * w[i].x; y += g * w[i].y; }
+  }
+  return { x, y };
+}
+
+export function geoToPx(ref: GeoRef, p: LatLng): Px {
+  const q = straightToPx(ref, p);
+  if (!ref.bend) return q;
+  const b = bendAt(ref, q);
+  return { x: q.x + b.x, y: q.y + b.y };
 }
 
 export function pxToGeo(ref: GeoRef, p: Px): LatLng {
+  // With a local correction there is no formula back: undo it by a few rounds of guess and check.
+  let q = p;
+  if (ref.bend) for (let i = 0; i < 6; i++) { const b = bendAt(ref, q); q = { x: p.x - b.x, y: p.y - b.y }; }
   const det = ref.a * ref.d - ref.b * ref.c;
-  const x = p.x - ref.tx, y = p.y - ref.ty;
+  const x = q.x - ref.tx, y = q.y - ref.ty;
   return fromLocal(ref.origin, (ref.d * x - ref.b * y) / det, (ref.a * y - ref.c * x) / det);
+}
+
+/**
+ * Bends the map to pass (nearly) through many known spots. One stretch-and-turn for the whole picture leaves the
+ * drawing's own errors in; here what is left over at each spot is spread smoothly to its surroundings, fading out
+ * away from any. `noise`: how far off a spot itself may be, in pixels, so that no one of them is followed blindly.
+ */
+export function withTies(ties: ControlPoint[], reach: number, noise: number): GeoRef | null {
+  const ref = fitGeoRef(ties);
+  if (!ref || ties.length < 6) return ref;
+  const at = ties.map((t) => straightToPx(ref, t.geo)), n = at.length;
+  const left = ties.map((t, i) => ({ x: t.px.x - at[i].x, y: t.px.y - at[i].y }));
+  const power = Math.max(1, left.reduce((t, r) => t + r.x * r.x + r.y * r.y, 0) / (2 * n));
+  // Solve (K + noise) w = left, by elimination: symmetric and well behaved.
+  const M = at.map((p, i) => at.map((q, j) => Math.exp(-((p.x - q.x) ** 2 + (p.y - q.y) ** 2) / (2 * reach * reach)) + (i === j ? (noise * noise) / power : 0)));
+  const X = left.map((r) => r.x), Y = left.map((r) => r.y);
+  for (let c = 0; c < n; c++) for (let r = c + 1; r < n; r++) {
+    const f = M[r][c] / M[c][c];
+    if (!f) continue;
+    for (let k = c; k < n; k++) M[r][k] -= f * M[c][k];
+    X[r] -= f * X[c]; Y[r] -= f * Y[c];
+  }
+  for (let c = n - 1; c >= 0; c--) { for (let k = c + 1; k < n; k++) { X[c] -= M[c][k] * X[k]; Y[c] -= M[c][k] * Y[k]; } X[c] /= M[c][c]; Y[c] /= M[c][c]; }
+  return { ...ref, bend: { at, w: X.map((x, i) => ({ x, y: Y[i] })), reach } };
 }
 
 /** Largest real-world distance between any two control points. */

@@ -98,6 +98,29 @@ export async function findBuildings(name: string, near?: LatLng | null): Promise
   return ask(plain);
 }
 
+export type Exit = { name: string; at: LatLng };
+
+/** The exits in a search reply, by letter or number: "Bishan (NSL/CCL) Exit B" -> "Exit B". */
+export function parseExits(json: unknown): Exit[] {
+  const list = (Array.isArray(json) ? json : []) as { name?: string; type?: string; lat?: string; lon?: string }[];
+  const seen = new Set<string>();
+  return list.filter((r) => r.type === 'subway_entrance' && r.name && r.lat && r.lon)
+    .map((r) => ({ name: /exit\s+\w+/i.exec(r.name!)?.[0] ?? r.name!, at: { lat: Number(r.lat), lng: Number(r.lon) } }))
+    .filter((e) => !seen.has(e.name) && seen.add(e.name)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
+/**
+ * A station's exits. An underground station has no outline to match: what is on the map at street level is another
+ * shape altogether (often several lines' worth), while platforms are plain rectangles. Its exits, though, are on
+ * both the concourse plan and the map, so each is a pin without having to go and stand in it.
+ */
+export async function findExits(station: string, near?: LatLng | null): Promise<Exit[]> {
+  const name = station.trim().replace(/\s+(mrt|lrt|station)\b/gi, '');
+  const res = await fetch(nominatimQuery(`${name} Exit`, near).replace('limit=8', 'limit=30').replace('&polygon_geojson=1', ''), { headers: { 'User-Agent': APP_NAME } });
+  if (!res.ok) throw new Error(`OpenStreetMap search replied ${res.status}. Try again in a minute.`);
+  return parseExits(await res.json());
+}
+
 type P = { x: number; y: number };
 function shape(poly: P[]) {
   let a = 0, cx = 0, cy = 0;

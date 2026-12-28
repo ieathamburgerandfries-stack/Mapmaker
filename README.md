@@ -15,13 +15,15 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Need | How it works |
 | --- | --- |
 | Keeping maps | The home page lists them: search by name, sort into your own folders, add new ones. |
-| Outdoor or indoor | Asked when adding. *Outdoor* finds the walkways and lines them up with real paths; *Indoor* finds the walls and fits the plan to its building. |
+| Outdoor or indoor | Asked when adding. *Outdoor* finds the roads and lines them up with real ones; *Indoor* finds the walls and fits the plan to its building. |
 | Angled photos | Drag four handles onto the board's corners; a magnifying glass shows the spot under your finger. If the bottom is cut off, the top and two sides are enough. **Crop** then keeps just the map and legend. |
 | Overview and detail | Maps of the same place find each other. The overview outlines the detailed one; *Closer* and *Wider* switch between them, keeping your position and destination. |
 | Glare and reflections | **Remove glare**: add the same map shot from another angle. The photos are lined up automatically and, where they disagree, the darker one is kept, since reflections only ever add light. |
 | Big maps from close-ups | **Extend map**: add an overlapping photo; it is matched and joined on. Repeat for more. |
 | Shade, dim light, fading | **Even lighting** flattens shade and dimness and brings the paper back to white; **Restore colours** undoes fading and colour cast. |
 | Live position and facing direction | **Calibrate** ties the picture to the world: by pins, by the map's own north arrow + scale bar + one pin, or automatically against real path data. |
+| Roads as free pins | From one rough pin, road junctions on the picture are matched to real ones, which gives direction, scale and local corrections. If the match is not convincing, the app says so. |
+| Several floors, stations | Box each floor on the sheet and tap a lift they share. Place one floor by two named exits and the others follow. |
 | "You are here" | The photo's location (from its EXIF tag, or the phone's position when taken in-app) can be dropped on the marker as a pin in one tap. *Find "You are here"* looks for the red label and its pointer. |
 | Walkway detection | **Paths → Detect from picture**: tap a walkway, roughly. Thin coloured trails are followed by how they differ from the ground on both sides, so shade and print changes along the way do not break them. Swatches of the picture's main colours work too. |
 | Colour-coded routes | Pick several colours; each stretch remembers which colour it was drawn in. |
@@ -119,7 +121,7 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 - **Picture processing runs in JavaScript.** Straightening a large photo can take several seconds on a
   phone; pictures are reduced to 1400 px on the long side when straightened or restored.
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Not yet run on a physical device.** The logic is unit-tested (71 tests, including detection on
+- **Not yet run on a physical device.** The logic is unit-tested (80 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and every flow has been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing on a phone still need a device.
@@ -135,6 +137,7 @@ src/lib/                     pure logic, no React (unit-tested)
   raster.ts                  lighting, colours, palette, walkway detection, gap bridging
   homography.ts              perspective correction, cut-off boards, cropping
   match.ts                   lining up two photos (ORB-style features + RANSAC), glare removal, stitching
+  junctions.ts               placing a map by its road junctions
   align.ts                   automatic alignment against OpenStreetMap footpaths
   osm.ts                     reference paths: OpenStreetMap (Overpass), NParks (data.gov.sg); photo location
   filter.ts                  GPS smoothing, facing direction, pin averaging
