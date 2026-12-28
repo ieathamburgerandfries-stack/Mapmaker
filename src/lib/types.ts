@@ -49,6 +49,19 @@ export type MapDoc = {
   roads?: { pins: ControlPoint[]; reach: number; noise: number };
   /** One floor of several cut from the same sheet. `spots` are the same lifts or stairs on every floor, in the same order. */
   sheet?: { id: string; order: number; spots: Px[] };
+  /** Indoor: which building, and which of its floors ("1", "B1", or a name such as "Concourse"). */
+  building?: string;
+  floor?: string;
+  /** 'user' once its name or folder was chosen by hand: then neither is changed by itself. */
+  filed?: 'user';
+  /** Still being made: the furthest step reached. Gone once finished. */
+  making?: number;
+  /** Pictures added together, to be made one after the other. */
+  batch?: string;
+  /** The picture as it came, so that the clean-up can be done again from the start. */
+  source?: { image: string; width: number; height: number; lens?: number };
+  /** The map's picture before its paper was made white. Roads are easier to find on it. Same size as `image`. */
+  plain?: string;
   createdAt: number;
   /** Last change, so that a backup never replaces newer work. Missing on maps made before backups existed. */
   changedAt?: number;

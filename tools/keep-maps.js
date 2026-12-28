@@ -32,7 +32,7 @@ module.exports = function keepMaps(root) {
     if (!kept) return null;
     const pic = fs.readdirSync(path.join(root, dir)).find((f) => f.startsWith('picture.') && TYPES.includes(f.slice(8)));
     const pictures = pic ? { [id]: { type: pic.slice(8), data: fs.readFileSync(path.join(root, dir, pic)).toString('base64') } } : {};
-    return { app: 'mapmaker', version: 1, savedAt: kept.savedAt, folders: kept.folder ? [kept.folder] : [], maps: [kept.map], pictures };
+    return { app: 'mapmaker', version: 1, savedAt: kept.savedAt, folders: kept.folders || (kept.folder ? [kept.folder] : []), maps: [kept.map], pictures };
   }
   function keep(id, b) {
     const map = b && b.app === 'mapmaker' && Array.isArray(b.maps) && b.maps[0];
@@ -48,7 +48,7 @@ module.exports = function keepMaps(root) {
     }
     const file = path.join(dir, 'map.json');
     if (fs.existsSync(file)) fs.copyFileSync(file, path.join(dir, 'map.previous.json'));
-    write(file, JSON.stringify({ savedAt: Date.now(), folder: (b.folders || [])[0], map }, null, 1));
+    write(file, JSON.stringify({ savedAt: Date.now(), folders: b.folders || [], map }, null, 1));
     return true;
   }
 

@@ -1,8 +1,6 @@
 import React from 'react';
-import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-
-import type { Folder } from './lib/library';
 
 export const colors = {
   accent: '#1a73e8',
@@ -38,6 +36,7 @@ export function Button(props: {
         props.style,
       ]}>
       <Text
+        numberOfLines={2}
         style={[
           s.btnText,
           kind === 'primary' && { color: '#fff' },
@@ -66,30 +65,6 @@ export function notify(title: string, message: string) {
   else Alert.alert(title, message);
 }
 
-/** A row of folder names to choose between; the first entry stands for "none". */
-export function FolderChips(props: {
-  folders: Folder[];
-  value: string | null;
-  noneLabel: string;
-  onChange: (id: string | null) => void;
-  onNew?: () => void;
-  inset?: number;
-}) {
-  const chip = (key: string, label: string, on: boolean, press: () => void) => (
-    <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={press} style={[s.chip, on && s.chipOn]}>
-      <Text style={[s.chipText, on && { color: '#fff' }]}>{label}</Text>
-    </Pressable>
-  );
-  return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} keyboardShouldPersistTaps="handled"
-      contentContainerStyle={{ gap: 8, paddingHorizontal: props.inset ?? 0 }}>
-      {chip('none', props.noneLabel, props.value === null, () => props.onChange(null))}
-      {props.folders.map((f) => chip(f.id, f.name, props.value === f.id, () => props.onChange(f.id)))}
-      {props.onNew && chip('new', '+ Folder', false, props.onNew)}
-    </ScrollView>
-  );
-}
-
 /** A panel that slides over the bottom of the screen. Drawn in place, not as a system pop-up (see AddMapScreen). */
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   const insets = useSafeAreaInsets();
@@ -106,12 +81,6 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
 }
 
 const s = StyleSheet.create({
-  chip: {
-    minHeight: 36, paddingHorizontal: 14, borderRadius: 18, justifyContent: 'center',
-    backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line,
-  },
-  chipOn: { backgroundColor: colors.ink, borderColor: colors.ink },
-  chipText: { fontSize: 14, fontWeight: '600', color: colors.ink },
   cover: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: 'rgba(16,24,40,0.45)' },
   sheet: { backgroundColor: colors.card, borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 16, gap: 8 },
   sheetTitle: { fontSize: 18, fontWeight: '700', color: colors.ink, marginBottom: 4 },
@@ -125,7 +94,7 @@ const s = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  btnText: { fontSize: 15, fontWeight: '600', color: colors.ink },
+  btnText: { fontSize: 15, fontWeight: '600', color: colors.ink, textAlign: 'center' },
 });
 
 /** A two-way question. Resolves true for the first choice, false for the second. */

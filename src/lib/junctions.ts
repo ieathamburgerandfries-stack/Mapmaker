@@ -274,7 +274,7 @@ export function pinRoads(field: RoadField, start: GeoRef, lines: LatLng[][], sca
  * A first placement from one pin alone (a sign's "You are here", say), with neither north nor scale known: every
  * direction and a wide range of scales are tried about the pin. Best few first, as rough placements to give to pinRoads.
  */
-export function roughFromPin(field: RoadField, pin: ControlPoint, lines: LatLng[][], scale: number, make: (north: number, metersPerPx: number) => GeoRef | null, range: [number, number], north?: number): GeoRef[] {
+export function roughFromPin(field: RoadField, pin: ControlPoint, lines: LatLng[][], scale: number, make: (north: number, metersPerPx: number) => GeoRef | null, range: [number, number], north?: number, quick = false): (GeoRef & { score: number })[] {
   const { w, h, d } = field, side = Math.max(w, h);
   let mean = 0;
   for (let i = 0; i < d.length; i += 7) mean += d[i];
@@ -305,7 +305,7 @@ export function roughFromPin(field: RoadField, pin: ControlPoint, lines: LatLng[
   const tries: Try[] = [];
   const steps = Math.ceil(Math.log(range[1] / range[0]) / Math.log(1.07));
   for (let k = 0; k <= steps; k++) {
-    const m = (range[0] * 1.07 ** k) / side, near = within(m), skip = Math.max(1, near.length / 600);
+    const m = (range[0] * 1.07 ** k) / side, near = within(m), skip = Math.max(1, near.length / (quick ? 220 : 600));
     for (let r = 0; r < 72; r++) {
       const turn = (r * Math.PI) / 36;
       if (north !== undefined && Math.abs(Math.atan2(Math.sin(turn - Math.PI / 2 - north), Math.cos(turn - Math.PI / 2 - north))) > 0.15) continue;
@@ -314,8 +314,8 @@ export function roughFromPin(field: RoadField, pin: ControlPoint, lines: LatLng[
   }
   // The first look is coarse, and the right answer may be a step away from its best: polish many before choosing a few.
   tries.sort((a, b) => b.s - a.s);
-  const polished = tries.slice(0, 70).map((t) => {
-    const near = within(t.m * 1.1), skip = Math.max(1, near.length / 500), v = { ...t, s: score(t.turn, t.m, 0, 0, near, skip) }, far = 0.035 * side;
+  const polished = tries.slice(0, quick ? 14 : 70).map((t) => {
+    const near = within(t.m * 1.1), skip = Math.max(1, near.length / (quick ? 260 : 500)), v = { ...t, s: score(t.turn, t.m, 0, 0, near, skip) }, far = 0.035 * side;
     for (let q = 1; q > 0.2; ) {
       let better = false;
       for (const u of [{ turn: v.turn + 0.04 * q }, { turn: v.turn - 0.04 * q }, { m: v.m * (1 + 0.035 * q) }, { m: v.m / (1 + 0.035 * q) }, { x: v.x + 8 * q }, { x: v.x - 8 * q }, { y: v.y + 8 * q }, { y: v.y - 8 * q }]) {
@@ -330,7 +330,7 @@ export function roughFromPin(field: RoadField, pin: ControlPoint, lines: LatLng[
   }).sort((a, b) => b.s - a.s);
   const out: Try[] = [];
   for (const t of polished) if (out.length < 7 && !out.some((o) => Math.abs(Math.log(o.m / t.m)) < 0.06 && Math.abs(Math.atan2(Math.sin(o.turn - t.turn), Math.cos(o.turn - t.turn))) < 0.1)) out.push(t);
-  return out.map((t) => { const ref = make(t.turn - Math.PI / 2, t.m / scale); return ref && { ...ref, tx: ref.tx + t.x * scale, ty: ref.ty + t.y * scale }; }).filter((r): r is GeoRef => !!r);
+  return out.map((t) => { const ref = make(t.turn - Math.PI / 2, t.m / scale); return ref && { ...ref, tx: ref.tx + t.x * scale, ty: ref.ty + t.y * scale, score: t.s }; }).filter((r) => !!r);
 }
 
 /**
@@ -366,10 +366,10 @@ export const SURE_MATCH = 0.42, SURE_LEAD = 0.07, SURE_EXPLAINED = 0.22;
  * Places a map by its roads. From `known` (a rough placement) if there is one; otherwise from a single pin, trying every
  * direction and scale. Returns null rather than a guess when nothing clearly fits.
  */
-export function placeByRoads(r: Raster, scale: number, lines: LatLng[][], known: GeoRef | null, pin: ControlPoint | null, make: (pin: ControlPoint, north: number, metersPerPx: number) => GeoRef | null,
+export function placeByRoads(r: Raster | RoadField, scale: number, lines: LatLng[][], known: GeoRef | null, pin: ControlPoint | null, make: (pin: ControlPoint, north: number, metersPerPx: number) => GeoRef | null,
   straight: (pins: ControlPoint[]) => GeoRef | null, bend: (ties: ControlPoint[], reach: number, noise: number) => GeoRef | null, range: [number, number] = [300, 9000], north?: number): RoadFit | null {
   if (!lines.length) return null;
-  const field = roadField(r), side = Math.max(field.w, field.h);
+  const field = 'd' in r ? r : roadField(r), side = Math.max(field.w, field.h);
   const starts = [...(known ? [{ ref: known, slack: 0.07 * side }] : []), ...(pin ? roughFromPin(field, pin, lines, scale, (n, m) => make(pin, n, m), range, north).map((ref) => ({ ref, slack: 0.035 * side })) : [])];
   const worth = (f: RoadFit) => f.match * (1 + Math.min(20, f.ties.length) / 10);
   const fits = starts.map((s) => pinRoads(field, s.ref, lines, scale, s.slack, straight, bend)).filter((f): f is RoadFit => !!f).sort((a, b) => worth(b) - worth(a));

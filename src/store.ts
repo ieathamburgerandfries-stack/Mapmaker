@@ -4,7 +4,10 @@ import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 
 import { Backup, merge } from './lib/backup';
-import type { Folder } from './lib/library';
+import { pxToGeo } from './lib/georef';
+import { refOf } from './lib/levels';
+import { autoFile, Folder, within } from './lib/library';
+import { onParkConnector } from './lib/pcn';
 import type { MapDoc } from './lib/types';
 import { toBase64 } from './imageio';
 
@@ -82,7 +85,7 @@ export const current = () => state;
 export const onChange = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 
 /** Adds what a backup has and the phone lacks, or has in an older version. Nothing on the phone is removed. */
-export async function restore(backup: Backup): Promise<{ added: number; updated: number }> {
+export async function restore(backup: Backup, ready = new Map<string, string>()): Promise<{ added: number; updated: number }> {
   if (state.trouble) await loadMaps();
   if (state.trouble && !damaged) throw new Error('The phone\'s storage is not answering. Close the app, open it again, and retry.');
   // Damaged for good, and put aside: a backup is the way out, so saving starts again from it.
@@ -92,7 +95,8 @@ export async function restore(backup: Backup): Promise<{ added: number; updated:
   const image = new Map<string, string>();
   for (const id of m.take) {
     const doc = backup.maps.find((d) => d.id === id)!, pic = backup.pictures[id];
-    if (pic) image.set(id, await writePicture(id, pic.type, pic.data));
+    if (ready.has(id)) image.set(id, ready.get(id)!);
+    else if (pic) image.set(id, await writePicture(id, pic.type, pic.data));
     else if (!state.maps.some((d) => d.id === id)) throw new Error(`The picture of "${doc.name}" is missing from the backup.`);
   }
   const mine = new Map(state.maps.map((d) => [d.id, d.image]));
@@ -115,9 +119,9 @@ export function addMap(doc: MapDoc) {
   set([{ ...doc, changedAt: Date.now() }, ...state.maps]);
 }
 
-export function addFolder(name: string): string {
+export function addFolder(name: string, parent?: string | null): string {
   const id = newId();
-  setFolders([...state.folders, { id, name }]);
+  setFolders([...state.folders, { id, name, ...(parent ? { parent } : {}) }]);
   return id;
 }
 
@@ -125,10 +129,48 @@ export function renameFolder(id: string, name: string) {
   setFolders(state.folders.map((f) => (f.id === id ? { ...f, name } : f)));
 }
 
-/** Removes the folder only: the maps in it stay, unfiled. */
+/** Puts a folder inside another, or at the top. Never inside itself. */
+export function moveFolder(id: string, parent: string | null) {
+  if (parent && within(state.folders, id).has(parent)) return;
+  setFolders(state.folders.map((f) => (f.id === id ? { id, name: f.name, ...(parent ? { parent } : {}) } : f)));
+}
+
+/** Removes the folder only: what was in it moves up to where the folder was. */
 export function removeFolder(id: string) {
-  setFolders(state.folders.filter((f) => f.id !== id));
-  set(state.maps.map((m) => (m.folder === id ? { ...m, folder: undefined, changedAt: Date.now() } : m)));
+  const parent = state.folders.find((f) => f.id === id)?.parent;
+  setFolders(state.folders.filter((f) => f.id !== id).map((f) => (f.parent === id ? { id: f.id, name: f.name, ...(parent ? { parent } : {}) } : f)));
+  set(state.maps.map((m) => (m.folder === id ? { ...m, folder: parent, changedAt: Date.now() } : m)));
+}
+
+/** Names and files a finished map by what is known about it (see autoFile). Returns the folder it went to, if any. */
+export function fileAway(id: string): string | undefined {
+  const doc = state.maps.find((m) => m.id === id);
+  if (!doc) return undefined;
+  const ref = refOf(doc, state.maps), stands = doc.takenAt ?? doc.controlPoints.find((c) => c.id.startsWith('here'))?.geo ?? doc.controlPoints[0]?.geo ?? (ref ? pxToGeo(ref, { x: doc.width / 2, y: doc.height / 2 }) : null);
+  const r = autoFile(id, state.maps, state.folders, doc.kind === 'outdoor' && onParkConnector(doc.name, stands), newId);
+  if (r.folders !== state.folders) setFolders(r.folders);
+  if (r.maps !== state.maps) set(r.maps.map((m, i) => (m === state.maps[i] ? m : { ...m, changedAt: Date.now() })));
+  return r.into;
+}
+
+/** Deletes a picture file, unless some map still uses it. */
+function dropFile(name: string | undefined) {
+  if (!name || Platform.OS === 'web' || name.includes(':')) return;
+  if (state.maps.some((m) => m.image === name || m.plain === name || m.source?.image === name)) return;
+  try {
+    const f = new File(Paths.document, name);
+    if (f.exists) f.delete();
+  } catch (e) {
+    console.warn('Mapmaker: could not delete image', e);
+  }
+}
+
+/** Gives a map a new version of its picture. `change` carries along whatever is measured on it. */
+export function setPicture(id: string, pic: { image: string; width: number; height: number; plain?: string }, change: (m: MapDoc) => MapDoc = (m) => m) {
+  const old = state.maps.find((m) => m.id === id);
+  updateMap(id, (m) => ({ ...change(m), ...pic, plain: pic.plain }));
+  // Not at once: the screen may still be showing it.
+  if (old) setTimeout(() => { dropFile(old.image); dropFile(old.plain); }, 4000);
 }
 
 export function updateMap(id: string, change: (m: MapDoc) => MapDoc) {
@@ -138,14 +180,7 @@ export function updateMap(id: string, change: (m: MapDoc) => MapDoc) {
 export function removeMap(id: string) {
   const doc = state.maps.find((m) => m.id === id);
   set(state.maps.filter((m) => m.id !== id));
-  if (doc && Platform.OS !== 'web' && !doc.image.includes(':')) {
-    try {
-      const f = new File(Paths.document, doc.image);
-      if (f.exists) f.delete();
-    } catch (e) {
-      console.warn('Mapmaker: could not delete image', e);
-    }
-  }
+  if (doc) for (const f of [doc.image, doc.plain, doc.source?.image]) dropFile(f);
 }
 
 /**
@@ -161,9 +196,10 @@ export async function importImage(sourceUri: string, id: string): Promise<string
   return name;
 }
 
-export function imageUri(doc: MapDoc): string {
-  if (doc.image.includes(':')) return doc.image; // already a full URI (web, or bundled asset)
-  return new File(Paths.document, doc.image).uri;
+export const imageUri = (doc: { image: string }): string => fileUri(doc.image);
+export function fileUri(name: string): string {
+  if (name.includes(':')) return name; // already a full URI (web, or bundled asset)
+  return new File(Paths.document, name).uri;
 }
 
 /** A map's picture as text, for a backup. Null if the file has gone. */

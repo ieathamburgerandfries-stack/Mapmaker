@@ -5,14 +5,16 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (85 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (115 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
-- **Home page**: list of maps, search by name, custom folders, add button.
-- **Adding a map**: Outdoor or Indoor is asked first and decides the scan. Outdoor finds the
-  roads and lines them up with real ones; Indoor finds walls and fits the plan to its building. Footpaths are optional.
+- **Home page**: list of maps, search by name, folders inside folders, add button.
+- **Making a map**: six numbered steps, any of which can be redone from a dropdown, ending in a Finish screen. Using a map is separate.
+  Outdoor or Indoor is asked first. Outdoor finds the roads and lines them up with real ones; Indoor finds walls and fits the plan to
+  its building. Paths are optional. Many pictures can be added at once. See "Making a map in steps" below.
 - **Pictures**: guided capture, straightening by the board's corners (placed under a magnifying glass,
-  with slow movement geared down; the bottom may be cut off), cropping, lighting, colour restore, glare
-  removal with a second photo, joining overlapping photos.
+  with slow movement geared down; the bottom may be cut off), reflections out and paper to pure white from one photo or several,
+  everything around the plan to white, joining overlapping photos.
+- **PDF** out and back in.
 - **Placing**: "You are here" finder, pins, north + scale + one pin, automatic alignment
   (OpenStreetMap or NParks), building fit by location or name, cross-check against real paths.
 - **Roads as free pins** and **stations with several floors**: see the two sections below.
@@ -23,7 +25,7 @@ with simulated GPS:
 Stays an **Expo Go** build for now; function comes before publication. Expo Go on the App Store
 (58.0.9) matches this project's SDK 58, so it can be opened on an iPhone today.
 
-Not done yet: running on a physical phone or in Apple's iOS Simulator (which needs Xcode on the
+First used on an iPhone on 28 Dec 2026, in the version before the numbered steps. Not done yet: Apple's iOS Simulator (needs Xcode on the
 Mac; it is not installed). The Overpass server (roads, footpaths, building near me) has not been seen to work:
 a hand-made query from a browser was refused (406). The app now names itself in its requests, which that
 service asks for; check *Line up with real roads* early on the phone, since
@@ -33,8 +35,8 @@ road placement depends on it (all road tests used saved OpenStreetMap data). Tri
 
 How to take them is in [CAPTURE_GUIDE.md](CAPTURE_GUIDE.md). In rough order of usefulness:
 
-1. **Two photos of the same sign from different angles**, both with visible reflections.
-   Tests glare removal for real (so far only tested on an artificial pair).
+1. **Two to four photos of the same sign from different angles**, all with visible reflections.
+   Tests combining them for real (one photo is tested for real, several only on artificial ones).
 2. **A set of 4-9 overlapping close-ups of one sign**, plus one whole-sign photo. Tests joining,
    and how much finer detail it gives (MacRitchie's thin trails are now followed without it).
 3. **A walk with the phone**: stand at 3-4 identifiable spots shown on one map and note where
@@ -214,6 +216,53 @@ Next:
   restart the dot; walking on from there needs step counting (motion sensors).
 - Which floor you are on is chosen by hand. The phone's air-pressure sensor could suggest it.
 
+## Making a map in steps
+
+Built 28 Dec 2026 after the first use on a phone. Checked in Safari's engine at iPhone size with simulated GPS and saved OpenStreetMap data:
+one sign from photo to Finish, two floors chosen together, a sheet with three floors, a failed step tried again, and a PDF saved and read back.
+
+**Reflections.** They add light but do not change which colours the ink takes away, so ink and reflection can be told apart in one photo.
+
+| Test | Colour error before | After |
+| --- | --- | --- |
+| Real photo of the MacRitchie sign, against the official print | 49.5 as taken, 25.5 with the old lighting | 13.3 |
+| Official print with artificial reflections, 1 photo | | 6.5 |
+| Same, 2 / 3 / 4 photos | 27.6 (old way, 2 photos) | 4.8 / 4.5 / 4.1 |
+
+(Average difference per colour channel, 0 to 255.) 99% of the paper comes out exactly white.
+
+**Everything around the plan to white.** Right on the mall and hotel plans and one station sheet. A sheet with a printed border that touches the drawings is
+taken as one piece and needs its floors boxed or a crop.
+
+**Ground floor stretched to the outline.** OpenStreetMap has only a building's outline on the ground, so this is offered for floor 1 alone. On Funan the
+typical gap from wall to outline went from 1.5 m to 0.6 m; the widest tenth stayed near 8 m, where the outline has a recess the plan does not draw.
+Agreeing with the outline is not proof that the inside is right.
+
+**Filing.** Floor numbers are read from file names or typed. A sign goes into *PCN* when its name says park connector or it lies within 200 m of one (NParks
+data, 20 KB, in the app). By that rule Ang Mo Kio, Bishan-Ang Mo Kio Park, Punggol and East Coast are in; Botanic Gardens, Fort Canning, MacRitchie and Sentosa are not.
+
+**PDF.** The picture is stored without loss, with the map's data inside, so it comes back exactly. Two floors came to about 1 MB.
+
+Next:
+- Read the building and floor off the picture (needs text recognition, so the app's own build).
+- Import PDFs made by others (needs a native module).
+
+## Can OpenStreetMap alone straighten a map?
+
+Outdoors, yes, when the sign has many clear roads. Tested 28 Dec 2026 by trying camera angles until the junctions agree (`square.ts`).
+
+| Picture | Result (typical error) |
+| --- | --- |
+| Ang Mo Kio Ave 5, straightened by hand | 13 m |
+| Same photo as taken, not straightened | 15 m |
+| Same, roughly cropped first | 37 m: cropping loses where the lens pointed |
+| 10 artificial tilts, up to 40 degrees sideways, or 30 with 20 from below | 12-15 m, one at 29 m |
+| 14 tries with the pin in a wrong place | none accepted |
+| MacRitchie as photographed | turned down: too few roads |
+
+It needs at least 22 agreeing junctions, so it stays a button (*Straighten by the roads*) and not the rule. A full search took 105 s in the phone's JavaScript engine
+on a computer. With few roads, or indoors, corners are still needed: a building's outline is one shape, often nearly symmetrical, and only right for the ground floor.
+
 ## Boards with a cut-off edge
 
 Built 28 Dec 2026. A sign's top is level and its sides upright, so three visible edges and the
@@ -258,15 +307,15 @@ only as a point, so searching its name gives no outline; "Guoco Tower" gives two
 (91%), not the office tower (57%). But the podium is nearly a plain rectangle, so the plan fits almost equally well turned end for end
 (90%), and the slanted end of the plan is not in the outline. Two spots marked on site would settle it.
 
-Lighting on dark boards (27 Dec 2026): correcting the negative and turning it back works in
+Lighting on dark boards (27 Dec 2026; since replaced, see "Making a map in steps"): correcting the negative and turning it back works in
 principle and is built, with a prompt. On the mall photo it darkens the board overall (block
 brightness 34-171 before, 11-126 after) but the glare patches are still clearly visible. A
 second photo from another angle remains the real fix for glare.
 
 Next for floor plans, in order of value:
 1. **Check the dot inside Funan**: stand at two or three spots and note where the dot is.
-2. **Upper floors from the ground floor**: built for floors on one sheet (see stations above). Not built: floors
-   photographed as separate pictures, and finding the lift symbol automatically.
+2. **Upper floors from the ground floor**: built, for floors on one sheet and as separate pictures, by tapping lifts or stairs they share. Not built:
+   finding the lift symbol automatically.
 3. Corridors: the free space between walls, thinned to centre lines, as the walkable network.
    Rooms are free space too, so this needs door gaps and room size to tell them apart.
 4. Stop the dot crossing walls: a position step that passes through a wall line is unlikely.
@@ -286,13 +335,9 @@ What these showed:
 
 ## Requested, not built yet
 
-1. **Perspective from real roads.** (Less pressing now that boards with a cut-off edge can be
-   straightened.) A circle seen at an angle is exactly an
-   ellipse, and the ellipse fixes the tilt but leaves one unknown (how strongly the far side
-   shrinks). Real road geometry can settle it: let the automatic alignment fit a full
-   projective transform (8 numbers) instead of an affine one (6). Needs: a projective model in
-   `georef.ts`, and a projective refinement step in `align.ts` (`homographyLsq` already exists).
-2. **Import official map files (PDF).** The app only takes pictures today. Rendering a PDF
+1. **Perspective from real roads.** Built 28 Dec 2026, see "Can OpenStreetMap alone straighten a map?" above. Next: make it quicker, and use the
+   building's outline the same way for a ground floor.
+2. **Import official map files (PDF).** The app opens only the PDFs it made itself. For others, take a screenshot of the page. Rendering a PDF
    page to an image on the phone needs a native module. Then: match the user's sign photo to
    it to carry over the "You are here" spot (matching shown to work on 36 signs, see above). A
    home-screen search of the 38 official NParks maps would follow naturally, subject to their
@@ -355,17 +400,16 @@ Combining photos
   fail, and the app says so rather than guessing.
 - The two photos should be taken from a similar distance (within about 2x) and overlap by
   about a third when extending.
-- Glare removal keeps the darker of the two photos where they disagree. That is right for
-  reflections on white paper; a dark reflection over a pale area would be kept instead.
 - Joining keeps the first photo where they overlap and does not blend the seam. The result is
   capped at 2400 px, and nothing recovers detail beyond what each photo holds.
-- Outside guided capture, second photos come from the photo library only.
 - Combining must be done before pins and paths are added; they are not moved afterwards.
 
 Picture correction
 - Circle correction (set aside, not in the app) removes the squash from tilt, not the "far side looks smaller" effect.
   Corners correct both but need the sign's frame in shot.
-- Even lighting handles shade and dimness, not mirror-like reflections.
+- Under the strongest reflections pale lines can fade away with them. The untouched picture is kept beside the clean one and used first for
+  matching roads. A second photo from another angle fills such places in.
+- Whitening takes a very pale tint for paper.
 - Speed. Measured on a desktop for a 1300 x 1400 picture: reading the JPEG 0.19 s, straightening
   0.07 s, even lighting 0.09 s, writing the JPEG 0.26 s. So the corrections themselves are
   cheap; reading and writing JPEG in JavaScript is about three-quarters of the time. A phone's JavaScript
@@ -373,8 +417,6 @@ Picture correction
   memory and writes once at the end. Next: move pixel work to the GPU (a Skia or OpenGL
   pipeline can decode, warp and encode natively), which removes the JPEG cost entirely.
 - Pictures are reduced to 2000 px when corrected; guided capture works at 1400 px.
-- Even lighting can leave large coloured areas patchy (the green on MacRitchie), taking them for shade.
-- Cropping cannot be undone or redone after the map is saved.
 
 Calibration and position
 - Local correction needs matched road junctions. Pins alone give one turn and scale for the whole picture, so illustrated
@@ -386,7 +428,7 @@ Calibration and position
 - Position is foreground-only. No indoor positioning.
 
 App
-- Not run on a device. Camera, picker, GPS, compass, and speed are unverified.
+- The numbered steps, clean-up and PDF have not been run on a phone. GPS, compass and speed there are unmeasured.
 - Published to Expo and opens in Expo Go (28 Dec 2026).
 - **Backups** (28 Dec 2026): automatic copy to the computer, backup file, restore. Tried in a browser against the real development server;
   the share sheet, file picker and phone-to-computer copy still need a try on the phone. The published copy cannot reach the computer by
@@ -397,8 +439,8 @@ App
   Expo SDK 58 asks for. Do it as one step with the next Expo SDK: update Expo, `npx expo install --fix`, ESLint 10 once Expo's lint rules
   allow it, then all checks and a run on the phone. Expo Go must support that SDK. **Never `npm audit fix --force`:** it would replace Expo 58
   with 52 and react-native-svg 15 with 10.
-- A map is in one folder at a time; folders cannot be nested or reordered.
-- No way to rename or label route colours, export or share a calibrated map.
+- A map is in one folder at a time; folders are listed by name and cannot be reordered.
+- No way to rename or label route colours.
 
 ## Ideas
 

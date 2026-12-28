@@ -220,7 +220,8 @@ describe('library', () => {
   const maps = [m('MacRitchie Reservoir', 1, 'f1'), m('Café level 2', 3, 'f2'), m('Lower Seletar Reservoir', 2, 'f1'), m('Office', 4)];
   const names = (q: string, f: string | null = null) => filterMaps(maps, folders, q, f).map((x) => x.name);
   test('newest first; search by part of a name, any word order, any case, accents optional', () => {
-    expect(names('')).toEqual(['Office', 'Café level 2', 'Lower Seletar Reservoir', 'MacRitchie Reservoir']);
+    expect(names('', 'f1')).toEqual(['Lower Seletar Reservoir', 'MacRitchie Reservoir']);
+    expect(names('')).toEqual(['Office']); // at the top: only what is in no folder
     expect(names('reservoir')).toEqual(['Lower Seletar Reservoir', 'MacRitchie Reservoir']);
     expect(names('RESERVOIR seletar')).toEqual(['Lower Seletar Reservoir']);
     expect(names('cafe')).toEqual(['Café level 2']);

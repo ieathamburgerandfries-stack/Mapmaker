@@ -1,7 +1,9 @@
 import { parseExits } from '../footprint';
 import { fitGeoRef, geoToPx, pxToGeo, withTies } from '../georef';
 import { explained, placeByRoads, roadField } from '../junctions';
-import { betweenFloors, refOf } from '../levels';
+import { applyH, invertH, warp } from '../homography';
+import { betweenFloors, floorsOf, refOf, toOtherFloor } from '../levels';
+import { squareByRoads, untilt } from '../square';
 import type { ControlPoint, LatLng, MapDoc, Px } from '../types';
 
 const M = 111195, K = Math.cos((1.38 * Math.PI) / 180);
@@ -52,6 +54,16 @@ describe('placing a map by its roads', () => {
   });
 });
 
+test('a photo taken at an angle is straightened by its roads alone', async () => {
+  // Seen from 13 degrees to the side with an ordinary phone camera: the inverse of straightening that same view.
+  const flat = untilt(SIZE, SIZE, 0.22, 0, 26)!, back = invertH(flat), seen = warp(picture, flat, SIZE, SIZE, false);
+  for (let i = 0; i < seen.data.length; i += 4) if (!seen.data[i + 3]) seen.data.fill(238, i, i + 3);
+  const y = pin('y', applyH(back, { x: 330, y: 300 }), geo(0, 0)), r = (await squareByRoads(seen, 1, here, y))!;
+  expect(r).not.toBeNull();
+  const off = [[150, 150], [480, 150], [330, 300], [160, 480], [470, 470]].map(([X, Y]) => { const g = pxToGeo(truth, { x: X, y: Y }), p = applyH(back, { x: X, y: Y }), q = r.h ? applyH(r.h, p) : p, m = geoToPx(r.fit.ref, g); return Math.hypot(m.x - q.x, m.y - q.y); });
+  expect(Math.max(...off)).toBeLessThan(9);
+}, 60000);
+
 describe('fitting pins', () => {
   const at: Px[] = [{ x: 60, y: 80 }, { x: 560, y: 110 }, { x: 540, y: 520 }, { x: 90, y: 560 }];
   test('four slightly misread pins do not skew the map', () => {
@@ -86,6 +98,13 @@ describe('floors of one sheet', () => {
     const q = geoToPx(refOf(down, [up, down])!, pxToGeo(truth, { x: 260, y: 120 }));
     expect(q.x).toBeCloseTo(240, 0);
     expect(q.y).toBeCloseTo(50, 0);
+  });
+  test('floors on separate pictures belong together by their building, lowest first', () => {
+    const at = (id: string, floor: string, shift: number) => ({ ...floor_(id, shift), building: 'Funan', floor, createdAt: 1 }) as unknown as MapDoc;
+    const floor_ = (id: string, shift: number) => ({ id, name: id, kind: 'floorplan', uri: '', image: '', width: 400, height: 200, nodes: [], edges: [], controlPoints: [{ x: 50, y: 60 }, { x: 350, y: 150 }].map((p, i) => pin(`p${i}`, { x: p.x + shift, y: p.y }, pxToGeo(truth, p))) });
+    const all = [at('two', '2', 15), at('base', 'B1', 0)];
+    expect(floorsOf(all[0], all).map((f) => f.id)).toEqual(['base', 'two']);
+    expect(toOtherFloor(all[1], all[0], all)!({ x: 100, y: 100 }).x).toBeCloseTo(115, 0);
   });
   test('two shared spots allow for a different scale', () => {
     const to = betweenFloors(floor('a', 0, [{ x: 0, y: 0 }, { x: 100, y: 0 }]), floor('b', 1, [{ x: 10, y: 10 }, { x: 210, y: 10 }]))!;

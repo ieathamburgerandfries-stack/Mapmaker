@@ -1,4 +1,5 @@
 import { fitGeoRef, geoToPx, GeoRef, pxToGeo, withTies } from './georef';
+import { floorOrder, sameBuilding } from './library';
 import type { LatLng, MapDoc, Px } from './types';
 
 /**
@@ -46,8 +47,22 @@ export function refOf(m: MapDoc, all: MapDoc[] = []): GeoRef | null {
   return null;
 }
 
-/** The floors of one sheet, top to bottom as they were marked. */
-export const floorsOf = (m: MapDoc, all: MapDoc[]) => (m.sheet ? all.filter((f) => f.sheet?.id === m.sheet!.id).sort((a, b) => a.sheet!.order - b.sheet!.order) : []);
+/** Is this another floor of the same building: cut from the same sheet, or a plan of its own under the same building's name? */
+export const sameHouse = (a: MapDoc, b: MapDoc) => (!!a.sheet && a.sheet.id === b.sheet?.id) || (a.kind === 'floorplan' && b.kind === 'floorplan' && sameBuilding(a.building, b.building));
+
+/** All floors of this map's building, lowest first; floors known only by name in the order they were marked. */
+export function floorsOf(m: MapDoc, all: MapDoc[]): MapDoc[] {
+  const l = all.filter((f) => f.id === m.id || sameHouse(m, f));
+  return l.length < 2 ? [] : l.sort((a, b) => floorOrder(a.floor) - floorOrder(b.floor) || (a.sheet?.order ?? 0) - (b.sheet?.order ?? 0));
+}
+
+/** The same spot on another floor: by their shared lifts, or, where both are placed, by where it is in the world. */
+export function toOtherFloor(a: MapDoc, b: MapDoc, all: MapDoc[]): ((p: Px) => Px) | null {
+  const lifts = betweenFloors(a, b);
+  if (lifts) return lifts;
+  const A = refOf(a, all), B = refOf(b, all);
+  return A && B ? (p) => geoToPx(B, pxToGeo(A, p)) : null;
+}
 
 export function placed(m: MapDoc, all: MapDoc[] = []): Neighbour | null {
   const ref = refOf(m, all);
@@ -74,7 +89,7 @@ const CLOSER = 0.7;
 export function levels(map: MapDoc, all: MapDoc[]): { closer: Neighbour[]; wider: Neighbour[] } {
   const me = placed(map, all);
   if (!me) return { closer: [], wider: [] };
-  const others = all.filter((m) => m.id !== map.id && !(m.sheet && m.sheet.id === map.sheet?.id)).map((m) => placed(m, all)).filter((n): n is Neighbour => !!n).sort((a, b) => a.size - b.size);
+  const others = all.filter((m) => m.id !== map.id && !sameHouse(map, m)).map((m) => placed(m, all)).filter((n): n is Neighbour => !!n).sort((a, b) => a.size - b.size);
   return {
     closer: others.filter((n) => n.size < CLOSER * me.size && covers(me, middle(n))),
     wider: others.filter((n) => me.size < CLOSER * n.size && covers(n, middle(me))),

@@ -17,11 +17,11 @@ order **Guided capture** asks for it, and why each picture is wanted.
 | # | Picture | How to take it | What it is used for |
 | --- | --- | --- | --- |
 | 1 | **The whole map, square-on** (required) | Stand straight in front, lens level with the middle of the map. Fill the frame, but keep the whole map and its border in shot. | The base picture everything else is fitted to. |
-| 2 | **The whole map again, one step to the side** (optional) | Same distance, move about half a metre left or right, turn to face the map. | Glare removal. Reflections shift between the two pictures; the print does not. |
+| 2 | **The whole map again, one step to the side** (optional, up to three) | Same distance, move about half a metre left or right, turn to face the map. | Reflections. One picture is cleaned by itself; more help where the glare hides the print. Reflections shift between pictures; the print does not. |
 | 3 | **Close-ups** (optional, as many as needed) | Move in until a quarter of the map fills the frame. Sweep across in rows; each picture should overlap the one before by about a third. | Fine detail: thin trails, small lettering. Each is joined on automatically. |
 
-Then, in the app: Straighten (if picture 1 was not square-on). The scan for walkways (outdoor) or
-walls (indoor) starts by itself, and Calibrate follows.
+All can be taken first and chosen together from the photo library. Then follow the numbered steps in the app. If the photo was taken at an angle and you may rely on
+the roads to straighten it, leave it uncropped.
 
 ## What to look for on the map
 
@@ -45,8 +45,8 @@ The app will ask you to point these out; make sure they are sharp in at least on
 
 ## Floor plans
 
-The same three kinds of picture. Also note which floor it is in the map's name, together with the building's name
-(the app can look the building up by it): one picture is one floor. GPS is weak indoors, so the "You are here" marker matters more than outdoors.
+The same three kinds of picture. Note the building's name and the floor: the app finds the building by its name and files the floors together. Include the ground
+floor if you can, since it is the one that can be laid on the building's outline, and a lift or stair that every floor shows. GPS is weak indoors, so the "You are here" marker matters more than outdoors.
 
 ## If an official version exists
 

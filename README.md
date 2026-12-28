@@ -6,7 +6,7 @@ where you are, which way you are facing, and a route to wherever you tap.
 
 ![Home page, adding a map, walkways found, lined up with real paths, live position](docs/screens.png)
 
-*Screens show a made-up sample map with simulated GPS.*
+*Screens show a made-up sample map with simulated GPS, from the version before the numbered steps.*
 
 Built with Expo (React Native + TypeScript), so one codebase runs on iOS and Android.
 
@@ -14,13 +14,17 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 
 | Need | How it works |
 | --- | --- |
-| Keeping maps | The home page lists them: search by name, sort into your own folders, add new ones. |
+| Making a map | Six numbered steps: Picture, Clean up, Name and folder, Place it on the world, Paths (optional), Finish. The step's name is a dropdown: go back and redo any earlier one. A step that fails says why and offers *Try again*. |
+| Keeping maps | The home page lists them: search by name, folders inside folders. Floors of one building go into a folder with its name, as "Floor 1", "Floor 2"; park connector signs go into *PCN*. *Choose myself* overrides both. |
+| Many pictures at once | Choose any number together: one map each, floors of one building, or the same sign from several angles and close up. |
+| PDF | Any map or folder saves as a PDF on pure white, with its scale bar, north arrow and position. The same PDF opens in Mapmaker again with nothing lost. |
 | Outdoor or indoor | Asked when adding. *Outdoor* finds the roads and lines them up with real ones; *Indoor* finds the walls and fits the plan to its building. |
 | Angled photos | Drag four handles onto the board's corners; a magnifying glass shows the spot under your finger. If the bottom is cut off, the top and two sides are enough. **Crop** then keeps just the map and legend. |
 | Overview and detail | Maps of the same place find each other. The overview outlines the detailed one; *Closer* and *Wider* switch between them, keeping your position and destination. |
-| Glare and reflections | **Remove glare**: add the same map shot from another angle. The photos are lined up automatically and, where they disagree, the darker one is kept, since reflections only ever add light. |
+| Glare and reflections | **Clean up** takes reflections out of a single photo: they add light but leave the ink's colour, so the print can be told from them. More photos from other angles improve it, since reflections move and the print does not. |
+| Everything around the plan | Turned to plain white. Tap a part to keep it or leave it out. |
 | Big maps from close-ups | **Extend map**: add an overlapping photo; it is matched and joined on. Repeat for more. |
-| Shade, dim light, fading | **Even lighting** flattens shade and dimness and brings the paper back to white; **Restore colours** undoes fading and colour cast. |
+| Shade, dim light, dark boards | The paper becomes exactly white, the ink keeps its colour, and white-on-black boards become black on white. |
 | Live position and facing direction | **Calibrate** ties the picture to the world: by pins, by the map's own north arrow + scale bar + one pin, or automatically against real path data. |
 | Roads as free pins | From one rough pin, road junctions on the picture are matched to real ones, which gives direction, scale and local corrections. If the match is not convincing, the app says so. |
 | Several floors, stations | Box each floor on the sheet and tap a lift they share. Place one floor by two named exits and the others follow. |
@@ -28,7 +32,7 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Walkway detection | **Paths → Detect from picture**: tap a walkway, roughly. Thin coloured trails are followed by how they differ from the ground on both sides, so shade and print changes along the way do not break them. Swatches of the picture's main colours work too. |
 | Colour-coded routes | Pick several colours; each stretch remembers which colour it was drawn in. |
 | Maps partly covered (moss, stickers, wear) | Detected paths that stop dead are joined to the path they most plausibly continued into (dashed lines). |
-| Floor plans | The outer walls are laid on the building's outline from OpenStreetMap, found by location or by name. GPS that lands just outside the plan is pulled back inside it; *I'm here* places you by hand. |
+| Floor plans | The outer walls are laid on the building's outline from OpenStreetMap, found by location or by name. On the ground floor the walls can then be stretched to meet it. OpenStreetMap has only the outline at the ground, so other floors follow by a lift or stair they share. GPS that lands just outside the plan is pulled back inside it; *I'm here* places you by hand. |
 | Routes and progress | Shortest path over the network; walked part grey, distance and time left, re-plans if you stray. |
 
 ## How the position is made accurate
@@ -62,7 +66,7 @@ inside parks is often good; inside buildings it is thin, so this helps outdoor m
 ### About document scanners
 
 The scan feature in Google Drive (ML Kit's document scanner on Android; VisionKit on iOS) does the
-same two things as *Straighten* and *Restore colours*, with automatic edge detection. Both are
+same two things as *Straighten* and *Clean up*, with automatic edge detection. Both are
 native components that Expo Go does not include, so this version does the work in-app with manual
 corners. Swapping in the native scanners is a sensible step once the app moves to its own build.
 
@@ -94,8 +98,8 @@ Updating the app does not touch the maps on the phone: they are stored apart fro
 - **From the computer** (`npx expo start`, phone on the same Wi-Fi), every map is copied to `saved-maps/` in this folder within
   seconds of being made or changed: its picture and a `map.json`, with the version before as `map.previous.json`. Git ignores the
   folder. Deleting a map on the phone leaves its copy. Not over `--tunnel`, which is public.
-- **Anywhere**, *Backup* on the home page writes all maps into one file for Files, iCloud Drive or AirDrop, and reads it back. Restoring
-  adds missing maps and updates older ones; it never removes any.
+- **Anywhere**, *Backup* on the home page writes all maps into one file for Files, iCloud Drive or AirDrop, and reads it back, as it does any
+  PDF saved by Mapmaker. Restoring adds missing maps and updates older ones; it never removes any.
 
 Deleting Expo Go deletes the maps on the phone.
 
@@ -103,20 +107,20 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 
 ## Using it
 
-1. **Add a map.** *+ Add a map*, then *Outdoor* or *Indoor*, then a photo or picture. If the photo
-   is at an angle or the map is faded, press *Straighten or restore colours* before adding it.
-2. **Find the walkways** (outdoor; opens by itself). Tap a walkway. Tap another if some were
-   missed, *Undo* a tap that picked up something else, or use *More* / *Less*. Tidy by hand if needed: tap to add
-   points, tap a point to continue from it, tap a line to add a junction.
-3. **Calibrate.**
-   - Quickest outdoors: place one pin (tap where you are standing, *I'm standing here*), then
-     *Align: footpaths* (or *Align: NParks* in Singapore), check the purple lines, *Use this*.
+1. **Picture.** *+ Add a map*, then *Outdoor* or *Indoor*, then one or many pictures.
+2. **Clean up.** Straighten if it was taken at an angle. Reflections go, the paper turns white, and so does everything
+   around the plan. Several floors on one sheet: *Several floors here*, then tap each.
+3. **Name and folder.** For a building, its name and the floor; the rest is filled in. *Choose myself* to override.
+4. **Place it on the world.**
+   - Outdoors: put one pin where you are standing. The roads are matched by themselves; check the purple lines, *Use this*.
+     If the photo was at an angle and no match is found, *Straighten by the roads*.
    - By hand: two or more pins, far apart. Stand on each spot or paste its coordinates
-     (long-press the spot in a maps app to copy them). 2 or 3 pins rotate, scale and shift the
-     picture; 4 or more also correct stretch and skew.
-   - Indoors: *Fit to building here*, or *Find by name*.
-   - The panel shows the scale and the pin error, so you can see whether the fit is good.
-4. **Navigate.** Your dot and facing cone appear on the picture. Tap a destination and press
+     (long-press the spot in a maps app to copy them).
+   - Indoors: the building is looked up by name, or *Fit to building here*.
+5. **Paths** (optional). Only needed for routes. Tap a walkway; *Undo*, *More* and *Less* adjust. Skip it for floor plans.
+6. **Finish.** Says what the map can do, and what is still missing.
+
+Then **open the map.** Your dot and facing cone appear on the picture. Tap a destination and press
    *Route here* for a route.
 
 ## What to know before testing on phones
@@ -124,7 +128,7 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 - **GPS is poor indoors.** For floor plans, expect the dot to drift or jump. *I'm here*
   (tap the map, choose it) places you by hand and routing works from there. Real indoor
   positioning needs Wi-Fi/BLE beacons or similar and is not in this version.
-- **One picture is one level.** Multi-storey buildings are separate maps for now; there is
+- **One map is one level.** Floors are separate maps in one folder with a switch between them; there is
   no routing between floors.
 - **Calibration quality is the accuracy ceiling.** GPS is good to about 5 m outdoors, so pins
   20 m apart give a shaky fit; pins 200 m apart, or an OpenStreetMap alignment, give a steady one.
@@ -138,13 +142,13 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
   model, which this version does not use.
 - **Alignment needs OpenStreetMap coverage** and an internet connection, and looks up to 6 km around
   your pins.
-- **Picture processing runs in JavaScript.** Straightening a large photo can take several seconds on a
-  phone; pictures are reduced to 1400 px on the long side when straightened or restored.
+- **Picture processing runs in JavaScript.** Cleaning a 3-megapixel picture took 5.5 s and writing its PDF 4 s in the phone's
+  JavaScript engine on a computer; a phone may be slower or faster. Straightening by the roads takes minutes.
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Not yet run on a physical device.** The logic is unit-tested (85 tests, including detection on
-  a mossy, faded test map and alignment from one rough pin) and every flow has been driven in
+- **Little tested on phones.** The logic is unit-tested (115 tests, including detection on
+  a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
-  the compass, and speed of the picture processing on a phone still need a device.
+  the compass, and speed of the picture processing still need checking on a phone.
 
 ## Code map
 
@@ -165,10 +169,15 @@ src/lib/                     pure logic, no React (unit-tested)
   polyline.ts                progress along a route
   footprint.ts               floor plan <-> building outline, building search by name
   levels.ts                  which maps lie inside which
-  library.ts                 search and folders on the home page
+  library.ts                 search, nested folders, floor names, automatic filing
+  clean.ts, plan.ts          reflections out, paper to white; finding the plan and whitening the rest
+  square.ts                  straightening by real roads
+  pdf.ts                     maps to PDF and back
+  pcn.ts, pcnData.ts         where the park connectors run (NParks, Singapore Open Data Licence)
 src/imageio.ts               picture pixels in and out (expo-image-manipulator + jpeg-js)
 src/components/MapCanvas.tsx pan / pinch / tap picture with an SVG overlay
-src/screens/                 LibraryScreen (home), AddMapScreen (indoor/outdoor, guided capture), PrepareScreen (straighten, restore), MapScreen
+src/steps.tsx                the numbered steps and their dropdown
+src/screens/                 LibraryScreen (home), MakeScreen (the steps: AddMap, Clean, Floors, Details, Done), PrepareScreen (straighten), MapScreen (place, paths, use)
 src/hooks/useLocation.ts     smoothed GPS + facing direction
 src/store.ts                 maps saved to AsyncStorage, images to the document directory
 ```

@@ -6,9 +6,13 @@ import * as Sharing from 'expo-sharing';
 import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 
-import { Backup, parseBackup } from './lib/backup';
+import { loadPixels, savePixels } from './imageio';
+import { Backup, parseBackup, portable } from './lib/backup';
+import { floorOrder, pathTo, within } from './lib/library';
+import { OSM_CREDIT, SG_CREDIT } from './lib/osm';
+import { looksLikePdf, readPdf, writePdf } from './lib/pdf';
 import type { MapDoc } from './lib/types';
-import { current, onChange, readPicture, restore } from './store';
+import { current, imageUri, newId, onChange, readPicture, restore } from './store';
 
 /**
  * Copies of the maps outside the app. Run from the computer (`npx expo start`), every map is copied there by itself
@@ -22,9 +26,8 @@ async function pack(maps: MapDoc[]): Promise<{ backup: Backup; missing: string[]
     const p = await readPicture(m);
     if (p) pictures[m.id] = p; else missing.push(m.name);
   }
-  const used = new Set(maps.map((m) => m.folder));
-  const folders = current().folders.filter((f) => maps.length !== 1 || used.has(f.id));
-  return { backup: { app: 'mapmaker', version: 1, savedAt: Date.now(), folders, maps, pictures }, missing };
+  const all = current().folders, folders = maps.length === 1 ? pathTo(all, maps[0].folder) : all;
+  return { backup: { app: 'mapmaker', version: 1, savedAt: Date.now(), folders, maps: maps.map(portable), pictures }, missing };
 }
 
 /** Everything into one file, handed to the share sheet (Files, iCloud Drive, AirDrop, mail...). */
@@ -32,27 +35,64 @@ export async function backUp(): Promise<{ missing: string[] }> {
   const { backup, missing } = await pack(current().maps);
   const d = new Date(), two = (n: number) => String(n).padStart(2, '0');
   const name = `Mapmaker maps ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}${two(d.getMinutes())}.json`;
-  const text = JSON.stringify(backup);
+  await hand(name, JSON.stringify(backup), 'application/json', 'public.json', 'Save the backup');
+  return { missing };
+}
+
+/** Hands a finished file to the share sheet (or downloads it, in a browser). */
+async function hand(name: string, content: string | Uint8Array, mimeType: string, UTI: string, dialogTitle: string) {
   if (Platform.OS === 'web') {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    a.href = URL.createObjectURL(new Blob([content as BlobPart], { type: mimeType }));
     a.download = name;
     a.click();
-  } else {
-    const file = new File(Paths.cache, name);
-    await file.write(text);
-    await Sharing.shareAsync(file.uri, { mimeType: 'application/json', UTI: 'public.json', dialogTitle: 'Save the backup' });
+    return;
   }
-  return { missing };
+  const file = new File(Paths.cache, name);
+  if (file.exists) file.delete();
+  await file.write(content);
+  await Sharing.shareAsync(file.uri, { mimeType, UTI, dialogTitle });
+}
+
+const fileName = (t: string) => t.replace(/[^\p{L}\p{N} ._()-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Map';
+
+/** What must be said under a map: where its placement comes from, and how far that can be trusted. */
+export function creditFor(m: MapDoc): string {
+  const said: string[] = [];
+  if (m.osm?.length || m.roads) said.push(OSM_CREDIT);
+  if (m.controlPoints.length && m.edges.length && m.osm?.length && m.kind === 'outdoor') said.push(SG_CREDIT);
+  if (m.kind === 'floorplan' && m.osm?.length) said.push('Building outline: ground level only');
+  return said.join('. ');
+}
+
+/** Maps as one PDF, a page each. `title` names the file. */
+export async function savePdf(maps: MapDoc[], title: string): Promise<void> {
+  const pages = [];
+  for (const map of maps) pages.push({ map: portable(map), raster: (await loadPixels(imageUri(map), map.width, map.height, 2400, 1)).raster });
+  const all = current().folders, used = new Set(maps.flatMap((m) => pathTo(all, m.folder).map((f) => f.id)));
+  const bytes = writePdf(pages, current().maps, { app: 'mapmaker', version: 1, savedAt: Date.now(), folders: all.filter((f) => used.has(f.id)), maps: maps.map(portable) }, creditFor, title);
+  await hand(`${fileName(title)}.pdf`, bytes, 'application/pdf', 'com.adobe.pdf', 'Save the PDF');
+}
+
+/** Everything in a folder and the folders in it, as one PDF. */
+export function mapsUnder(folder: string): MapDoc[] {
+  const ids = within(current().folders, folder);
+  const at = (m: MapDoc) => pathTo(current().folders, m.folder).map((f) => f.name).join('/');
+  return current().maps.filter((m) => m.folder && ids.has(m.folder) && !m.making)
+    .sort((a, b) => at(a).localeCompare(at(b)) || floorOrder(a.floor) - floorOrder(b.floor) || a.name.localeCompare(b.name, undefined, { numeric: true }));
 }
 
 /** Null if the person changed their mind. */
 export async function restoreFromFile(): Promise<{ added: number; updated: number } | null> {
-  const r = await DocumentPicker.getDocumentAsync({ type: Platform.OS === 'web' ? 'application/json' : '*/*', copyToCacheDirectory: true });
+  const r = await DocumentPicker.getDocumentAsync({ type: Platform.OS === 'web' ? ['application/json', 'application/pdf'] : '*/*', copyToCacheDirectory: true });
   if (r.canceled) return null;
   const a = r.assets[0];
-  const text = Platform.OS === 'web' ? await a.file!.text() : await new File(a.uri).text();
-  return restore(parseBackup(text));
+  const bytes = Platform.OS === 'web' ? new Uint8Array(await a.file!.arrayBuffer()) : await new File(a.uri).bytes();
+  if (!looksLikePdf(bytes)) return restore(parseBackup(Platform.OS === 'web' ? await a.file!.text() : await new File(a.uri).text()));
+  const { backup, pictures } = readPdf(bytes), ready = new Map<string, string>();
+  for (const [id, raster] of pictures) ready.set(id, await savePixels(raster, newId(), 96));
+  // The page holds the picture at up to a certain size: pins and paths count in the original's pixels, so its size stays as it was.
+  return restore(backup, ready);
 }
 
 // --- the copy on the computer -------------------------------------------------------------------------------------

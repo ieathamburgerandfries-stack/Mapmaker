@@ -16,36 +16,36 @@ import { Circle, G, Line, Path, Polygon, Polyline, Text as SvgText } from 'react
 
 import { BorrowPin } from '../components/BorrowPin';
 import { MapCanvas, MapCanvasHandle } from '../components/MapCanvas';
-import { loadPixels } from '../imageio';
+import { loadPixels, savePixels } from '../imageio';
 import { alignToOsm, Alignment, crossCheck, enoughToAlign } from '../lib/align';
 import { averageFixes, Fix } from '../lib/filter';
-import { Building, Exit, fetchBuilding, findExits, findBuildings, fitOutline, NamedBuilding, OutlineFit } from '../lib/footprint';
+import { Building, Exit, fetchBuilding, findExits, findBuildings, fitOutline, NamedBuilding, OutlineFit, Stretch, stretchToOutline } from '../lib/footprint';
+import { cleanPrint } from '../lib/clean';
+import { applyH, invertH, warp } from '../lib/homography';
+import { floorTitle, isGround } from '../lib/library';
+import { squareByRoads } from '../lib/square';
+import { CLEAN } from '../steps';
 import { fetchFootpaths, fetchNParks, fetchRoads, inSingapore, OSM_CREDIT, SG_CREDIT } from '../lib/osm';
 import { buildingOutline, detectWalkways, findYouAreHere, keepInside, lightLines, palette, Raster, RGB, sampleColour } from '../lib/raster';
 import { useLocation } from '../hooks/useLocation';
 import { compassPoint, formatDistance, formatWalkTime, haversine, parseLatLng } from '../lib/geo';
 import { bearingOnPicture, controlSpread, fitGeoRef, withTies, geoToPx, pxToGeo } from '../lib/georef';
 import { placeByRoads, RoadFit } from '../lib/junctions';
-import { betweenFloors, covers, floorsOf, levels, Neighbour, placed, refOf } from '../lib/levels';
+import { covers, floorsOf, levels, Neighbour, placed, refOf, sameHouse, toOtherFloor } from '../lib/levels';
 import { dist, progressAlong } from '../lib/polyline';
 import { findRoute, Route, snapToNetwork } from '../lib/routing';
 import type { ControlPoint, LatLng, MapDoc, Px } from '../lib/types';
-import { imageUri, newId, updateMap, useMaps } from '../store';
+import { fileUri, imageUri, newId, setPicture, updateMap, useMaps } from '../store';
 import { Button, colors, confirm, notify } from '../ui';
 
 type Mode = 'navigate' | 'calibrate' | 'paths';
-const MODES: { id: Mode; label: string }[] = [
-  { id: 'navigate', label: 'Navigate' },
-  { id: 'calibrate', label: 'Calibrate' },
-  { id: 'paths', label: 'Paths' }, // optional: only for routes and snapping
-];
 
 /** Finger-sized hit radius, in screen pixels. */
 const HIT = 22;
 const pts = (a: Px[]) => a.map((p) => `${p.x},${p.y}`).join(' ');
 
-/** "Marina Bay: Platform" -> "Platform": the building's name is on screen already. */
-const floorName = (f: MapDoc) => f.name.split(': ').pop() ?? f.name;
+/** On the floor buttons: the building's name is on screen already. */
+const floorName = (f: MapDoc) => (f.floor ? floorTitle(f.floor) : f.name.split(': ').pop() ?? f.name);
 
 /** What carries over when stepping between maps of the same place: where to look, where to go, where the user said they are. */
 export type Arrival = {
@@ -55,11 +55,13 @@ export type Arrival = {
 };
 
 /**
- * One map: use it (Navigate) or improve it (Calibrate, Paths). `fresh` is set for a map that has just been
- * added: the scan that suits its kind then starts by itself.
+ * One map. `use` shows it: where the user is, and routes. The other two are steps in making it, under the step bar:
+ * `place` puts it on the world (starting by itself on a map that is not placed yet) and `paths` traces the walkways.
  */
-export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
-  map: MapDoc; fresh: boolean; arrive?: Arrival; onBack: () => void; onSwitch: (id: string, arrive: Arrival) => void;
+export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onEdit, onStep }: {
+  map: MapDoc; job: 'use' | 'place' | 'paths'; bar?: React.ReactNode; arrive?: Arrival; onBack: () => void; onSwitch: (id: string, arrive: Arrival) => void;
+  /** Making: on to the next step. */ onNext?: () => void; onStep?: (n: number) => void;
+  /** Using: change something about this map. */ onEdit?: () => void;
 }) {
   const indoor = map.kind === 'floorplan';
   const insets = useSafeAreaInsets();
@@ -67,7 +69,10 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
   const { maps } = useMaps();
   const canvas = useRef<MapCanvasHandle>(null);
   const loc = useLocation();
-  const [mode, setMode] = useState<Mode>(fresh ? 'calibrate' : 'navigate');
+  const mode: Mode = job === 'place' ? 'calibrate' : job === 'paths' ? 'paths' : 'navigate';
+  /** What went wrong, and how to do it again. */
+  const [trouble, setTrouble] = useState<{ title: string; why: string; again?: () => void; harder?: boolean } | null>(null);
+  const [byHand, setByHand] = useState(false); // showing every tool for placing by hand
 
   // Navigate
   const [tapped, setTapped] = useState<Px | null>(null);
@@ -86,7 +91,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
   // Calibrate
   const [pending, setPending] = useState<Px | null>(null);
   const [coordText, setCoordText] = useState('');
-  const [exits, setExits] = useState<{ station: string; list?: Exit[]; open: boolean }>(() => ({ station: map.name.split(': ')[0], open: false })); // a station's exits, as pins
+  const [exits, setExits] = useState<{ station: string; list?: Exit[]; open: boolean }>(() => ({ station: map.building ?? map.name.split(': ')[0], open: false })); // a station's exits, as pins
   const [borrowing, setBorrowing] = useState(false); // taking a pin's position from another map
   const [averaging, setAveraging] = useState(0); // seconds left while averaging GPS for a pin
   const fixes = useRef<Fix[]>([]);
@@ -96,7 +101,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
   const [lengthText, setLengthText] = useState('');
   const [swatches, setSwatches] = useState<RGB[]>([]);
   const [naming, setNaming] = useState<{ text: string; found?: NamedBuilding[] } | null>(null); // searching for a building by name
-  const [bfit, setBfit] = useState<{ fits: OutlineFit[]; at: number; ring: LatLng[]; name?: string }>({ fits: [], at: 0, ring: [] });
+  const [bfit, setBfit] = useState<{ fits: OutlineFit[]; at: number; ring: LatLng[]; name?: string; stretch?: Stretch | null }>({ fits: [], at: 0, ring: [] });
   const [dashed, setDashed] = useState(false); // the line being detected is dashed or dotted
   // Detected stretches with no real path under them (indices into map.edges), after a cross-check.
   const [doubt, setDoubt] = useState<number[] | null>(null);
@@ -155,7 +160,9 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
 
   // ---- Other maps of the same place, closer up or further out ------------
   const { closer, wider } = useMemo(() => levels(map, maps), [map, maps]);
-  const lenders = useMemo(() => maps.filter((m) => m.id !== map.id).map((m) => placed(m, maps)).filter((n) => !!n), [maps, map.id]);
+  // Other floors of this building first: their lifts stand on the very same spots.
+  const lenders = useMemo(() => maps.filter((m) => m.id !== map.id).map((m) => placed(m, maps)).filter((n) => !!n).sort((a, b) => Number(sameHouse(map, b.map)) - Number(sameHouse(map, a.map))), [maps, map]);
+  const twin = lenders[0] && sameHouse(map, lenders[0].map) ? lenders[0].map : undefined;
   const hereGeo: LatLng | null = manualPx && georef ? pxToGeo(georef, manualPx) : loc.coords;
   const inside = hereGeo ? closer.find((n) => covers(n, hereGeo)) : undefined; // the closest look at where the user is
   function step(n: Neighbour, isCloser: boolean) {
@@ -172,7 +179,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
 
   const floors = useMemo(() => floorsOf(map, maps), [map, maps]);
   function toFloor(f: MapDoc) {
-    const to = betweenFloors(map, f);
+    const to = toOtherFloor(map, f, maps);
     if (f.id === map.id || !to) return;
     const seen = canvas.current?.center() ?? { x: map.width / 2, y: map.height / 2 };
     onSwitch(f.id, { closer: false, floor: { look: to(userPx && !offMap ? userPx : seen), hand: manualPx ? to(manualPx) : undefined } });
@@ -219,7 +226,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
     if (!userPx) {
       return notify(
         'Where are you?',
-        'Mapmaker does not know your position on this map yet. Calibrate the map, or tap where you are and choose "I\'m here".',
+        'Mapmaker does not know your position on this map yet. Place the map (Edit), or tap where you are and choose "I\'m here".',
       );
     }
     setNav({ from: userPx, dest });
@@ -232,6 +239,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
     if (mode === 'navigate') return setTapped(p);
     if (mode === 'calibrate') {
       if (candidate || averaging) return;
+      setTrouble(null);
       if (tool) {
         const ptsNow = [...tool.pts, p].slice(-2);
         if (tool.kind === 'north' && ptsNow.length === 2) {
@@ -291,7 +299,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
     setPending(null);
     setCoordText('');
     // The first pin on a sign is usually all that the roads need.
-    if (!indoor && !map.controlPoints.length) void alignRoads([pin], true);
+    if (!indoor && !map.controlPoints.length) void alignRoads([pin]);
   }
 
   // Standing on the spot: average several seconds of GPS, weighted by accuracy, for a better pin.
@@ -351,8 +359,10 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
       pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
       const { raster, scale } = pixels.current;
       const outline = buildingOutline(lightLines(raster));
-      if (!outline) return notify('No walls found', 'No connected wall lines stood out on this picture. A closer, sharper photo may help.');
-      edit((m) => ({ ...m, outline: outline.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale })) }));
+      if (!outline) return void setTrouble({ title: 'No walls found', why: 'No connected wall lines stood out on this picture. Cleaning it up again (step 2) or a sharper photo may help. You can also place it by hand.', again: () => void placeIndoor() });
+      const found = outline.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale }));
+      edit((m) => ({ ...m, outline: found }));
+      return found;
     } catch (e) {
       notify('Could not read the picture', String((e as Error)?.message ?? e));
     } finally {
@@ -365,34 +375,39 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
    * the plan's outline on its real footprint. Symmetrical buildings fit more than one way round,
    * so repeated presses step through the candidates.
    */
-  async function fitToBuilding(chosen?: Building) {
-    if (!map.outline) return;
+  async function fitToBuilding(chosen?: Building, outline = map.outline) {
+    if (!outline) return;
     let b: Building | null | undefined = chosen;
     if (!b) {
       const at = map.takenAt ?? map.controlPoints[0]?.geo ?? (loc.coords ? { lat: loc.coords.lat, lng: loc.coords.lng } : null);
-      if (!at) return setNaming({ text: '' }); // no location to go by: ask for the name instead
+      if (!at) return setNaming({ text: map.building ?? '' }); // no location to go by: ask for the name instead
       setBusy('Looking up the building on OpenStreetMap…');
       try {
         b = await fetchBuilding(at);
       } catch (e) {
-        return notify('Could not look up the building', String((e as Error)?.message ?? e));
+        return setTrouble({ title: 'Could not look up the building', why: String((e as Error)?.message ?? e), again: () => void fitToBuilding(undefined, outline) });
       } finally {
         setBusy(null);
       }
-      if (!b) return notify('No building found', 'OpenStreetMap has no building outline within 150 m of that spot. Try searching by name.');
+      if (!b) { setTrouble({ title: 'No building found', why: 'OpenStreetMap has no building outline within 150 m of that spot. Try searching by name.' }); return setNaming({ text: map.building ?? '' }); }
     }
     setNaming(null);
-    showFit({ fits: fitOutline(map.outline, b.ring, map.width, map.height), at: 0, ring: b.ring, name: b.name });
+    if (b.name && !map.building) edit((m) => ({ ...m, building: b.name }));
+    showFit({ fits: fitOutline(outline, b.ring, map.width, map.height), at: 0, ring: b.ring, name: b.name }, outline);
   }
 
   /** Previews one way of laying the plan on its building. */
-  function showFit(cur: typeof bfit) {
-    setBfit(cur);
+  function showFit(cur: typeof bfit, outline = map.outline) {
     const f = cur.fits[cur.at];
-    if (!f) return notify('Could not fit', 'The plan outline and the building outline could not be laid on each other.');
+    // Only the ground floor meets the outline on the map, so only its walls are pulled onto it.
+    const stretch = f && outline && isGround(map.floor) ? stretchToOutline(outline, cur.ring, f.ref, map.width, map.height) : null;
+    const bent = stretch && withTies(stretch.pins, stretch.reach, stretch.noise);
+    setBfit({ ...cur, stretch: bent ? stretch : null });
+    if (!f) return setTrouble({ title: 'Could not fit', why: 'The plan’s outline and the building’s outline could not be laid on each other. The plan may show only part of the building.' });
+    setTrouble(null);
     setPending(null);
     setCandidate({
-      alignment: { controlPoints: f.controlPoints, ref: f.ref, match: f.match, meanError: 0 },
+      alignment: { controlPoints: f.controlPoints, ref: bent || f.ref, match: f.match, meanError: 0 },
       osm: [cur.ring],
       credit: OSM_CREDIT,
     });
@@ -404,14 +419,14 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
     try {
       const near = map.takenAt ?? (loc.coords ? { lat: loc.coords.lat, lng: loc.coords.lng } : null);
       setNaming({ text: naming.text, found: await findBuildings(naming.text.trim(), near) });
+      setTrouble(null);
     } catch (e) {
-      notify('Could not search', String((e as Error)?.message ?? e));
+      setTrouble({ title: 'Could not search', why: String((e as Error)?.message ?? e), again: () => void searchBuilding() });
     } finally {
       setBusy(null);
     }
   }
 
-  /** Signs: finds the red "You are here" label and proposes the spot it points to as a pin. */
   /**
    * The sign's own "You are here" is a pin for free: the spot on the picture is found by its red
    * label, and where that is in the world is where the photo was taken. If the photo did not record
@@ -422,7 +437,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
     try {
       const { raster, scale } = await loadPixels(imageUri(map), map.width, map.height, 1600); // the pointer is thin: needs detail
       const hit = findYouAreHere(raster);
-      if (!hit) return void (quiet || notify('Not found', 'No red "You are here" label was found. Zoom in and tap the spot yourself.'));
+      if (!hit) return void setTrouble({ title: 'No “You are here” found', why: 'No red “You are here” label stood out. Zoom in and tap that spot yourself, or any spot you can point to in real life.', again: () => void placeNew() });
       const at = { x: hit.tip.x * scale, y: hit.tip.y * scale };
       canvas.current?.centerOn(at, 3);
       if (map.takenAt) {
@@ -433,7 +448,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
       setCoordText('');
       setPending(at);
     } catch (e) {
-      if (!quiet) notify('Could not read the picture', String((e as Error)?.message ?? e));
+      setTrouble({ title: 'Could not read the picture', why: String((e as Error)?.message ?? e), again: () => void findMarker(quiet) });
     } finally {
       setBusy(null);
     }
@@ -453,8 +468,31 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
 
   /** A new sign: its "You are here" gives a pin for free, and from that one pin the roads do the rest. */
   async function placeNew() {
+    setTrouble(null);
     const pin = await findMarker(true);
-    if (pin) await alignRoads([pin], true);
+    if (pin) await alignRoads([pin]);
+  }
+
+  /** A new floor plan: its walls give an outline, and its building, by name or by where the photo was taken, the real one. */
+  async function placeIndoor() {
+    setTrouble(null);
+    const outline = await findOutline();
+    if (!outline) return;
+    // On another floor's lifts it can be placed better than on an outline that is not this floor's.
+    if (twin && !isGround(map.floor)) return;
+    // A station's outline on the map is not the shape of its platforms or concourse. Its exits are what the two share.
+    if (/\b(mrt|lrt|station|interchange)\b/i.test(map.building ?? '')) return;
+    if (!map.building) return void fitToBuilding(undefined, outline);
+    setBusy('Looking up the building on OpenStreetMap…');
+    try {
+      const near = map.takenAt ?? (loc.coords ? { lat: loc.coords.lat, lng: loc.coords.lng } : null), found = await findBuildings(map.building, near);
+      if (found.length === 1) await fitToBuilding(found[0], outline);
+      else setNaming({ text: map.building, found });
+    } catch (e) {
+      setTrouble({ title: 'Could not search', why: String((e as Error)?.message ?? e), again: () => void placeIndoor() });
+    } finally {
+      setBusy(null);
+    }
   }
 
   async function searchExits() {
@@ -473,35 +511,74 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
   // ---- Alignment with real roads -------------------------------------------
   /**
    * Lays the real streets over the drawn ones and keeps every junction that settles as a pin. One rough pin is
-   * enough to start from. `quiet`: run by itself on a new map, so silence rather than a complaint if it fails.
+   * enough to start from. `harder`: the photo may be tilted, so the ways it may have been held are tried as well, and
+   * the picture is straightened to match. That takes a while.
    */
-  async function alignRoads(pins = map.controlPoints, quiet = false) {
+  async function alignRoads(pins = map.controlPoints, harder = false) {
     if (!pins.length) return;
+    setTrouble(null);
     setBusy('Fetching roads from OpenStreetMap…');
     try {
       const known = savedRef ?? fitGeoRef(pins, hints);
       const centre = known ? pxToGeo(known, { x: map.width / 2, y: map.height / 2 }) : pins[0].geo;
       const radius = known ? Math.min(9000, Math.max(500, 0.62 * diag * known.metersPerPx)) : 3500;
       const lines = await fetchRoads(centre, radius);
-      if (!lines.length) return quiet ? undefined : notify('No roads here', 'OpenStreetMap has no streets around your pins.');
-      setBusy('Matching the roads and their junctions…');
+      if (!lines.length) return setTrouble({ title: 'No roads here', why: 'OpenStreetMap has no streets around your pins. Is the pin in the right place?', again: () => void alignRoads(pins) });
+      setBusy(harder ? 'Straightening by the roads. This can take several minutes; keep the app open…' : 'Matching the roads and their junctions…');
       await new Promise((r) => setTimeout(r, 50)); // let the message paint before the heavy search
-      const { raster, scale } = await loadPixels(imageUri(map), map.width, map.height, 1000);
-      const fit = placeByRoads(raster, scale, lines, known, known ? null : pins[0], (p, north, metersPerPx) => fitGeoRef([p], { north, metersPerPx }), (p) => fitGeoRef(p), withTies, undefined, map.north);
-      if (!fit) return quiet ? undefined : notify('No convincing match', 'The roads on this picture could not be matched to real ones with confidence, so nothing was changed. It needs a few clearly drawn grey roads. Two pins, or the north arrow and scale bar, also help.');
+      // Roads show best before the paper was made white.
+      const views = [...new Set([map.plain, map.image].filter((v) => !!v))] as string[];
+      let fit: RoadFit | null = null;
+      for (const v of views) {
+        const { raster, scale } = await loadPixels(fileUri(v), map.width, map.height, 1000);
+        if (harder) {
+          const breathe = () => new Promise<void>((r) => setTimeout(r, 0));
+          const sq = await squareByRoads(raster, scale, lines, pins[0], known, map.source?.lens, map.north, breathe);
+          if (sq?.h) return await straightenTo(sq.h, sq.w, sq.h2, pins, sq.fit, lines);
+          fit = sq?.fit ?? null;
+        } else fit = placeByRoads(raster, scale, lines, known, known ? null : pins[0], (p, north, metersPerPx) => fitGeoRef([p], { north, metersPerPx }), (p) => fitGeoRef(p), withTies, undefined, map.north);
+        if (fit) break;
+      }
+      if (!fit) {
+        return setTrouble({
+          title: 'No convincing match', harder: !harder, again: () => void alignRoads(pins),
+          why: `The roads on this picture could not be matched to real ones with confidence, so nothing was changed. It takes a few clearly drawn grey roads${harder ? '. Straighten it by hand in step 2, or add a second pin' : ' and a picture seen fairly straight on. If it was taken at an angle, let the roads straighten it: that takes a few minutes'}.`,
+        });
+      }
       setPending(null);
       setCandidate({ alignment: { controlPoints: pins, ref: fit.ref, match: fit.match, meanError: 0 }, osm: lines, credit: OSM_CREDIT, roads: fit });
     } catch (e) {
-      if (!quiet) notify('Could not match the roads', String((e as Error)?.message ?? e));
+      setTrouble({ title: 'Could not match the roads', why: String((e as Error)?.message ?? e), again: () => void alignRoads(pins, harder) });
     } finally {
       setBusy(null);
     }
   }
 
-  // A map that was just added is scanned straight away (after its first frame is on screen).
+  /** Redraws the picture as if photographed square-on, with everything measured on it, and shows the placement that goes with it. */
+  async function straightenTo(h: number[], w: number, hh: number, pins: ControlPoint[], fit: RoadFit, lines: LatLng[][]) {
+    setBusy('Straightening the picture…');
+    const { raster, scale } = await loadPixels(fileUri(map.plain ?? map.image), map.width, map.height, 2200), W = Math.round(w / scale), H = Math.round(hh / scale);
+    // The same homography between rasters `scale` times smaller.
+    const back = invertH([h[0], h[1], h[2] / scale, h[3], h[4], h[5] / scale, h[6] * scale, h[7] * scale, h[8]]);
+    const redraw = (r: Raster) => { const out = warp(r, back, W, H, false); for (let i = 0; i < out.data.length; i += 4) if (!out.data[i + 3]) out.data[i] = out.data[i + 1] = out.data[i + 2] = out.data[i + 3] = 255; return out; };
+    const flat = redraw(raster);
+    // Never cleaned yet: now that the board is square, it can be.
+    const print = map.plain ? redraw((await loadPixels(imageUri(map), map.width, map.height, 2200)).raster) : cleanPrint(flat);
+    const main = { image: await savePixels(print, newId(), 95), width: W, height: H }, plain = await savePixels(flat, newId()), k = W / w;
+    const move = (p: Px) => { const q = applyH(h, p); return { x: q.x * k, y: q.y * k }; };
+    const moved = pins.map((c) => ({ ...c, px: move(c.px) })), roads = fit.pins.map((c) => ({ ...c, px: { x: c.px.x * k, y: c.px.y * k } }));
+    pixels.current = null;
+    setPicture(map.id, { ...main, plain }, (m) => ({ ...m, controlPoints: moved, roads: undefined, north: undefined, metersPerPx: undefined, nodes: m.nodes.map((n) => ({ ...n, ...move(n) })), outline: m.outline?.map(move) }));
+    const ref = roads.length >= 6 ? withTies(roads, fit.reach * k, fit.noise * k) : fitGeoRef(roads);
+    if (!ref) throw new Error('The straightened picture could not be placed.');
+    setPending(null);
+    setCandidate({ alignment: { controlPoints: moved, ref, match: fit.match, meanError: 0 }, osm: lines, credit: OSM_CREDIT, roads: { ...fit, ref, pins: roads, reach: fit.reach * k, noise: fit.noise * k } });
+  }
+
+  // A map that is not placed yet is scanned straight away (after its first frame is on screen).
   useEffect(() => {
-    if (!fresh) return;
-    const t = setTimeout(() => void (indoor ? findOutline() : placeNew()), 300);
+    if (job !== 'place' || savedRef || map.controlPoints.length) return;
+    const t = setTimeout(() => void (indoor ? placeIndoor() : placeNew()), 300);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -510,7 +587,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
   async function alignWith(source: 'osm' | 'osm-roads' | 'nparks') {
     const pins = map.controlPoints;
     if (!enoughToAlign(map, map.width, map.height)) {
-      return notify('Find more walkways first', 'Too little of the path network has been found to line this map up reliably. Under Paths, tap more walkways or add another colour (roads count too).');
+      return notify('Find more walkways first', 'Too little of the path network has been found to line this map up reliably. In step 5, tap more walkways or add another colour (roads count too).');
     }
     setBusy(source === 'nparks' ? 'Fetching paths from NParks (27 MB)…' : 'Fetching paths from OpenStreetMap…');
     try {
@@ -663,7 +740,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
       : loc.status === 'unavailable'
         ? 'Location is not available on this device. Tap where you are and choose "I\'m here".'
         : !georef
-          ? 'Not placed on the world yet: Calibrate does that.'
+          ? job === 'use' ? 'Not placed on the world yet. Edit does that.' : 'Not placed on the world yet.'
           : !loc.coords
             ? 'Waiting for GPS…'
             : offMap
@@ -701,7 +778,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
           <Text style={s.hint}>
             {mPerPx
               ? `${formatDistance(progress.along * mPerPx)} of ${formatDistance(progress.total * mPerPx)} walked`
-              : 'Calibrate the map to see distances'}
+              : 'Place the map to see distances'}
             {route.viaNetwork ? '' : ' · straight line, no drawn path connects these points'}
           </Text>
         </View>
@@ -718,12 +795,24 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
         <Text style={s.hint}>GPS is usually weak indoors. If the dot drifts, tap where you are and choose &quot;I&apos;m here&quot;.</Text>
       )}
       {!map.edges.length && (
-        <Text style={s.hint}>Want routes? Trace the walkways under Paths. Your position works without them.</Text>
+        <Text style={s.hint}>Want routes? Trace the walkways: Edit, step 5. Your position works without them.</Text>
       )}
     </>
   );
 
   const spread = controlSpread(map.controlPoints);
+  const troubleCard = trouble && !busy && (
+    <>
+      <Text style={s.panelTitle}>{trouble.title}</Text>
+      <Text style={[s.hint, { marginBottom: 8 }]}>{trouble.why}</Text>
+      <View style={s.grow}>
+        {trouble.harder && <Button label="Straighten by the roads" kind="primary" style={s.wide} onPress={() => void alignRoads(map.controlPoints, true)} />}
+        {trouble.again && <Button label="Try again" kind={trouble.harder ? 'plain' : 'primary'} style={s.wide} onPress={trouble.again} />}
+        {onStep && <Button label="Redo the clean-up" style={s.wide} onPress={() => onStep(CLEAN)} />}
+        <Button label="Do it by hand" style={s.wide} onPress={() => { setTrouble(null); setByHand(true); }} />
+      </View>
+    </>
+  );
   const calibratePanel = candidate ? (
     <>
       <Text style={s.panelTitle}>
@@ -735,7 +824,8 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
       </Text>
       <Text style={s.hint}>
         {candidate.osm[0] === bfit.ring
-          ? `The purple line is the real building. If it sits on the plan's outer walls and the entrances are on the right sides, use it. ${
+          ? `The purple line is the real building${bfit.stretch ? `, and the walls have been stretched onto it (by ${bfit.stretch.meters.toFixed(1)} m typically)` : ''}. If the entrances are on the right sides, use it. ${
+              isGround(map.floor) ? '' : `OpenStreetMap only has the outline at ground level, so ${map.floor ? floorTitle(map.floor) : 'this floor'} may not match it exactly and is not stretched. `}${
               bfit.fits.length > 1 ? `Showing way ${bfit.at + 1} of ${bfit.fits.length} to turn it. ` : ''}`
           : candidate.roads
             ? 'The purple lines are real roads. If they lie on the drawn ones, use it. '
@@ -747,9 +837,11 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
           onPress={() => {
             // Roads leave the pins alone: they are what found the roads, and can do so again.
             const roads = candidate.roads && { pins: candidate.roads.pins, reach: candidate.roads.reach, noise: candidate.roads.noise };
-            edit((m) => (roads ? { ...m, roads, osm: candidate.osm } : { ...m, controlPoints: candidate.alignment.controlPoints, roads: undefined, osm: candidate.osm }));
+            const walls = candidate.osm[0] === bfit.ring && bfit.stretch ? { pins: bfit.stretch.pins, reach: bfit.stretch.reach, noise: bfit.stretch.noise } : undefined;
+            edit((m) => (walls ? { ...m, controlPoints: candidate.alignment.controlPoints, roads: walls, osm: candidate.osm } : roads ? { ...m, roads, osm: candidate.osm } : { ...m, controlPoints: candidate.alignment.controlPoints, roads: undefined, osm: candidate.osm }));
             setTool(null);
             setCandidate(null);
+            onNext?.(); // placed: on to the paths, not back to the start of this step
           }} />
         {bfit.fits.length > 1 && candidate.osm[0] === bfit.ring && (
           <Button label="Turn it" style={{ flex: 1 }} onPress={() => showFit({ ...bfit, at: (bfit.at + 1) % bfit.fits.length })} />
@@ -808,7 +900,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
         <Button label="Cancel" onPress={() => setTool(null)} />
       </View>
     </>
-  ) : naming ? (
+  ) : trouble && !naming && !pending ? troubleCard : naming ? (
     <>
       <Text style={s.panelTitle}>Which building is this?</Text>
       <View style={s.row}>
@@ -883,7 +975,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
     <>
       <Text style={s.panelTitle}>
         {georef
-          ? `Calibrated · 1 px ≈ ${georef.metersPerPx.toFixed(2)} m · pin error ±${georef.rmsMeters.toFixed(1)} m`
+          ? 'Placed on the world'
           : map.outline && !map.controlPoints.length
             ? 'Walls found. Now place the plan'
           : map.controlPoints.length < 2
@@ -891,21 +983,27 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
             : 'Pins are too close together'}
       </Text>
       <Text style={s.hint}>
-        {indoor
-          ? floors.length > 1 && !georef
+        {georef
+          ? `Go on, or improve it below. One pixel is about ${georef.metersPerPx.toFixed(2)} m${map.roads && indoor ? '; walls stretched onto the outline' : ''}.${indoor && map.osm?.length ? ' OpenStreetMap only has the building’s outline at ground level.' : ''}`
+          : indoor
+          ? twin
+            ? `${twin.name} is already placed. Tap a lift or stair here, then “Point at it on another map” and tap the same one there. Two of them, far apart, place this floor.`
+            : floors.length > 1
             ? 'For a station, tap two exits on this plan and pick them by name: far apart is best. The other floors follow. For an ordinary building, fit the plan to its outline instead.'
             : 'Find the walls, then fit the plan to its building. Or tap two spots on the plan you can find in real life and stand on each.'
           : 'On a sign, start with the "You are here" marker. Otherwise tap a spot you can find in real life. Two pins far apart are enough; four or more, spread out, correct a distorted drawing.'}
         {georef && map.controlPoints.length > 1 && spread < 50 ? ` Your pins are only ${Math.round(spread)} m apart: spread them out for a steadier fit.` : ''}
       </Text>
+      {!byHand && !!georef && !busy && <Button label="Improve it, or place it again" style={{ marginTop: 8 }} onPress={() => setByHand(true)} />}
+      {(byHand || !georef) && <>
       {indoor ? (
         <>
           <Button label={map.outline ? 'Find the walls again' : 'Find the walls'} kind={map.outline ? 'plain' : 'primary'}
             style={{ marginTop: 8 }} disabled={!!busy} onPress={findOutline} />
           {map.outline && (
-            <View style={[s.row, { marginTop: 8 }]}>
-              <Button label="Fit to building here" kind="primary" style={{ flex: 1 }} disabled={!!busy} onPress={() => fitToBuilding()} />
-              <Button label="Find by name" style={{ flex: 1 }} disabled={!!busy} onPress={() => { setPending(null); setNaming({ text: '' }); }} />
+            <View style={[s.grow, { marginTop: 8 }]}>
+              <Button label="Fit to building here" kind={twin && !isGround(map.floor) ? "plain" : "primary"} style={s.wide} disabled={!!busy} onPress={() => fitToBuilding()} />
+              <Button label="Find by name" style={s.wide} disabled={!!busy} onPress={() => { setPending(null); setNaming({ text: map.building ?? '' }); }} />
             </View>
           )}
         </>
@@ -923,9 +1021,9 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
         </View>
       )}
       <View style={[s.row, { marginTop: 8 }]}>
-        <Button label={map.north === undefined ? 'Read north arrow' : 'North ✓'} style={{ flex: 1 }}
+        <Button label={map.north === undefined ? 'North arrow' : 'North ✓'} style={{ flex: 1 }}
           onPress={() => { setPending(null); setTool({ kind: 'north', pts: [] }); }} />
-        <Button label={map.metersPerPx ? `Scale ✓ ${map.metersPerPx.toFixed(2)} m/px` : 'Read scale bar'} style={{ flex: 1 }}
+        <Button label={map.metersPerPx ? 'Scale ✓' : 'Scale bar'} style={{ flex: 1 }}
           onPress={() => { setPending(null); setLengthText(''); setTool({ kind: 'scale', pts: [] }); }} />
       </View>
       {!indoor && map.controlPoints.length > 0 && (
@@ -940,10 +1038,10 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
       )}
       {!indoor && map.controlPoints.length > 0 && map.edges.length > 0 && (
         <>
-          <View style={[s.row, { marginTop: 10, flexWrap: 'wrap' }]}>
-            <Button label="Align: footpaths" style={{ flex: 1 }} disabled={!map.edges.length || !!busy} onPress={() => alignWith('osm')} />
+          <View style={[s.grow, { marginTop: 10 }]}>
+            <Button label="Align: footpaths" style={s.wide} disabled={!map.edges.length || !!busy} onPress={() => alignWith('osm')} />
             {inSingapore(map.controlPoints[0].geo) && (
-              <Button label="Align: NParks" style={{ flex: 1 }} disabled={!map.edges.length || !!busy} onPress={() => alignWith('nparks')} />
+              <Button label="Align: NParks" style={s.wide} disabled={!map.edges.length || !!busy} onPress={() => alignWith('nparks')} />
             )}
           </View>
           <Text style={s.hint}>
@@ -956,6 +1054,10 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
           )}
         </>
       )}
+      {!indoor && map.controlPoints.length > 0 && (
+        <Button label="Straighten by the roads (slow)" style={{ marginTop: 8 }} disabled={!!busy} onPress={() => alignRoads(map.controlPoints, true)} />
+      )}
+      </>}
     </>
   );
 
@@ -980,21 +1082,21 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
           ))}
         </View>
       )}
-      <View style={[s.row, { marginTop: 8, flexWrap: 'wrap' }]}>
-        <Button label="Less" style={{ flex: 1 }} disabled={!detect.tolerance || !!busy}
+      <View style={[s.grow, { marginTop: 8 }]}>
+        <Button label="Less" style={s.wide} disabled={!detect.tolerance || !!busy}
           onPress={() => runDetect(detect.colours, detect.seeds, detect.tolerance! * 0.8)} />
-        <Button label="More" style={{ flex: 1 }} disabled={!detect.tolerance || !!busy}
+        <Button label="More" style={s.wide} disabled={!detect.tolerance || !!busy}
           onPress={() => runDetect(detect.colours, detect.seeds, detect.tolerance! * 1.25)} />
-        <Button label={dashed ? 'Dashed ✓' : 'Dashed?'} style={{ flex: 1 }} disabled={!!busy}
+        <Button label={dashed ? 'Dashed line ✓' : 'Dashed line'} style={s.wide} disabled={!!busy}
           onPress={() => { setDashed(!dashed); if (detect.colours.length) void runDetect(detect.colours, detect.seeds, detect.tolerance, !dashed); }} />
-        <Button label="Undo" style={{ flex: 1 }} disabled={!detect.colours.length || !!busy}
+        <Button label="Undo" style={s.wide} disabled={!detect.colours.length || !!busy}
           onPress={() => {
             // Takes back the last tap; taking back the first leaves a clean picture.
             if (detect.colours.length > 1) return void runDetect(detect.colours.slice(0, -1), detect.seeds.slice(0, -1));
             edit((m) => ({ ...m, nodes: [], edges: [], routes: [] }));
             setDetect({ colours: [], seeds: [] });
           }} />
-        <Button label="Done" kind="primary" style={{ flex: 1 }}
+        <Button label="Done" kind="primary" style={s.wide}
           onPress={() => {
             setDetect(null);
           }} />
@@ -1003,11 +1105,13 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
   ) : (
     <>
       <Text style={s.panelTitle}>
-        {map.edges.length ? `${map.edges.length} path segments` : 'Trace the walkways'}
+        {map.edges.length ? `${map.edges.length} path segments` : 'Trace the walkways, or skip this'}
       </Text>
       <Text style={s.hint}>
-        Tap along a walkway to draw it. Tap an existing point to continue from it or to join two paths; tap a line to
-        add a junction there.
+        {indoor
+          ? 'Only needed for planned routes, and usually not worth it on a floor plan: your position shows without them. '
+          : 'Only needed for planned routes: your position shows without them. '}
+        To draw, tap along a walkway. Tap a point to carry on from it or to join two paths; tap a line to add a junction.
       </Text>
       <Button label="Detect from picture" kind="primary" style={{ marginTop: 8 }}
         onPress={() => {
@@ -1015,9 +1119,9 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
           if (map.edges.length) confirm('Replace the current paths?', 'Detection redraws the whole path network from the picture.', 'Replace', go);
           else go();
         }} />
-      <View style={[s.row, { marginTop: 8 }]}>
-        <Button label="Finish line" disabled={!selected} style={{ flex: 1 }} onPress={() => setSelected(null)} />
-        <Button label="Delete point" kind="danger" disabled={!selected} style={{ flex: 1 }}
+      <View style={[s.grow, { marginTop: 8 }]}>
+        <Button label="Finish line" disabled={!selected} style={s.wide} onPress={() => setSelected(null)} />
+        <Button label="Delete point" kind="danger" disabled={!selected} style={s.wide}
           onPress={() => {
             edit((m) => ({
               ...m,
@@ -1026,7 +1130,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
             }));
             setSelected(null);
           }} />
-        <Button label="Clear all" disabled={!map.nodes.length}
+        <Button label="Clear all" disabled={!map.nodes.length} style={s.wide}
           onPress={() =>
             confirm('Clear all paths?', 'Every path drawn on this map will be removed.', 'Clear', () => {
               edit((m) => ({ ...m, nodes: [], edges: [] }));
@@ -1039,27 +1143,19 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
 
   return (
     <KeyboardAvoidingView style={s.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View style={[s.header, { paddingTop: insets.top + 6 }]}>
-        <View style={s.row}>
-          <Pressable accessibilityLabel="Back to maps" hitSlop={10} onPress={onBack}>
-            <Text style={s.back}>‹ Maps</Text>
-          </Pressable>
-          <TextInput
-            style={s.name}
-            value={map.name}
-            onChangeText={(name) => edit((m) => ({ ...m, name }))}
-            accessibilityLabel="Map name"
-          />
-        </View>
-        <View style={s.tabs}>
-          {MODES.map((m) => (
-            <Pressable key={m.id} style={[s.tab, mode === m.id && s.tabOn]}
-              onPress={() => { setMode(m.id); setTapped(null); setPending(null); setSelected(null); setDetect(null); setCandidate(null); setAveraging(0); setTool(null); setDoubt(null); setNaming(null); }}>
-              <Text style={[s.tabText, mode === m.id && s.tabTextOn]}>{m.label}</Text>
+      {bar ?? (
+        <View style={[s.header, { paddingTop: insets.top + 6 }]}>
+          <View style={s.row}>
+            <Pressable accessibilityLabel="Back to maps" hitSlop={10} onPress={onBack}>
+              <Text style={s.back}>‹ Maps</Text>
             </Pressable>
-          ))}
+            <Text style={s.name} numberOfLines={1}>{map.name}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Edit this map" hitSlop={10} onPress={onEdit}>
+              <Text style={s.back}>Edit</Text>
+            </Pressable>
+          </View>
         </View>
-      </View>
+      )}
 
       <View style={{ flex: 1 }}>
         <MapCanvas ref={canvas} uri={imageUri(map)} width={map.width} height={map.height} onTap={onTap} start={landing && { p: landing.look, zoom: landing.zoom }}>
@@ -1099,6 +1195,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
         <ScrollView style={{ maxHeight: height * 0.36, flexGrow: 0 }} keyboardShouldPersistTaps="handled">
           {mode === 'navigate' ? navigatePanel : mode === 'calibrate' ? calibratePanel : pathsPanel}
         </ScrollView>
+        {job !== 'paths' && (
         <View style={[s.row, s.status]}>
           <Text style={[s.hint, { flex: 1, marginTop: 0 }]}>{positionLine}</Text>
           {manualPx && <Button label="Use GPS" onPress={() => setManualPx(null)} />}
@@ -1106,6 +1203,14 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
             <Button label={`Snap to paths: ${snap ? 'on' : 'off'}`} onPress={() => setSnap(!snap)} />
           )}
         </View>
+        )}
+        {onNext && !candidate && !tool && !detect && !averaging && (
+          <View style={s.foot}>
+            {job === 'place'
+              ? <Button label={savedRef ? 'Continue' : 'Skip: leave it unplaced'} kind={savedRef ? 'primary' : 'plain'} disabled={!!busy} style={{ flex: 1 }} onPress={onNext} />
+              : <Button label={map.edges.length ? 'Continue' : 'Skip: no paths needed'} kind="primary" disabled={!!busy} style={{ flex: 1 }} onPress={onNext} />}
+          </View>
+        )}
       </View>
       {borrowing && lenders.length > 0 && (
         <BorrowPin from={lenders} onCancel={() => setBorrowing(false)} onPick={(g) => { setBorrowing(false); addPin(g); }} />
@@ -1118,13 +1223,12 @@ const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   header: { backgroundColor: colors.card, paddingHorizontal: 12, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: colors.line },
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  /** Buttons side by side that move to the next line when they do not fit, instead of squeezing their words. */
+  grow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  wide: { flexGrow: 1 },
+  foot: { flexDirection: 'row', gap: 8, marginTop: 10 },
   back: { fontSize: 16, color: colors.accent, fontWeight: '600', paddingVertical: 8, paddingRight: 4 },
-  name: { flex: 1, fontSize: 17, fontWeight: '700', color: colors.ink, minHeight: 40, paddingVertical: 4 },
-  tabs: { flexDirection: 'row', backgroundColor: colors.bg, borderRadius: 10, padding: 3, marginTop: 4 },
-  tab: { flex: 1, minHeight: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 8 },
-  tabOn: { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line },
-  tabText: { fontSize: 14, fontWeight: '600', color: colors.mute },
-  tabTextOn: { color: colors.ink },
+  name: { flex: 1, fontSize: 17, fontWeight: '700', color: colors.ink, textAlign: 'center' },
   locate: {
     position: 'absolute', right: 12, bottom: 12, width: 48, height: 48, borderRadius: 24,
     backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line, alignItems: 'center', justifyContent: 'center',

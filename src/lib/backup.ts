@@ -35,6 +35,12 @@ export function parseBackup(text: string): Backup {
   return { app: 'mapmaker', version: 1, savedAt: Number(b.savedAt) || 0, folders, maps, pictures };
 }
 
+/** A map as it goes into a backup: without the files that only exist on this phone. */
+export function portable(m: MapDoc): MapDoc {
+  const { source: _source, plain: _plain, batch: _batch, ...rest } = m;
+  return rest;
+}
+
 const age = (m: MapDoc) => m.changedAt ?? m.createdAt ?? 0;
 
 /**
@@ -49,6 +55,12 @@ export function merge(now: { maps: MapDoc[]; folders: Folder[] }, b: Pick<Backup
     // Made again by hand under the same name: file into that one.
     const same = folders.find((g) => g.name === f.name);
     if (same) moved.set(f.id, same.id); else folders.push(f);
+  }
+  // Folders within folders: point at the one actually used, and at nothing if it did not come along.
+  const fresh = new Set(b.folders.map((f) => f.id));
+  for (let i = now.folders.length; i < folders.length; i++) {
+    const f = folders[i], parent = f.parent && (moved.get(f.parent) ?? f.parent);
+    if (fresh.has(f.id)) folders[i] = { id: f.id, name: f.name, ...(parent && parent !== f.id && folders.some((g) => g.id === parent) ? { parent } : {}) };
   }
   const incoming = b.maps.filter((m) => !mine.has(m.id) || age(m) > age(mine.get(m.id)!));
   const take = incoming.map((m) => m.id);

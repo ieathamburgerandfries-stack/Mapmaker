@@ -33,18 +33,19 @@ export async function loadPixels(
   width: number,
   height: number,
   maxEdge: number,
+  compress = 0.92,
 ): Promise<{ raster: Raster; scale: number }> {
   const k = Math.min(1, maxEdge / Math.max(width, height));
   const ctx = ImageManipulator.manipulate(uri);
   if (k < 1) ctx.resize({ width: Math.max(1, Math.round(width * k)) });
-  const saved = await (await ctx.renderAsync()).saveAsync({ format: SaveFormat.JPEG, compress: 0.92, base64: true });
+  const saved = await (await ctx.renderAsync()).saveAsync({ format: SaveFormat.JPEG, compress, base64: true });
   if (!saved.base64) throw new Error('Could not read the picture.');
   const img = jpeg.decode(fromBase64(saved.base64), { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 1024 });
   return { raster: { w: img.width, h: img.height, data: img.data }, scale: width / img.width };
 }
 
 /** Saves pixels as a JPEG in app storage. Returns what to keep in MapDoc.image. */
-export async function savePixels(r: Raster, id: string): Promise<string> {
+export async function savePixels(r: Raster, id: string, quality = 90): Promise<string> {
   // jpeg-js's encoder calls Buffer.from, which React Native does not have. Lend it a
   // stand-in for the duration of the call rather than defining a global for good.
   const g = globalThis as { Buffer?: unknown };
@@ -52,7 +53,7 @@ export async function savePixels(r: Raster, id: string): Promise<string> {
   if (lent) g.Buffer = { from: (a: ArrayLike<number>) => Uint8Array.from(a) };
   let bytes: Uint8Array;
   try {
-    bytes = jpeg.encode({ data: r.data as Uint8Array, width: r.w, height: r.h }, 90).data as Uint8Array;
+    bytes = jpeg.encode({ data: r.data as Uint8Array, width: r.w, height: r.h }, quality).data as Uint8Array;
   } finally {
     if (lent) delete g.Buffer;
   }

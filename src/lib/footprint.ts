@@ -1,5 +1,5 @@
 import { fromLocal, haversine, toLocal } from './geo';
-import { fitGeoRef, GeoRef } from './georef';
+import { fitGeoRef, geoToPx, GeoRef, pxToGeo } from './georef';
 import { APP_NAME, OVERPASS_URL } from './osm';
 import type { ControlPoint, LatLng, Px } from './types';
 
@@ -228,4 +228,45 @@ export function fitOutline(outlinePx: Px[], ring: LatLng[], width: number, heigh
   return fits.filter((f) => f.ref).sort((a, b) => b.match - a.match)
     .filter((f, i, all) => !all.slice(0, i).some((g) => turnBetween(f.turn, g.turn) < 0.12))
     .map(({ controlPoints, ref, match }) => ({ controlPoints, ref, match }));
+}
+
+// ---- Ground floor: walls onto the real outline -----------------------------------
+
+export type Stretch = {
+  /** Spots on the plan's outer walls and where the real outline has them: what `withTies` bends the plan with. */
+  pins: ControlPoint[]; reach: number; noise: number;
+  /** How far the walls had to move, typically, and what share of the outline found its wall. */
+  meters: number; share: number;
+};
+
+/**
+ * Once a ground-floor plan lies on its building, what is left between its outer walls and the real outline is the
+ * plan's own error (or the photo's), so each stretch of wall is pulled onto the outline and the inside follows. Only for
+ * the ground floor: the outline on the map is where the building meets the ground, and says nothing of floors above.
+ * A wall with no outline near it that runs the same way (a recess, a canopy) is left where it is.
+ */
+export function stretchToOutline(outlinePx: Px[], ring: LatLng[], ref: GeoRef, width: number, height: number): Stretch | null {
+  const real = ring.map((g) => geoToPx(ref, g)), side = Math.max(width, height), limit = 0.06 * side, n = 72;
+  if (real.length < 4 || outlinePx.length < 3) return null;
+  const walk = (poly: P[]) => { const r = rim(poly, n * 4); return r.map((p, i) => { const a = r[(i + r.length - 3) % r.length], b = r[(i + 3) % r.length], l = Math.hypot(b.x - a.x, b.y - a.y) || 1; return { p, dx: (b.x - a.x) / l, dy: (b.y - a.y) / l }; }); };
+  const turn = (poly: P[]) => poly.reduce((t, p, i) => { const q = poly[(i + 1) % poly.length]; return t + p.x * q.y - q.x * p.y; }, 0) > 0;
+  const closed = (l: P[]) => (Math.hypot(l[0].x - l[l.length - 1].x, l[0].y - l[l.length - 1].y) < 1e-6 ? l.slice(0, -1) : l);
+  const same = turn(closed(real)) === turn(outlinePx), W = walk(outlinePx), pins: ControlPoint[] = [], moved: number[] = [];
+  const R = walk(same ? closed(real) : closed(real).slice().reverse());
+  for (let i = 0; i < R.length; i += 4) {
+    const r = R[i];
+    let best: (typeof W)[number] | null = null, bd = Infinity;
+    for (const w of W) {
+      const along = r.dx * w.dx + r.dy * w.dy; // walls facing the same way only
+      if (along < 0.8) continue;
+      const d = Math.hypot(w.p.x - r.p.x, w.p.y - r.p.y);
+      if (d < bd) { bd = d; best = w; }
+    }
+    if (!best || bd > limit) continue;
+    pins.push({ id: `auto-w${i}`, px: best.p, geo: pxToGeo(ref, r.p) });
+    moved.push(bd);
+  }
+  if (pins.length < n / 2) return null;
+  moved.sort((a, b) => a - b);
+  return { pins, reach: 0.09 * side, noise: 0.004 * side, meters: moved[moved.length >> 1] * ref.metersPerPx, share: pins.length / n };
 }

@@ -1,67 +1,99 @@
 import React, { useEffect, useState } from 'react';
-import { FlatList, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { backUp, lastBackup, noteBackup, restoreFromFile, restoreFromMac, useMac } from '../keep';
+import { backUp, lastBackup, mapsUnder, noteBackup, restoreFromFile, restoreFromMac, savePdf, useMac } from '../keep';
 import { refOf } from '../lib/levels';
-import { filterMaps } from '../lib/library';
+import { filterMaps, Folder, foldersIn, outline, pathTo, within } from '../lib/library';
 import type { MapDoc } from '../lib/types';
-import { addFolder, imageUri, loadMaps, removeFolder, removeMap, renameFolder, updateMap, useMaps } from '../store';
-import { Button, colors, confirm, FolderChips, notify, Sheet } from '../ui';
+import { DETAILS, stepName } from '../steps';
+import { addFolder, fileAway, imageUri, loadMaps, moveFolder, removeFolder, removeMap, renameFolder, updateMap, useMaps } from '../store';
+import { Button, colors, confirm, notify, Sheet } from '../ui';
 
 /** What the pop-up at the bottom is doing, if it is open. */
 type Panel =
   | { what: 'backup' }
   | { what: 'map'; id: string } // actions for one map
-  | { what: 'rename'; id: string; text: string }
-  | { what: 'move'; id: string }
-  | { what: 'folder'; id?: string; text: string; file?: string }; // new (no id) or edit; `file` = map to put in it
+  | { what: 'folder'; id: string } // actions for one folder
+  | { what: 'rename'; id: string; text: string } // a map or a folder
+  | { what: 'move'; id: string } // a map or a folder
+  | { what: 'new'; text: string; file?: string }; // a new folder here; `file` = map or folder to put in it
 
-/** Home page: every saved map, searchable by name and grouped into the user's own folders. */
+type Row = { folder: Folder } | { map: MapDoc };
+
+/** Home page: folders (which can hold folders) and the maps in them, searchable by name. */
 export function LibraryScreen(props: {
   folder: string | null;
   onFolder: (id: string | null) => void;
   onOpen: (id: string) => void;
   onAdd: () => void;
+  onEdit: (id: string, step: number) => void;
 }) {
   const insets = useSafeAreaInsets();
   const { maps, folders, loaded, trouble } = useMaps();
   const [query, setQuery] = useState('');
   const [panel, setPanel] = useState<Panel | null>(null);
-  const folder = folders.some((f) => f.id === props.folder) ? props.folder : null;
-  const shown = filterMaps(maps, folders, query, folder);
-  const target = panel && 'id' in panel ? maps.find((m) => m.id === panel.id) : undefined;
-  const folderName = (id?: string) => folders.find((f) => f.id === id)?.name;
+  const [busy, setBusy] = useState(false);
+  const here = folders.some((f) => f.id === props.folder) ? props.folder : null;
+  const path = pathTo(folders, here), searching = !!query.trim();
+  const rows: Row[] = [...(searching ? [] : foldersIn(folders, here).map((folder) => ({ folder }))), ...filterMaps(maps, folders, query, here).map((map) => ({ map }))];
+  const id = panel && 'id' in panel ? panel.id : undefined, target = maps.find((m) => m.id === id), box = folders.find((f) => f.id === id);
+  const count = (f: string) => { const all = within(folders, f); return maps.filter((m) => m.folder && all.has(m.folder)).length; };
+  const plural = (n: number) => `${n} map${n === 1 ? '' : 's'}`;
+  const close = () => setPanel(null);
 
-  function saveFolder() {
-    if (panel?.what !== 'folder' || !panel.text.trim()) return;
-    if (panel.id) renameFolder(panel.id, panel.text.trim());
-    else {
-      const id = addFolder(panel.text.trim());
-      if (panel.file) updateMap(panel.file, (m) => ({ ...m, folder: id }));
-      else props.onFolder(id);
+  function put(what: string, into: string | null) {
+    if (maps.some((m) => m.id === what)) updateMap(what, (m) => ({ ...m, folder: into ?? undefined, filed: 'user' })); // moved by hand: stays where it was put
+    else moveFolder(what, into);
+  }
+  function create() {
+    if (panel?.what !== 'new' || !panel.text.trim()) return;
+    const made = addFolder(panel.text.trim(), panel.file ? null : here);
+    if (panel.file) put(panel.file, made); else props.onFolder(made);
+    close();
+  }
+  async function pdf(list: MapDoc[], title: string) {
+    close();
+    setBusy(true);
+    await new Promise((r) => setTimeout(r, 60));
+    try {
+      await savePdf(list, title);
+    } catch (e) {
+      notify('Could not make the PDF', String((e as Error)?.message ?? e));
+    } finally {
+      setBusy(false);
     }
-    setPanel(null);
   }
 
-  const card = ({ item }: { item: MapDoc }) => {
-    const ready = !!refOf(item, maps);
+  const more = (label: string, press: () => void) => (
+    <Pressable accessibilityLabel={`More for ${label}`} hitSlop={8} style={s.more} onPress={press}><Text style={s.moreText}>⋯</Text></Pressable>
+  );
+  const row = ({ item }: { item: Row }) => {
+    if ('folder' in item) {
+      const f = item.folder, inner = foldersIn(folders, f.id).length;
+      return (
+        <Pressable style={s.card} accessibilityLabel={`Open folder ${f.name}`} onPress={() => props.onFolder(f.id)}>
+          <View style={s.folder}><View style={s.tab} /><View style={s.body} /></View>
+          <View style={{ flex: 1 }}>
+            <Text style={s.cardTitle} numberOfLines={2}>{f.name}</Text>
+            <Text style={s.cardMeta}>{plural(count(f.id))}{inner ? ` · ${inner} folder${inner === 1 ? '' : 's'}` : ''}</Text>
+          </View>
+          {more(f.name, () => setPanel({ what: 'folder', id: f.id }))}
+        </Pressable>
+      );
+    }
+    const m = item.map, ready = !!refOf(m, maps), where = searching ? pathTo(folders, m.folder).map((f) => f.name).join(' › ') : '';
     return (
-      <Pressable style={s.card} accessibilityLabel={`Open ${item.name}`} onPress={() => props.onOpen(item.id)}>
-        <Image source={{ uri: imageUri(item) }} style={s.thumb} resizeMode="cover" />
+      <Pressable style={s.card} accessibilityLabel={m.making ? `Continue ${m.name}` : `Open ${m.name}`} onPress={() => props.onOpen(m.id)}>
+        <Image source={{ uri: imageUri(m) }} style={s.thumb} resizeMode="cover" />
         <View style={{ flex: 1 }}>
-          <Text style={s.cardTitle} numberOfLines={2}>{item.name}</Text>
-          <Text style={s.cardMeta} numberOfLines={1}>
-            {item.kind === 'floorplan' ? 'Indoor' : 'Outdoor'}
-            {folder === null && folderName(item.folder) ? ` · ${folderName(item.folder)}` : ''}
-          </Text>
-          <Text style={[s.cardMeta, { color: ready ? colors.ok : colors.warn }]}>
-            {ready ? 'Shows your position' : 'Not placed on the world yet'}
+          <Text style={s.cardTitle} numberOfLines={2}>{m.name}</Text>
+          <Text style={s.cardMeta} numberOfLines={1}>{m.kind === 'floorplan' ? 'Indoor' : 'Outdoor'}{where ? ` · ${where}` : ''}</Text>
+          <Text style={[s.cardMeta, { color: m.making ? colors.accent : ready ? colors.ok : colors.warn }]} numberOfLines={1}>
+            {m.making ? `Unfinished. Tap for step ${m.making}: ${stepName(m.making)}` : ready ? 'Shows your position' : 'Not placed on the world yet'}
           </Text>
         </View>
-        <Pressable accessibilityLabel={`More for ${item.name}`} hitSlop={8} style={s.more} onPress={() => setPanel({ what: 'map', id: item.id })}>
-          <Text style={s.moreText}>⋯</Text>
-        </Pressable>
+        {more(m.name, () => setPanel({ what: 'map', id: m.id }))}
       </Pressable>
     );
   };
@@ -70,11 +102,25 @@ export function LibraryScreen(props: {
     <View style={[s.screen, { paddingTop: insets.top }]}>
       <View style={s.header}>
         <View style={s.titleRow}>
-          <Text style={s.title}>Maps</Text>
-          <Pressable accessibilityRole="button" hitSlop={10} onPress={() => setPanel({ what: 'backup' })}>
-            <Text style={s.edit}>Backup</Text>
-          </Pressable>
+          <Text style={s.title} numberOfLines={1}>{here ? path[path.length - 1].name : 'Maps'}</Text>
+          <View style={{ flexDirection: 'row', gap: 18 }}>
+            {here && <Pressable accessibilityRole="button" accessibilityLabel="Folder options" hitSlop={10} onPress={() => setPanel({ what: 'folder', id: here })}><Text style={s.edit}>Folder</Text></Pressable>}
+            {!here && <Pressable accessibilityRole="button" hitSlop={10} onPress={() => setPanel({ what: 'backup' })}><Text style={s.edit}>Backup</Text></Pressable>}
+          </View>
         </View>
+        {here && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ alignItems: 'center' }}>
+            <Pressable accessibilityRole="button" hitSlop={8} onPress={() => props.onFolder(null)}><Text style={s.crumb}>Maps</Text></Pressable>
+            {path.map((f, i) => (
+              <React.Fragment key={f.id}>
+                <Text style={s.sep}>›</Text>
+                {i < path.length - 1
+                  ? <Pressable accessibilityRole="button" hitSlop={8} onPress={() => props.onFolder(f.id)}><Text style={s.crumb}>{f.name}</Text></Pressable>
+                  : <Text style={[s.crumb, { color: colors.mute }]}>{f.name}</Text>}
+              </React.Fragment>
+            ))}
+          </ScrollView>
+        )}
         {trouble && (
           <View style={s.trouble}>
             <Text style={s.troubleText}>Your saved maps could not be read just now. They have not been deleted, and nothing will be saved over them. Anything you add before this is fixed will not be kept.</Text>
@@ -85,7 +131,7 @@ export function LibraryScreen(props: {
           style={s.search}
           value={query}
           onChangeText={setQuery}
-          placeholder="Search by name"
+          placeholder={here ? 'Search in this folder' : 'Search all maps by name'}
           placeholderTextColor={colors.mute}
           accessibilityLabel="Search maps by name"
           autoCorrect={false}
@@ -93,31 +139,22 @@ export function LibraryScreen(props: {
           returnKeyType="search"
         />
       </View>
-      <FolderChips folders={folders} value={folder} noneLabel="All" onChange={props.onFolder} inset={16}
-        onNew={() => setPanel({ what: 'folder', text: '' })} />
 
       <FlatList
-        data={shown}
-        keyExtractor={(m) => m.id}
-        renderItem={card}
+        data={rows}
+        keyExtractor={(r) => ('folder' in r ? `f${r.folder.id}` : r.map.id)}
+        renderItem={row}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ padding: 16, gap: 10, paddingBottom: 24 }}
-        ListHeaderComponent={
-          folder && !query ? (
-            <Pressable onPress={() => setPanel({ what: 'folder', id: folder, text: folderName(folder) ?? '' })}>
-              <Text style={s.edit}>Rename or delete this folder</Text>
-            </Pressable>
-          ) : undefined
-        }
+        contentContainerStyle={{ padding: 16, paddingTop: 6, gap: 10, paddingBottom: 24 }}
         ListEmptyComponent={
-          loaded ? (
+          loaded && !trouble ? (
             <View style={s.empty}>
-              <Text style={s.emptyTitle}>{query ? `No map called "${query.trim()}"` : folder ? 'This folder is empty' : 'No maps yet'}</Text>
+              <Text style={s.emptyTitle}>{searching ? `No map called "${query.trim()}"` : here ? 'This folder is empty' : 'No maps yet'}</Text>
               <Text style={s.emptyText}>
-                {query
-                  ? folder ? 'Only this folder was searched. Choose All to search every map.' : 'Check the spelling, or add it as a new map.'
-                  : folder
-                    ? 'Add a map here, or move one in from its ⋯ menu.'
+                {searching
+                  ? here ? 'Only this folder was searched. Go back to Maps to search them all.' : 'Check the spelling, or add it as a new map.'
+                  : here
+                    ? 'Add a map or a folder here, or move one in from its ⋯ menu.'
                     : 'Photograph a park sign or a floor plan, and Mapmaker will show you where you are on it.'}
               </Text>
             </View>
@@ -126,58 +163,77 @@ export function LibraryScreen(props: {
       />
 
       <View style={[s.footer, { paddingBottom: insets.bottom + 12 }]}>
-        <Button label="+ Add a map" kind="primary" onPress={props.onAdd} />
+        <Button label="+ Folder" onPress={() => setPanel({ what: 'new', text: '' })} />
+        <Button label={busy ? 'Making the PDF…' : '+ Add a map'} kind="primary" disabled={busy} style={{ flex: 1 }} onPress={props.onAdd} />
       </View>
 
-      {panel?.what === 'backup' && <BackupSheet count={maps.length} onClose={() => setPanel(null)} />}
+      {panel?.what === 'backup' && <BackupSheet count={maps.length} onClose={close} />}
       {panel?.what === 'map' && target && (
-        <Sheet title={target.name} onClose={() => setPanel(null)}>
+        <Sheet title={target.name} onClose={close}>
+          {!target.making && <Button label="Save as PDF" onPress={() => void pdf([target], [...pathTo(folders, target.folder).slice(-1).map((f) => f.name), target.name].join(' - '))} />}
           <Button label="Rename" onPress={() => setPanel({ what: 'rename', id: target.id, text: target.name })} />
           <Button label="Move to a folder" onPress={() => setPanel({ what: 'move', id: target.id })} />
+          {!target.making && <Button label="Building, floor and other details" onPress={() => { close(); props.onEdit(target.id, DETAILS); }} />}
+          {target.filed === 'user' && !target.making && (
+            <Button label="Name and file it automatically" onPress={() => { updateMap(target.id, (m) => ({ ...m, filed: undefined })); fileAway(target.id); close(); }} />
+          )}
           <Button label="Delete" kind="danger"
             onPress={() =>
               confirm('Delete this map?', `"${target.name}" and its pins and paths will be removed from this phone. Copies already in a backup or on your computer stay there.`, 'Delete', () => {
                 removeMap(target.id);
-                setPanel(null);
+                close();
               })
             } />
         </Sheet>
       )}
-      {panel?.what === 'rename' && target && (
-        <Sheet title="Rename map" onClose={() => setPanel(null)}>
-          <TextInput style={s.input} value={panel.text} autoFocus selectTextOnFocus accessibilityLabel="Map name"
+      {panel?.what === 'folder' && box && (
+        <Sheet title={box.name} onClose={close}>
+          <Button label={`Save as one PDF (${plural(mapsUnder(box.id).length)})`} disabled={!mapsUnder(box.id).length} onPress={() => void pdf(mapsUnder(box.id), box.name)} />
+          <Button label="Rename" onPress={() => setPanel({ what: 'rename', id: box.id, text: box.name })} />
+          <Button label="Move into another folder" onPress={() => setPanel({ what: 'move', id: box.id })} />
+          <Button label="Delete folder" kind="danger"
+            onPress={() =>
+              confirm('Delete this folder?', 'What is in it is kept, and moves up to where the folder was.', 'Delete folder', () => {
+                if (here === box.id) props.onFolder(box.parent ?? null);
+                removeFolder(box.id);
+                close();
+              })
+            } />
+        </Sheet>
+      )}
+      {panel?.what === 'rename' && (target || box) && (
+        <Sheet title={target ? 'Rename map' : 'Rename folder'} onClose={close}>
+          <TextInput style={s.input} value={panel.text} autoFocus selectTextOnFocus accessibilityLabel={target ? 'Map name' : 'Folder name'}
             onChangeText={(text) => setPanel({ ...panel, text })} />
           <Button label="Save" kind="primary" disabled={!panel.text.trim()}
-            onPress={() => { updateMap(target.id, (m) => ({ ...m, name: panel.text.trim() })); setPanel(null); }} />
+            onPress={() => {
+              if (target) updateMap(target.id, (m) => ({ ...m, name: panel.text.trim(), filed: 'user' }));
+              else renameFolder(panel.id, panel.text.trim());
+              close();
+            }} />
         </Sheet>
       )}
-      {panel?.what === 'move' && target && (
-        <Sheet title={`Move "${target.name}"`} onClose={() => setPanel(null)}>
-          {folders.map((f) => (
-            <Button key={f.id} label={target.folder === f.id ? `${f.name} ✓` : f.name}
-              onPress={() => { updateMap(target.id, (m) => ({ ...m, folder: f.id })); setPanel(null); }} />
-          ))}
-          {target.folder && (
-            <Button label="No folder" onPress={() => { updateMap(target.id, (m) => ({ ...m, folder: undefined })); setPanel(null); }} />
-          )}
-          <Button label="+ New folder" onPress={() => setPanel({ what: 'folder', text: '', file: target.id })} />
+      {panel?.what === 'move' && (target || box) && (
+        <Sheet title={`Move "${(target ?? box)!.name}"`} onClose={close}>
+          <ScrollView style={{ maxHeight: 340, flexGrow: 0 }}>
+            <Pressable accessibilityRole="button" style={s.place} onPress={() => { put(panel.id, null); close(); }}><Text style={s.placeText}>Maps (no folder)</Text></Pressable>
+            {outline(folders, box?.id).map(({ folder: f, depth }) => {
+              const now = (target ? target.folder : box?.parent) === f.id;
+              return (
+                <Pressable key={f.id} accessibilityRole="button" accessibilityState={{ selected: now }} style={[s.place, { paddingLeft: 14 + depth * 20 }]} onPress={() => { put(panel.id, f.id); close(); }}>
+                  <Text style={[s.placeText, now && { color: colors.accent }]}>{f.name}{now ? ' ✓' : ''}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+          <Button label="+ New folder" onPress={() => setPanel({ what: 'new', text: '', file: panel.id })} />
         </Sheet>
       )}
-      {panel?.what === 'folder' && (
-        <Sheet title={panel.id ? 'Edit folder' : 'New folder'} onClose={() => setPanel(null)}>
-          <TextInput style={s.input} value={panel.text} autoFocus selectTextOnFocus placeholder="Folder name" placeholderTextColor={colors.mute}
-            accessibilityLabel="Folder name" onChangeText={(text) => setPanel({ ...panel, text })} onSubmitEditing={saveFolder} />
-          <Button label={panel.id ? 'Save' : 'Create folder'} kind="primary" disabled={!panel.text.trim()} onPress={saveFolder} />
-          {panel.id && (
-            <Button label="Delete folder" kind="danger"
-              onPress={() =>
-                confirm('Delete this folder?', 'The maps in it are kept and moved out of the folder.', 'Delete folder', () => {
-                  removeFolder(panel.id!);
-                  props.onFolder(null);
-                  setPanel(null);
-                })
-              } />
-          )}
+      {panel?.what === 'new' && (
+        <Sheet title={here && !panel.file ? `New folder in ${path[path.length - 1].name}` : 'New folder'} onClose={close}>
+          <TextInput style={s.input} value={panel.text} autoFocus placeholder="Folder name" placeholderTextColor={colors.mute}
+            accessibilityLabel="Folder name" onChangeText={(text) => setPanel({ ...panel, text })} onSubmitEditing={create} />
+          <Button label="Create folder" kind="primary" disabled={!panel.text.trim()} onPress={create} />
         </Sheet>
       )}
     </View>
@@ -225,7 +281,7 @@ function BackupSheet({ count, onClose }: { count: number; onClose: () => void })
           setLast(t);
           return missing.length ? `The picture could not be read for: ${missing.join(', ')}. The rest is in the file.` : null;
         })} />
-      <Button label={busy === 'file' ? 'Restoring…' : 'Restore from a backup file'} disabled={!!busy}
+      <Button label={busy === 'file' ? 'Restoring…' : 'Restore from a backup or PDF'} disabled={!!busy}
         onPress={() => run('file', async () => {
           const r = await restoreFromFile();
           if (!r) return null;
@@ -242,12 +298,19 @@ function BackupSheet({ count, onClose }: { count: number; onClose: () => void })
 
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  header: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 10, gap: 10 },
-  titleRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
+  header: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 10, gap: 8 },
+  titleRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 },
   note: { fontSize: 14, lineHeight: 20, color: colors.mute },
   trouble: { gap: 10, padding: 12, borderRadius: 10, backgroundColor: '#fff4e5' },
   troubleText: { fontSize: 14, lineHeight: 20, color: colors.warn },
-  title: { fontSize: 30, fontWeight: '700', color: colors.ink },
+  title: { flexShrink: 1, fontSize: 30, fontWeight: '700', color: colors.ink },
+  crumb: { fontSize: 15, color: colors.accent, fontWeight: '600', paddingVertical: 4 },
+  sep: { fontSize: 15, color: colors.mute, paddingHorizontal: 7 },
+  folder: { width: 76, height: 58, justifyContent: 'flex-end' },
+  tab: { width: 28, height: 9, marginLeft: 8, borderTopLeftRadius: 5, borderTopRightRadius: 5, backgroundColor: '#8ab4f8' },
+  body: { marginHorizontal: 8, height: 42, borderRadius: 6, borderTopLeftRadius: 0, backgroundColor: '#aecbfa' },
+  place: { minHeight: 46, justifyContent: 'center', paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: colors.line },
+  placeText: { fontSize: 16, color: colors.ink },
   search: {
     minHeight: 44, borderRadius: 10, paddingHorizontal: 14, fontSize: 16, color: colors.ink,
     backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line,
@@ -265,7 +328,7 @@ const s = StyleSheet.create({
   cardMeta: { fontSize: 13, color: colors.mute, marginTop: 3 },
   more: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
   moreText: { fontSize: 22, color: colors.mute },
-  footer: { paddingHorizontal: 16, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.line, backgroundColor: colors.card },
+  footer: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.line, backgroundColor: colors.card },
   input: {
     minHeight: 48, borderWidth: 1, borderColor: colors.line, borderRadius: 10, paddingHorizontal: 12,
     fontSize: 16, color: colors.ink,
