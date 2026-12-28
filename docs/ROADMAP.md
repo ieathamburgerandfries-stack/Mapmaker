@@ -387,6 +387,11 @@ Calibration and position
 
 App
 - Not run on a device. Camera, picker, GPS, compass, and speed are unverified.
+- **Update the packages later** (looked at 28 Dec 2026). `npm install` warns of 24 vulnerabilities (22 moderate, 2 high). 17 are only in the
+  test tools. The other 7 come through `expo` (a build tool) and `react-native-svg` (a CSS reader this app does not use). Everything matches what
+  Expo SDK 58 asks for. Do it as one step with the next Expo SDK: update Expo, `npx expo install --fix`, ESLint 10 once Expo's lint rules
+  allow it, then all checks and a run on the phone. Expo Go must support that SDK. **Never `npm audit fix --force`:** it would replace Expo 58
+  with 52 and react-native-svg 15 with 10.
 - A map is in one folder at a time; folders cannot be nested or reordered.
 - No way to rename or label route colours, export or share a calibrated map.
 
