@@ -80,10 +80,22 @@ export function parseNamed(json: unknown): NamedBuilding[] {
   });
 }
 
+/** "Funan Mall" -> "Funan": the name without its everyday ending. Null if there is nothing to drop. */
+export function plainName(name: string): string | null {
+  const t = name.trim(), cut = t.replace(/[\s,]+(shopping\s+)?(mall|centre|center|building|hotel|plaza|complex|singapore)$/i, '').trim();
+  return cut && cut !== t ? cut : null;
+}
+
 export async function findBuildings(name: string, near?: LatLng | null): Promise<NamedBuilding[]> {
-  const res = await fetch(nominatimQuery(name, near), { headers: { 'User-Agent': 'Mapmaker/1.0 (floor plan calibration)' } });
-  if (!res.ok) throw new Error(`OpenStreetMap search replied ${res.status}. Try again in a minute.`);
-  return parseNamed(await res.json());
+  const ask = async (q: string) => {
+    const res = await fetch(nominatimQuery(q, near), { headers: { 'User-Agent': 'Mapmaker/1.0 (floor plan calibration)' } });
+    if (!res.ok) throw new Error(`OpenStreetMap search replied ${res.status}. Try again in a minute.`);
+    return parseNamed(await res.json());
+  };
+  const found = await ask(name), plain = plainName(name);
+  if (found.length || !plain) return found;
+  await new Promise((r) => setTimeout(r, 1100)); // the service allows one request a second
+  return ask(plain);
 }
 
 type P = { x: number; y: number };
@@ -139,35 +151,58 @@ export function fitOutline(outlinePx: Px[], ring: LatLng[], width: number, heigh
   const sm = shape(M), sp = shape(Pp);
   const rimP = rim(Pp, 90), rimM = rim(M, 90);
   // Picture pixel -> metres: scale k, turn r, centroid to centroid plus a shift.
-  const cost = (k: number, r: number, sx: number, sy: number) => {
+  // `st` and `sk` are a slight stretch and skew, for a plan photographed a little off square.
+  type V = { k: number; r: number; sx: number; sy: number; st: number; sk: number };
+  const place = ({ k, r, sx, sy, st, sk }: V) => {
     const c = Math.cos(r), s = Math.sin(r);
-    const fwd = (p: P) => ({ x: k * (c * (p.x - sp.c.x) - s * (p.y - sp.c.y)) + sm.c.x + sx, y: k * (s * (p.x - sp.c.x) + c * (p.y - sp.c.y)) + sm.c.y + sy });
+    return (p: P) => {
+      const u = (1 + st) * (p.x - sp.c.x) + sk * (p.y - sp.c.y), v = (1 - st) * (p.y - sp.c.y);
+      return { x: k * (c * u - s * v) + sm.c.x + sx, y: k * (s * u + c * v) + sm.c.y + sy };
+    };
+  };
+  // `cap` limits what any one spot can count for: a recess that this floor does not have should
+  // not drag the rest of the walls out of line.
+  const cost = (v: V, cap = Infinity) => {
+    const fwd = place(v);
     const inPlan = Pp.map(fwd);
     let t = 0;
-    for (const p of rimP) t += toEdge(M, fwd(p));
-    for (const q of rimM) t += toEdge(inPlan, q);
+    for (const p of rimP) t += Math.min(cap, toEdge(M, fwd(p)));
+    for (const q of rimM) t += Math.min(cap, toEdge(inPlan, q));
     return t / (rimP.length + rimM.length) / sm.size;
   };
   const k0 = sm.size / sp.size;
-  const coarse = Array.from({ length: 180 }, (_, i) => ({ r: (i * 2 * Math.PI) / 180, c: cost(k0, (i * 2 * Math.PI) / 180, 0, 0) }));
+  const still = { sx: 0, sy: 0, st: 0, sk: 0 };
+  const coarse = Array.from({ length: 180 }, (_, i) => { const r = (i * 2 * Math.PI) / 180; return { r, c: cost({ k: k0, r, ...still }) }; });
   const minima = coarse.filter((v, i) => v.c <= coarse[(i + 179) % 180].c && v.c <= coarse[(i + 1) % 180].c).sort((a, b) => a.c - b.c).slice(0, 4);
   const fits = minima.map((m) => {
-    const v = { k: k0, r: m.r, sx: 0, sy: 0, c: m.c };
-    let step = { k: 0.05, r: 0.03, t: sm.size * 0.06 };
-    for (let round = 0; round < 40 && step.r > 0.0005; round++) {
-      let better = false;
-      for (const t of [
-        { ...v, k: v.k * (1 + step.k) }, { ...v, k: v.k / (1 + step.k) }, { ...v, r: v.r + step.r }, { ...v, r: v.r - step.r },
-        { ...v, sx: v.sx + step.t }, { ...v, sx: v.sx - step.t }, { ...v, sy: v.sy + step.t }, { ...v, sy: v.sy - step.t },
-      ]) { t.c = cost(t.k, t.r, t.sx, t.sy); if (t.c < v.c - 1e-9) { Object.assign(v, t); better = true; } }
-      if (!better) step = { k: step.k / 2, r: step.r / 2, t: step.t / 2 };
-    }
-    const c = Math.cos(v.r), s = Math.sin(v.r);
+    const v = { k: k0, r: m.r, ...still };
+    const settle = (cap: number, bend: boolean) => {
+      // Stretch and skew cost a little, so they are used only where they earn it.
+      const score = (t: V) => cost(t, cap) + 0.03 * (Math.abs(t.st) + Math.abs(t.sk));
+      let c = score(v), f = 1;
+      for (let round = 0; round < 60 && f > 0.01; round++) {
+        let better = false;
+        const tries: Partial<V>[] = [
+          { k: v.k * (1 + 0.05 * f) }, { k: v.k / (1 + 0.05 * f) }, { r: v.r + 0.03 * f }, { r: v.r - 0.03 * f },
+          { sx: v.sx + 0.06 * f * sm.size }, { sx: v.sx - 0.06 * f * sm.size }, { sy: v.sy + 0.06 * f * sm.size }, { sy: v.sy - 0.06 * f * sm.size },
+          ...(bend ? [{ st: Math.min(0.12, v.st + 0.03 * f) }, { st: Math.max(-0.12, v.st - 0.03 * f) }, { sk: Math.min(0.15, v.sk + 0.03 * f) }, { sk: Math.max(-0.15, v.sk - 0.03 * f) }] : []),
+        ];
+        for (const t of tries) { const w = { ...v, ...t }, cw = score(w); if (cw < c - 1e-9) { Object.assign(v, w); c = cw; better = true; } }
+        if (!better) f /= 2;
+      }
+    };
+    settle(Infinity, false);
+    settle(0.06 * sm.size, true);
+    const fwd = place(v);
     const controlPoints = [{ x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 0, y: height }].map((p, i) => ({
       id: `auto${i}`, px: p,
-      geo: fromLocal(origin, v.k * (c * (p.x - sp.c.x) - s * (p.y - sp.c.y)) + sm.c.x + v.sx, v.k * (s * (p.x - sp.c.x) + c * (p.y - sp.c.y)) + sm.c.y + v.sy),
+      geo: ((q) => fromLocal(origin, q.x, q.y))(fwd(p)),
     }));
-    return { controlPoints, ref: fitGeoRef(controlPoints)!, match: Math.max(0, 1 - v.c * 4) };
+    return { controlPoints, ref: fitGeoRef(controlPoints)!, match: Math.max(0, 1 - cost(v) * 4), turn: v.r };
   });
-  return fits.filter((f) => f.ref).sort((a, b) => b.match - a.match);
+  // Two starting angles can settle into the same answer: keep one of each.
+  const turnBetween = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  return fits.filter((f) => f.ref).sort((a, b) => b.match - a.match)
+    .filter((f, i, all) => !all.slice(0, i).some((g) => turnBetween(f.turn, g.turn) < 0.12))
+    .map(({ controlPoints, ref, match }) => ({ controlPoints, ref, match }));
 }

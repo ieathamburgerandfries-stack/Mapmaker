@@ -156,6 +156,38 @@ export function fitEllipse(pts: Px[]): Ellipse | null {
   };
 }
 
+/** Roughly how far a point is from an ellipse's outline, measured along the line to its centre. */
+export function offEllipse(e: Ellipse, p: Px): number {
+  const c = Math.cos(e.angle), s = Math.sin(e.angle), dx = p.x - e.cx, dy = p.y - e.cy;
+  const u = (c * dx + s * dy) / e.a, v = (-s * dx + c * dy) / e.b, r = Math.hypot(u, v);
+  return r < 1e-9 ? e.b : Math.abs(1 - 1 / r) * Math.hypot(dx, dy);
+}
+
+/**
+ * The best ellipse through points tapped by hand. With seven or more, a stray point (a slip of the
+ * finger) is recognised by how much better the rest agree without it, and left out.
+ */
+export function fitRim(pts: Px[]): { ellipse: Ellipse | null; stray: boolean[]; /** Typical distance of the points used from the outline, in pixels. */ error: number } {
+  const stray = pts.map(() => false);
+  const typical = (e: Ellipse, list: Px[]) => Math.sqrt(list.reduce((t, p) => t + offEllipse(e, p) ** 2, 0) / list.length);
+  let used = pts.map((_, i) => i), ellipse = fitEllipse(pts);
+  while (used.length >= 7) {
+    const now = ellipse ? typical(ellipse, used.map((i) => pts[i])) : Infinity;
+    let best: { e: Ellipse; err: number; out: number } | null = null;
+    for (const out of used) {
+      const rest = used.filter((i) => i !== out).map((i) => pts[i]), e = fitEllipse(rest);
+      if (!e) continue;
+      const err = typical(e, rest);
+      if (!best || err < best.err) best = { e, err, out };
+    }
+    if (!best || best.err > 0.35 * now || offEllipse(best.e, pts[best.out]) < 0.015 * best.e.a) break;
+    stray[best.out] = true;
+    used = used.filter((i) => i !== best!.out);
+    ellipse = best.e;
+  }
+  return { ellipse, stray, error: ellipse ? typical(ellipse, used.map((i) => pts[i])) : 0 };
+}
+
 /**
  * Many maps are drawn inside a circle. Photographed at an angle the circle
  * becomes an ellipse, and stretching the picture until it is a circle again

@@ -16,7 +16,7 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | --- | --- |
 | Keeping maps | The home page lists them: search by name, sort into your own folders, add new ones. |
 | Outdoor or indoor | Asked when adding. *Outdoor* finds the walkways and lines them up with real paths; *Indoor* finds the walls and fits the plan to its building. |
-| Angled photos | **Corners**: drag four handles onto the map's corners. **Circle**: for maps drawn inside a circle, drag five handles onto its rim and the picture is stretched until round. |
+| Angled photos | **Corners**: drag four handles onto the map's corners. **Circle**: for maps drawn inside a circle, tap points along its rim (eight or so; slips are ignored) and the picture is stretched until round. A magnifying glass shows the spot under your finger. |
 | Glare and reflections | **Remove glare**: add the same map shot from another angle. The photos are lined up automatically and, where they disagree, the darker one is kept, since reflections only ever add light. |
 | Big maps from close-ups | **Extend map**: add an overlapping photo; it is matched and joined on. Repeat for more. |
 | Shade, dim light, fading | **Even lighting** flattens shade and dimness and brings the paper back to white; **Restore colours** undoes fading and colour cast. |
@@ -118,7 +118,7 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 - **Picture processing runs in JavaScript.** Straightening a large photo can take several seconds on a
   phone; pictures are reduced to 1400 px on the long side when straightened or restored.
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Not yet run on a physical device.** The logic is unit-tested (60 tests, including detection on
+- **Not yet run on a physical device.** The logic is unit-tested (64 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and every flow has been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing on a phone still need a device.

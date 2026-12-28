@@ -5,12 +5,13 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (60 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (64 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, custom folders, add button.
 - **Adding a map**: Outdoor or Indoor is asked first and decides the scan. Outdoor finds walkways
   and lines them up with real paths; Indoor finds walls and fits the plan to its building.
-- **Pictures**: guided capture, corner and circle correction, lighting, colour restore, glare
+- **Pictures**: guided capture, corner and circle correction (points are placed under a magnifying
+  glass, with slow movement geared down), lighting, colour restore, glare
   removal with a second photo, joining overlapping photos.
 - **Placing**: "You are here" finder, pins, north + scale + one pin, automatic alignment
   (OpenStreetMap or NParks), building fit by location or name, cross-check against real paths.
@@ -39,8 +40,7 @@ How to take them is in [CAPTURE_GUIDE.md](CAPTURE_GUIDE.md). In rough order of u
 5. **A sign with a bold circular border photographed at a steep angle**, with the frame's four
    corners also in shot. Tests circle correction against corner correction.
 6. **A floor plan photographed where it hangs, with location on, and the building's name.**
-   The name matters most: the building fit has still only been tried on made-up outlines. The
-   name of the mall and the hotel already sent would do.
+   The name matters most. Funan (the mall plan already sent) is done; the hotel's name would help.
 7. **A short video sweep across a sign** (5-10 s), for when video capture is built.
 8. **Running the app on a phone**: any crash, anything slow (note roughly how many seconds),
    and whether the compass cone points the right way.
@@ -128,8 +128,15 @@ Fitting the plan to the building (27 Dec 2026): built. The building is looked up
 OpenStreetMap from where the photo was taken (or the first pin, or live GPS), and the plan's
 outline is laid on its footprint by trying every rotation; near-symmetrical buildings give
 several candidates to step through. The building can also be found by name (28 Dec; ION Orchard,
-Northpoint City and VivoCity return outlines, Marina Bay Sands does not). The fit itself has only
-been tried on made-up buildings: the two test photos carry no location or name.
+Northpoint City and VivoCity return outlines, Marina Bay Sands does not).
+
+First real building (28 Dec 2026): the mall plan is **Funan**. Fitted to its OpenStreetMap outline, the
+right way round scores 91% and the next best 70%, with the plan's south wing on the real one. Half
+of the plan's outer wall is within 0.9 m of the outline and 90% within 4.9 m; the rest is where
+this floor really differs from the outline (a recess on the west side, a longer south wing). A slight
+stretch and skew is now allowed, since plans are rarely photographed dead square. Whether the dot is
+right inside the building still needs someone standing there. "Funan Mall" finds nothing on
+OpenStreetMap, so a search that fails is retried without "mall", "centre" and the like.
 
 Lighting on dark boards (27 Dec 2026): correcting the negative and turning it back works in
 principle and is built, with a prompt. On the mall photo it darkens the board overall (block
@@ -137,7 +144,7 @@ brightness 34-171 before, 11-126 after) but the glare patches are still clearly 
 second photo from another angle remains the real fix for glare.
 
 Next for floor plans, in order of value:
-1. **Try the building fit for real**: needs the building's name, or a photo with location on.
+1. **Check the dot inside Funan**: stand at two or three spots and note where the dot is.
 2. **Upper floors from the ground floor.** The ground floor matches the footprint best. Other
    floors can be tied to it by features that sit in the same place on every floor: lift
    shafts and stair cores. Needs: a way to mark or detect lifts on each plan (the crossed-box
@@ -237,7 +244,8 @@ Combining photos
 - Combining must be done before pins and paths are added; they are not moved afterwards.
 
 Picture correction
-- Circle correction removes the squash from tilt, not the "far side looks smaller" effect.
+- Circle correction takes any number of tapped rim points (five or more) and ignores stray ones. It
+  removes the squash from tilt, not the "far side looks smaller" effect.
   Corners correct both but need the sign's frame in shot.
 - Even lighting handles shade and dimness, not mirror-like reflections.
 - Speed. Measured on a desktop for a 1300 x 1400 picture: reading the JPEG 0.19 s, straightening

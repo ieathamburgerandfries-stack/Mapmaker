@@ -4,11 +4,11 @@ import path from 'path';
 import jpeg from 'jpeg-js';
 
 import { alignToOsm, crossCheck, enoughToAlign } from '../align';
-import { fitOutline, nominatimQuery, overpassBuildings, parseBuildings, parseNamed, pickBuilding } from '../footprint';
+import { fitOutline, nominatimQuery, overpassBuildings, parseBuildings, parseNamed, pickBuilding, plainName } from '../footprint';
 import { filterMaps, nextName } from '../library';
 import { haversine, offset } from '../geo';
 import { bearingOnPicture, fitGeoRef, geoToPx, pxToGeo } from '../georef';
-import { fitEllipse, unsquash } from '../homography';
+import { fitEllipse, fitRim, unsquash } from '../homography';
 import { trusted } from '../match';
 import { exifLocation, inSingapore, overpassQuery, parseGeoJsonLines } from '../osm';
 import { buildingOutline, detectWalkways, evenLighting, evenLightingAuto, findYouAreHere, invert, isDark, keepInside, lightLines, palette, Raster, sampleColour } from '../raster';
@@ -339,5 +339,36 @@ describe('facing direction on the picture', () => {
     expect(bearingOnPicture(upright, o, 0)).toBeCloseTo(-Math.PI / 2, 2); // north = up
     const turned = fitGeoRef([pin(0, 0, 0, 0), pin(100, 0, 180, 200)])!; // south is right
     expect(bearingOnPicture(turned, o, 180)).toBeCloseTo(0, 2);
+  });
+});
+
+describe('circle from tapped points', () => {
+  const e = { cx: 400, cy: 300, a: 250, b: 170, angle: 0.4 };
+  const on = (t: number, off = 0) => {
+    const u = (e.a + off) * Math.cos(t), v = (e.b + off) * Math.sin(t), c = Math.cos(e.angle), s = Math.sin(e.angle);
+    return { x: e.cx + c * u - s * v, y: e.cy + s * u + c * v };
+  };
+  const wobble = [1.5, -2, 0.5, 2, -1, -1.5, 1, 0, -0.5, 1.2];
+  it('averages out small tapping errors', () => {
+    const { ellipse, stray, error } = fitRim(wobble.map((w, i) => on((i * 2 * Math.PI) / 10, w)));
+    expect(ellipse!.a / ellipse!.b).toBeCloseTo(e.a / e.b, 1);
+    expect(Math.hypot(ellipse!.cx - e.cx, ellipse!.cy - e.cy)).toBeLessThan(2);
+    expect(stray.some(Boolean)).toBe(false);
+    expect(error).toBeLessThan(2.5);
+  });
+  it('leaves out a slip of the finger', () => {
+    const pts = wobble.map((w, i) => on((i * 2 * Math.PI) / 10, i === 3 ? 60 : w));
+    const { ellipse, stray } = fitRim(pts);
+    expect(stray.map((v, i) => (v ? i : -1)).filter((i) => i >= 0)).toEqual([3]);
+    expect(Math.abs(ellipse!.a - e.a)).toBeLessThan(4);
+  });
+  it('waits for five points', () => expect(fitRim([on(0), on(1), on(2), on(3)]).ellipse).toBeNull());
+});
+
+describe('building names as people say them', () => {
+  it('drops the everyday ending', () => {
+    expect(plainName('Funan Mall')).toBe('Funan');
+    expect(plainName('Tampines Shopping Centre')).toBe('Tampines');
+    expect(plainName('VivoCity')).toBeNull();
   });
 });
