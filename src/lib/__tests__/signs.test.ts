@@ -7,7 +7,7 @@ import { alignToOsm, crossCheck, enoughToAlign } from '../align';
 import { fitOutline, nominatimQuery, overpassBuildings, parseBuildings, parseNamed, pickBuilding, plainName } from '../footprint';
 import { covers, levels, placed } from '../levels';
 import { filterMaps, nextName } from '../library';
-import { haversine, offset } from '../geo';
+import { compassPoint, haversine, offset } from '../geo';
 import { bearingOnPicture, fitGeoRef, geoToPx, pxToGeo } from '../georef';
 import { boardShape, crop, fitEllipse, fitRim, unsquash } from '../homography';
 import { trusted } from '../match';
@@ -429,5 +429,12 @@ describe('lens from a photo', () => {
     expect(exifLens({ FocalLengthIn35mmFilm: 26 })).toBe(26);
     expect(exifLens({ '{Exif}': { FocalLenIn35mmFilm: 13 } })).toBe(13);
     expect(exifLens({})).toBeUndefined();
+  });
+});
+
+describe('being off the map', () => {
+  it('says which way', () => {
+    const o = { lat: 1.35, lng: 103.85 };
+    expect([0, 45, 135, 225, 270].map((b) => compassPoint(o, offset(o, b, 900)))).toEqual(['north', 'north-east', 'south-east', 'south-west', 'west']);
   });
 });

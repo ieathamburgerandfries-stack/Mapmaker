@@ -5,6 +5,8 @@ import type { LatLng } from './types';
  * Footpaths come from OpenStreetMap through the public Overpass API. The data
  * is open (ODbL): anywhere it is shown, credit "© OpenStreetMap contributors".
  */
+/** OpenStreetMap's services ask every app to say who it is. */
+export const APP_NAME = 'Mapmaker/1.0 (https://github.com/ieathamburgerandfries-stack/Mapmaker)';
 export const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
 export const OSM_CREDIT = '© OpenStreetMap contributors';
 
@@ -31,7 +33,7 @@ export function parseOverpass(json: unknown): LatLng[][] {
 export async function fetchFootpaths(centre: LatLng, radius: number, roads = false): Promise<LatLng[][]> {
   const res = await fetch(OVERPASS_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'User-Agent': APP_NAME },
     body: 'data=' + encodeURIComponent(overpassQuery(centre, radius, roads)),
   });
   if (!res.ok) throw new Error(`OpenStreetMap server replied ${res.status}. Try again in a minute.`);

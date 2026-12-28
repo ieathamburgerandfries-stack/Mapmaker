@@ -119,7 +119,7 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 - **Picture processing runs in JavaScript.** Straightening a large photo can take several seconds on a
   phone; pictures are reduced to 1400 px on the long side when straightened or restored.
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Not yet run on a physical device.** The logic is unit-tested (70 tests, including detection on
+- **Not yet run on a physical device.** The logic is unit-tested (71 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and every flow has been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing on a phone still need a device.

@@ -5,7 +5,7 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (70 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (71 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, custom folders, add button.
 - **Adding a map**: Outdoor or Indoor is asked first and decides the scan. Outdoor finds walkways
@@ -23,8 +23,9 @@ Stays an **Expo Go** build for now; function comes before publication. Expo Go o
 (58.0.9) matches this project's SDK 58, so it can be opened on an iPhone today.
 
 Not done yet: running on a physical phone or in Apple's iOS Simulator (which needs Xcode on the
-Mac; it is not installed). The Overpass server (footpaths, building near me) has not been tried
-live. Tried live: building search by name (Nominatim) and both NParks files.
+Mac; it is not installed). The Overpass server (footpaths, building near me) has not been seen to work:
+a hand-made query from a browser was refused (406). The app now names itself in its requests, which that
+service asks for; check *Align: footpaths* early on the phone. Tried live: building search by name (Nominatim) and both NParks files.
 
 ## Materials needed (to collect)
 
@@ -130,6 +131,43 @@ Not done:
 - Switching by itself while walking. It waits for a tap, so the map never changes under a finger.
 - Finding the detailed map's place from the overview's printed circle or outline.
 - The outline is the whole picture, title and legend included. Crop to the map for a tighter one.
+
+## How many pins, how far apart
+
+Measured 28 Dec 2026 on the Ang Mo Kio Ave 5 sign: 39 named road junctions were read off the straightened
+photo by eye and compared with OpenStreetMap. Some junctions were used as pins (with 4 m of GPS noise on each
+axis), the error was measured at the rest.
+
+| Pins | Typical error | 90% within |
+| --- | --- | --- |
+| 2, at least 1.2 km apart | 34 m | 73 m |
+| 2, under 200 m apart | 76 m | 269 m |
+| 4, spread out | 25 m | 65 m |
+| 8, spread out | 20 m | 54 m |
+| 20 | 17 m | 49 m |
+| All 38 others, plus local correction | 13 m | 36 m |
+
+So on this sign (about 2 km across) the drawing, not GPS, sets the limit: roughly 15 m however many pins are
+used with one stretch-and-turn for the whole picture. Part of this is misreading and the photo.
+
+Simulated for other sizes, assuming the drawing is off by 1.2% (small park), 0.4% (CCNR) and 0.65% (mall) of its width, all
+from the signs measured so far, and pin errors per axis of 3.3 m (open sky), 7 m (under trees), 10 m (GPS indoors), 1 m (building corners):
+
+| Area | Pins | Typical / 90% |
+| --- | --- | --- |
+| Small park, 400 x 300 m | 2 at 350 m / 3 at 220 m | 5 / 10 m, 5 / 9 m |
+| CCNR, 5 x 4 km | 3 at 2.9 km / 6 at 1.2 km | 15 / 30 m, 13 / 27 m |
+| CCNR | 30 junctions + local correction | 5 / 11 m |
+| Mall, 140 x 110 m | 4 GPS pins at 55 m | 10 / 22 m |
+| Mall | 4 building corners | 1 / 2 m |
+
+These are errors in placing the map. The phone's own position error comes on top.
+
+**Next, and the most worthwhile step for accuracy: junctions as free pins.** Alignment already uses whole
+path lines, but only to find one stretch-and-turn for the picture. Matching junctions one by one and correcting
+locally is what gets below the drawing's own error. Needs: junctions of detected paths matched to real ones
+after alignment (a wrong match must be thrown out), a smooth local correction in `georef.ts`, and grey roads
+detected well enough on photos to have junctions.
 
 ## Boards with a cut-off edge
 

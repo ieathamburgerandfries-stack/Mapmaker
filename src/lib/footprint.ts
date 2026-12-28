@@ -1,6 +1,6 @@
 import { fromLocal, haversine, toLocal } from './geo';
 import { fitGeoRef, GeoRef } from './georef';
-import { OVERPASS_URL } from './osm';
+import { APP_NAME, OVERPASS_URL } from './osm';
 import type { ControlPoint, LatLng, Px } from './types';
 
 /**
@@ -47,7 +47,7 @@ export function pickBuilding(list: Building[], at: LatLng): Building | null {
 export async function fetchBuilding(at: LatLng): Promise<Building | null> {
   const res = await fetch(OVERPASS_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'User-Agent': APP_NAME },
     body: 'data=' + encodeURIComponent(overpassBuildings(at)),
   });
   if (!res.ok) throw new Error(`OpenStreetMap server replied ${res.status}. Try again in a minute.`);
@@ -88,7 +88,7 @@ export function plainName(name: string): string | null {
 
 export async function findBuildings(name: string, near?: LatLng | null): Promise<NamedBuilding[]> {
   const ask = async (q: string) => {
-    const res = await fetch(nominatimQuery(q, near), { headers: { 'User-Agent': 'Mapmaker/1.0 (floor plan calibration)' } });
+    const res = await fetch(nominatimQuery(q, near), { headers: { 'User-Agent': APP_NAME } });
     if (!res.ok) throw new Error(`OpenStreetMap search replied ${res.status}. Try again in a minute.`);
     return parseNamed(await res.json());
   };

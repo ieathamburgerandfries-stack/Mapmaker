@@ -61,3 +61,9 @@ export function formatWalkTime(m: number): string {
   const min = Math.max(1, Math.round(m / 1.3 / 60));
   return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
 }
+
+/** Which way `b` lies from `a`, in words: "north", "south-west". */
+export function compassPoint(a: LatLng, b: LatLng): string {
+  const { e, s } = toLocal(a, b), names = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+  return names[Math.round(Math.atan2(e, -s) / (Math.PI / 4) + 8) % 8];
+}

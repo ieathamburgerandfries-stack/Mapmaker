@@ -23,7 +23,7 @@ import { Building, fetchBuilding, findBuildings, fitOutline, NamedBuilding, Outl
 import { fetchFootpaths, fetchNParks, inSingapore, OSM_CREDIT, SG_CREDIT } from '../lib/osm';
 import { buildingOutline, detectWalkways, findYouAreHere, keepInside, lightLines, palette, Raster, RGB, sampleColour } from '../lib/raster';
 import { useLocation } from '../hooks/useLocation';
-import { formatDistance, formatWalkTime, parseLatLng } from '../lib/geo';
+import { compassPoint, formatDistance, formatWalkTime, haversine, parseLatLng } from '../lib/geo';
 import { bearingOnPicture, controlSpread, fitGeoRef, geoToPx, pxToGeo } from '../lib/georef';
 import { covers, levels, Neighbour, placed, refOf } from '../lib/levels';
 import { dist, progressAlong } from '../lib/polyline';
@@ -134,6 +134,13 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
   const offMap =
     !manualPx && !!gpsPx &&
     (gpsPx.x < -margin || gpsPx.y < -margin || gpsPx.x > map.width + margin || gpsPx.y > map.height + margin);
+
+  /** "2.3 km south-west of": how to describe being off this map. */
+  const away = useMemo(() => {
+    if (!offMap || !georef || !gpsPx || !loc.coords) return '';
+    const edge = pxToGeo(georef, { x: Math.max(0, Math.min(map.width, gpsPx.x)), y: Math.max(0, Math.min(map.height, gpsPx.y)) });
+    return `${formatDistance(haversine(edge, loc.coords))} ${compassPoint(edge, loc.coords)} of`;
+  }, [offMap, georef, gpsPx, loc.coords, map.width, map.height]);
 
   // ---- Other maps of the same place, closer up or further out ------------
   const { maps } = useMaps();
@@ -512,7 +519,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
         ))}
 
       {/* Where a more detailed map takes over */}
-      {mode === 'navigate' && savedRef && closer.map((n) => {
+      {mode !== 'paths' && !candidate && savedRef && closer.map((n) => {
         const ring = n.ring.map((g) => geoToPx(savedRef, g)), top = ring.reduce((a, b) => (b.y < a.y ? b : a));
         const cx = ring.reduce((t, p) => t + p.x, 0) / 4;
         return (
@@ -591,7 +598,7 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
           : !loc.coords
             ? 'Waiting for GPS…'
             : offMap
-              ? `GPS ${acc} puts you outside this map.`
+              ? `GPS ${acc} · you are ${away} this map. You can still look round it.`
               : `GPS ${acc}${snapped ? ' · on path' : ''}${
                   loc.headingSource === 'course'
                     ? ' · facing from direction of travel'
@@ -974,7 +981,8 @@ export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
       </View>
 
       <View style={[s.panel, { paddingBottom: insets.bottom + 12 }]}>
-        {mode === 'navigate' && !tapped && (closer.length > 0 || wider.length > 0) && (
+        {/* Always there, wherever the user is: planning a visit from home counts too. Only out of the way mid-task. */}
+        {!detect && !candidate && !pending && !tool && !naming && !averaging && (closer.length > 0 || wider.length > 0) && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginBottom: 10 }} contentContainerStyle={s.row}>
             {closer.map((n) => (
               <Button key={n.map.id} label={`Closer: ${n.map.name}`} kind={n === inside ? 'primary' : 'plain'} onPress={() => step(n, true)} />
