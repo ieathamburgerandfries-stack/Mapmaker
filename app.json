@@ -24,7 +24,13 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.mapmaker.app"
+      "package": "com.mapmaker.app",
+      "permissions": [
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -45,6 +51,15 @@
           "microphonePermission": false
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "c30c4905-a6f0-452e-b419-b69a198c6a96"
+      }
+    },
+    "owner": "lunius",
+    "updates": {
+      "url": "https://u.expo.dev/c30c4905-a6f0-452e-b419-b69a198c6a96"
+    }
   }
 }
