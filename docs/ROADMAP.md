@@ -387,6 +387,7 @@ Calibration and position
 
 App
 - Not run on a device. Camera, picker, GPS, compass, and speed are unverified.
+- Publishing to Expo (`npm run share`) is set up but not yet tried from an account.
 - **Update the packages later** (looked at 28 Dec 2026). `npm install` warns of 24 vulnerabilities (22 moderate, 2 high). 17 are only in the
   test tools. The other 7 come through `expo` (a build tool) and `react-native-svg` (a CSS reader this app does not use). Everything matches what
   Expo SDK 58 asks for. Do it as one step with the next Expo SDK: update Expo, `npx expo install --fix`, ESLint 10 once Expo's lint rules
