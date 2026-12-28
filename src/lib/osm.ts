@@ -48,7 +48,7 @@ export async function fetchFootpaths(centre: LatLng, radius: number, roads = fal
  */
 export const SG_DATASETS = {
   parkConnectorLoop: 'd_a69ef89737379f231d2ae93fd1c5707f',
-  nparksTracks: 'd_42e47d730a9d5e1fbce131e648c46866',
+  nparksTracks: 'd_306cc1018cb733346681883ee6d73054',
 };
 export const SG_CREDIT = 'Contains information from NParks via data.gov.sg (Singapore Open Data Licence)';
 export const inSingapore = (p: LatLng) => p.lat > 1.15 && p.lat < 1.48 && p.lng > 103.59 && p.lng < 104.1;
@@ -76,6 +76,20 @@ export async function fetchSgLines(datasetId: string, centre: LatLng, radius: nu
   const info = (await poll.json()) as { code: number; data?: { url?: string } };
   if (info.code !== 0 || !info.data?.url) throw new Error('data.gov.sg did not provide the dataset. Try again in a minute.');
   return parseGeoJsonLines(await (await fetch(info.data.url)).json(), centre, radius);
+}
+
+/**
+ * Every NParks line near `centre`: park connectors (2 MB islandwide) and tracks inside parks and
+ * reserves (25 MB).
+ * Dataset ids do change (one did in 2026), so one that is missing is skipped; it is only an
+ * error when none of them can be had.
+ */
+export async function fetchNParks(centre: LatLng, radius: number): Promise<LatLng[][]> {
+  const got = await Promise.allSettled(Object.values(SG_DATASETS).map((id) => fetchSgLines(id, centre, radius)));
+  const ok = got.flatMap((g) => (g.status === 'fulfilled' ? g.value : []));
+  const failed = got.find((g) => g.status === 'rejected');
+  if (!ok.length && failed) throw failed.reason;
+  return ok;
 }
 
 // ---- Photo location -------------------------------------------------------------

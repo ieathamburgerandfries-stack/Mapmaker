@@ -3,6 +3,7 @@ import { File, Paths } from 'expo-file-system';
 import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 
+import type { Folder } from './lib/library';
 import type { MapDoc } from './lib/types';
 
 /**
@@ -11,32 +12,44 @@ import type { MapDoc } from './lib/types';
  * the photo being deleted from the camera roll.
  */
 const KEY = 'mapmaker.maps.v1';
+const FOLDER_KEY = 'mapmaker.folders.v1';
 
-type State = { maps: MapDoc[]; loaded: boolean };
-let state: State = { maps: [], loaded: false };
+type State = { maps: MapDoc[]; folders: Folder[]; loaded: boolean };
+let state: State = { maps: [], folders: [], loaded: false };
 const listeners = new Set<() => void>();
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
+const timers: Record<string, ReturnType<typeof setTimeout>> = {};
 
-function set(maps: MapDoc[], save = true) {
-  state = { maps, loaded: true };
-  listeners.forEach((l) => l());
-  if (!save) return;
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    AsyncStorage.setItem(KEY, JSON.stringify(state.maps)).catch((e) =>
-      console.warn('Mapmaker: could not save maps', e),
-    );
+/** Writes shortly after the last change, so dragging or typing does not write on every step. */
+function saveSoon(key: string, value: () => unknown) {
+  clearTimeout(timers[key]);
+  timers[key] = setTimeout(() => {
+    AsyncStorage.setItem(key, JSON.stringify(value())).catch((e) => console.warn('Mapmaker: could not save', key, e));
   }, 250);
 }
 
+function change(next: Partial<State>) {
+  state = { ...state, ...next };
+  listeners.forEach((l) => l());
+}
+function set(maps: MapDoc[]) {
+  change({ maps });
+  saveSoon(KEY, () => state.maps);
+}
+function setFolders(folders: Folder[]) {
+  change({ folders });
+  saveSoon(FOLDER_KEY, () => state.folders);
+}
+
 export async function loadMaps() {
-  try {
-    const raw = await AsyncStorage.getItem(KEY);
-    set(raw ? (JSON.parse(raw) as MapDoc[]) : [], false);
-  } catch (e) {
-    console.warn('Mapmaker: could not load maps', e);
-    set([], false);
-  }
+  const read = async <T,>(key: string): Promise<T[]> => {
+    try {
+      return JSON.parse((await AsyncStorage.getItem(key)) ?? '[]') as T[];
+    } catch (e) {
+      console.warn('Mapmaker: could not load', key, e);
+      return [];
+    }
+  };
+  change({ maps: await read<MapDoc>(KEY), folders: await read<Folder>(FOLDER_KEY), loaded: true });
 }
 
 export function useMaps(): State {
@@ -51,6 +64,22 @@ export const newId = () => Date.now().toString(36) + Math.random().toString(36).
 
 export function addMap(doc: MapDoc) {
   set([doc, ...state.maps]);
+}
+
+export function addFolder(name: string): string {
+  const id = newId();
+  setFolders([...state.folders, { id, name }]);
+  return id;
+}
+
+export function renameFolder(id: string, name: string) {
+  setFolders(state.folders.map((f) => (f.id === id ? { ...f, name } : f)));
+}
+
+/** Removes the folder only: the maps in it stay, unfiled. */
+export function removeFolder(id: string) {
+  setFolders(state.folders.filter((f) => f.id !== id));
+  set(state.maps.map((m) => (m.folder === id ? { ...m, folder: undefined } : m)));
 }
 
 export function updateMap(id: string, change: (m: MapDoc) => MapDoc) {

@@ -54,13 +54,39 @@ export async function fetchBuilding(at: LatLng): Promise<Building | null> {
   return pickBuilding(parseBuildings(await res.json()), at);
 }
 
-type P = { x: number; y: number };
-function hull(pts: P[]): P[] {
-  const s = [...pts].sort((a, b) => a.x - b.x || a.y - b.y);
-  const cross = (o: P, a: P, b: P) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-  const half = (l: P[]) => { const o: P[] = []; for (const p of l) { while (o.length >= 2 && cross(o[o.length - 2], o[o.length - 1], p) <= 0) o.pop(); o.push(p); } o.pop(); return o; };
-  return [...half(s), ...half(s.reverse())];
+// ---- Finding a building by name -------------------------------------------------
+
+export const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search';
+export type NamedBuilding = Building & { name: string; where: string };
+
+/** Search address. One request per press of the button, as the service's usage policy asks. */
+export function nominatimQuery(name: string, near?: LatLng | null): string {
+  const q = [`q=${encodeURIComponent(name)}`, 'format=jsonv2', 'polygon_geojson=1', 'limit=8'];
+  if (near) q.push(`viewbox=${near.lng - 0.25},${near.lat + 0.25},${near.lng + 0.25},${near.lat - 0.25}`); // prefers, does not restrict to
+  return `${NOMINATIM_URL}?${q.join('&')}`;
 }
+
+/** Search results that have an outline (shops and bus stops do not). */
+export function parseNamed(json: unknown): NamedBuilding[] {
+  type G = { type: string; coordinates: number[][][] | number[][][][] };
+  const list = (Array.isArray(json) ? json : []) as { name?: string; display_name?: string; category?: string; geojson?: G }[];
+  return list.flatMap((r) => {
+    const g = r.geojson;
+    const rings = g?.type === 'Polygon' ? [(g.coordinates as number[][][])[0]] : g?.type === 'MultiPolygon' ? (g.coordinates as number[][][][]).map((p) => p[0]) : [];
+    if (!rings.length || r.category === 'boundary' || r.category === 'place') return [];
+    const ring = rings.sort((a, b) => b.length - a.length)[0].map(([lng, lat]) => ({ lat, lng }));
+    const parts = (r.display_name ?? '').split(', ');
+    return [{ name: r.name || parts[0], where: parts.slice(1, 4).join(', '), ring }];
+  });
+}
+
+export async function findBuildings(name: string, near?: LatLng | null): Promise<NamedBuilding[]> {
+  const res = await fetch(nominatimQuery(name, near), { headers: { 'User-Agent': 'Mapmaker/1.0 (floor plan calibration)' } });
+  if (!res.ok) throw new Error(`OpenStreetMap search replied ${res.status}. Try again in a minute.`);
+  return parseNamed(await res.json());
+}
+
+type P = { x: number; y: number };
 function shape(poly: P[]) {
   let a = 0, cx = 0, cy = 0;
   for (let i = 0; i < poly.length; i++) {
@@ -105,8 +131,11 @@ export type OutlineFit = {
 export function fitOutline(outlinePx: Px[], ring: LatLng[], width: number, height: number): OutlineFit[] {
   if (outlinePx.length < 3 || ring.length < 4) return [];
   const origin: LatLng = { lat: ring.reduce((t, p) => t + p.lat, 0) / ring.length, lng: ring.reduce((t, p) => t + p.lng, 0) / ring.length };
-  const M = hull(ring.map((g) => { const l = toLocal(origin, g); return { x: l.e, y: l.s }; }));
-  const Pp = hull(outlinePx);
+  // True shapes, not wrapped ones: the notches of an L-shaped or stepped building are what
+  // tell one way round from another. Drop the ring's repeated last point.
+  const open = <T,>(l: T[], same: (a: T, b: T) => boolean) => (same(l[0], l[l.length - 1]) ? l.slice(0, -1) : l);
+  const M: P[] = open(ring, (a, b) => a.lat === b.lat && a.lng === b.lng).map((g) => { const l = toLocal(origin, g); return { x: l.e, y: l.s }; });
+  const Pp: P[] = outlinePx;
   const sm = shape(M), sp = shape(Pp);
   const rimP = rim(Pp, 90), rimM = rim(M, 90);
   // Picture pixel -> metres: scale k, turn r, centroid to centroid plus a shift.

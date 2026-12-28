@@ -9,28 +9,48 @@ export type RGB = [number, number, number];
 // ---- Colour ----------------------------------------------------------------
 
 /**
- * The colour of the line under a tap. A walkway on a map is often only a few
- * pixels wide and a finger is not, so a plain average would mostly pick up the
- * background. Instead: look at the patch around the tap, take its commonest
- * colour as the background, and return the average of the pixels that differ
- * most from it. On a broad area of one colour this is just that colour.
+ * The colour of the line under a tap. A walkway on a map is often only a few pixels wide and a
+ * finger is not, so an average would mostly pick up the ground beside it. Instead, look for the
+ * pixel within the finger's reach (`radius`) that stands out most as a line: one that differs from
+ * what lies on both of two opposite sides. Nearer to the tap counts for more. With no line about
+ * (a broad path, or a lawn), it is just the commonest colour there.
  */
 export function sampleColour(r: Raster, x: number, y: number, radius = 5): RGB {
-  const px: RGB[] = [];
-  for (let yy = Math.max(0, Math.round(y) - radius); yy <= Math.min(r.h - 1, Math.round(y) + radius); yy++)
-    for (let xx = Math.max(0, Math.round(x) - radius); xx <= Math.min(r.w - 1, Math.round(x) + radius); xx++) {
-      const i = (yy * r.w + xx) * 4;
-      px.push([r.data[i], r.data[i + 1], r.data[i + 2]]);
+  const at = (xx: number, yy: number): RGB => {
+    const i = (Math.max(0, Math.min(r.h - 1, yy)) * r.w + Math.max(0, Math.min(r.w - 1, xx))) * 4;
+    return [r.data[i], r.data[i + 1], r.data[i + 2]];
+  };
+  const diff = (a: RGB, b: RGB) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+  const cx = Math.round(x), cy = Math.round(y), patch: RGB[] = [];
+  for (let yy = cy - radius; yy <= cy + radius; yy++) for (let xx = cx - radius; xx <= cx + radius; xx++)
+    if (Math.hypot(xx - cx, yy - cy) <= radius && xx >= 0 && yy >= 0 && xx < r.w && yy < r.h) patch.push(at(xx, yy));
+  if (!patch.length) return at(cx, cy);
+  const common = [0, 1, 2].map((c) => patch.map((q) => q[c]).sort((p, q) => p - q)[patch.length >> 1]) as unknown as RGB;
+  const ground = ycc(...common);
+  let best = 0, bx = cx, by = cy;
+  for (let yy = cy - radius; yy <= cy + radius; yy++) for (let xx = cx - radius; xx <= cx + radius; xx++) {
+    const away = Math.hypot(xx - cx, yy - cy);
+    if (away > radius || xx < 0 || yy < 0 || xx >= r.w || yy >= r.h) continue;
+    const c = at(xx, yy);
+    let ridge = 0;
+    for (const step of [3, 5, 8]) for (const [dx, dy] of [[1, 0], [0, 1], [0.7, 0.7], [0.7, -0.7]]) {
+      const ox = Math.round(dx * step), oy = Math.round(dy * step);
+      ridge = Math.max(ridge, Math.min(diff(c, at(xx + ox, yy + oy)), diff(c, at(xx - ox, yy - oy))));
     }
-  const med = [0, 1, 2].map((c) => px.map((p) => p[c]).sort((a, b) => a - b)[px.length >> 1]);
-  const far = px
-    .map((p) => ({ p, d: Math.abs(p[0] - med[0]) + Math.abs(p[1] - med[1]) + Math.abs(p[2] - med[2]) }))
-    .sort((a, b) => b.d - a.d);
-  // Uniform patch: nothing stands out, so use it all. Otherwise the most different sixth.
-  const pick = far[0].d < 40 ? far : far.slice(0, Math.max(3, Math.round(px.length / 6)));
-  const sum = [0, 0, 0];
-  for (const { p } of pick) { sum[0] += p[0]; sum[1] += p[1]; sum[2] += p[2]; }
-  return [sum[0] / pick.length, sum[1] / pick.length, sum[2] / pick.length];
+    // Routes are drawn in colour, lettering in black or white: so go by hue, where the pixel has one.
+    const [, cb, cr] = ycc(...c), hue = Math.hypot(cb, cr) < 12 ? 0 : 2.5 * Math.hypot(cb - ground[1], cr - ground[2]);
+    ridge = (ridge < 32 ? 0 : 0.4 * ridge + 0.6 * hue) * (1 - (0.4 * away) / (radius + 1));
+    if (ridge > best) { best = ridge; bx = xx; by = yy; }
+  }
+  if (best < 20) return common;
+  // Average the line's own pixels around there, to steady the colour against print grain.
+  const core = at(bx, by), sum = [0, 0, 0];
+  let n = 0;
+  for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+    const c = at(bx + dx, by + dy);
+    if (diff(c, core) < 30) { sum[0] += c[0]; sum[1] += c[1]; sum[2] += c[2]; n++; }
+  }
+  return [sum[0] / n, sum[1] / n, sum[2] / n];
 }
 
 /**
@@ -182,6 +202,47 @@ export function colourMask(r: Raster, colours: RGB[], tolerance: number, dist = 
   const data = new Uint8Array(r.w * r.h);
   for (let p = 0; p < data.length; p++) if (dist[p] <= tolerance) data[p] = 1;
   return { w: r.w, h: r.h, data };
+}
+
+/** Sliding minimum (or maximum) over a square of side 2R + 1. */
+function slide(v: Float32Array, w: number, h: number, R: number, max: boolean): Float32Array {
+  const pass = (src: Float32Array, n: number, m: number, along: number, across: number) => {
+    const out = new Float32Array(src.length);
+    for (let j = 0; j < m; j++) for (let i = 0; i < n; i++) {
+      let b = src[j * across + i * along];
+      for (let k = Math.max(0, i - R); k <= Math.min(n - 1, i + R); k++) { const q = src[j * across + k * along]; if (max ? q > b : q < b) b = q; }
+      out[j * across + i * along] = b;
+    }
+    return out;
+  };
+  return pass(pass(v, w, h, 1, w), h, w, w, 1);
+}
+
+/**
+ * Thin coloured lines, found by contrast rather than by exact colour. In a photo a line three
+ * pixels wide drifts from orange to brown to pink along its length, because print, blur and the
+ * phone's sharpening all bleed into it; but it stays redder (say) than whatever is on both sides
+ * of it. So: measure each pixel along the sample's hue, and keep what rises above its
+ * surroundings. Broad areas of the same colour do not rise above themselves and drop out, as does
+ * black or white lettering, which has no hue.
+ * Null when the tap was not on a thin coloured line (then plain colour matching suits better).
+ */
+export function lineMask(r: Raster, colour: RGB, seed: Px, strict = 1): Mask | null {
+  const { w, h } = r, n = w * h, [, cb, cr] = ycc(...colour), chroma = Math.hypot(cb, cr);
+  if (chroma < 10) return null;
+  const v = new Float32Array(n);
+  for (let p = 0, i = 0; p < n; p++, i += 4) { const c = ycc(r.data[i], r.data[i + 1], r.data[i + 2]); v[p] = (c[1] * cb + c[2] * cr) / chroma; }
+  const R = Math.max(3, Math.round(Math.max(w, h) * 0.006));
+  const ground = slide(slide(v, w, h, R, false), w, h, R, true);
+  // How far the tapped line itself rises, as the yardstick for the rest of it.
+  let rise = 0;
+  const reach = Math.round(Math.max(w, h) * 0.012);
+  for (let y = Math.max(0, Math.round(seed.y) - reach); y <= Math.min(h - 1, Math.round(seed.y) + reach); y++)
+    for (let x = Math.max(0, Math.round(seed.x) - reach); x <= Math.min(w - 1, Math.round(seed.x) + reach); x++) rise = Math.max(rise, v[y * w + x] - ground[y * w + x]);
+  if (rise < 14) return null;
+  const least = Math.max(8, 0.35 * rise) * strict, own = Math.min(12, 0.3 * chroma), data = new Uint8Array(n);
+  for (let p = 0; p < n; p++) if (v[p] - ground[p] >= least && v[p] >= own) data[p] = 1;
+  return { w, h, data };
 }
 
 /**
@@ -434,6 +495,9 @@ export function simplify(pts: Px[], eps: number): Px[] {
 export type Network = { nodes: PathNode[]; edges: PathEdge[] };
 export type Detection = Network & { /** The colour tolerance that was used. */ tolerance: number };
 
+/** The setting that stands for "as measured" when only thin lines are being followed. */
+const LINE_TOLERANCE = 28;
+
 export type DetectOptions = {
   /** How close a pixel's colour must be to a sample to count as walkway. Chosen per picture when omitted. */
   tolerance?: number;
@@ -442,10 +506,10 @@ export type DetectOptions = {
   /** Join line ends across gaps up to this fraction of the picture diagonal. 0 turns it off. */
   bridge?: number;
   /**
-   * Where the user tapped (in this raster's pixels). The line's thickness there is measured and
+   * Where the user tapped for each colour (in this raster's pixels), or null for a colour picked from the swatches. The line's thickness there is measured and
    * strokes much thinner (lettering, symbols) or much thicker (filled areas) in the same colour are dropped.
    */
-  seeds?: Px[];
+  seeds?: (Px | null)[];
   /**
    * For dashed or dotted lines: close gaps up to about twice this many pixels, so the dashes
    * merge into one line before it is traced. 0 or omitted for solid lines.
@@ -477,12 +541,61 @@ function depth(m: Mask): Float32Array {
  * nodes and edges -> drop specks and stubs -> bridge gaps.
  */
 export function detectWalkways(r: Raster, colours: RGB[], opts: DetectOptions = {}): Detection {
+  const taps = opts.seeds?.length === colours.length ? opts.seeds : null;
+  if (!taps) return trace(r, colours, null, opts);
+  // Each tapped colour is looked for as a thin line first; whatever is not one, by plain colour.
+  // Every line is traced by itself: mixed together, two routes drawn side by side would run into one.
+  const strict = opts.tolerance ? LINE_TOLERANCE / opts.tolerance : 1;
+  const parts: Detection[] = [], broad: number[] = [];
+  colours.forEach((c, i) => {
+    const mask = taps[i] && lineMask(r, c, taps[i]!, strict);
+    if (!mask) return broad.push(i);
+    const got = trace(r, [c], mask, { ...opts, seeds: [taps[i]], bridge: Math.min(opts.bridge ?? 0.12, 0.05) });
+    parts.push({ ...got, edges: got.edges.map((e) => ({ ...e, route: i })) });
+  });
+  if (!parts.length) return trace(r, colours, null, opts);
+  if (broad.length) {
+    const got = trace(r, broad.map((i) => colours[i]), null, { ...opts, seeds: broad.map((i) => taps[i]) });
+    parts.push({ ...got, edges: got.edges.map((e) => ({ ...e, route: broad[e.route ?? 0] })) });
+  }
+  return { ...mergeNetworks(parts, 0.007 * Math.hypot(r.w, r.h) * (opts.scale ?? 1)), tolerance: parts[parts.length - 1].tolerance };
+}
+
+/** Puts networks together, leaving out stretches that run within `near` of one already there. */
+function mergeNetworks(nets: Network[], near: number): Network {
+  const out: Network = { nodes: [], edges: [] };
+  const placed: [Px, Px][] = [];
+  nets.forEach((net, k) => {
+    const pos = new Map(net.nodes.map((n) => [n.id, n]));
+    const covered = (p: Px) => placed.some(([a, b]) => {
+      const dx = b.x - a.x, dy = b.y - a.y, t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+      return Math.hypot(a.x + t * dx - p.x, a.y + t * dy - p.y) < near;
+    });
+    const fresh = net.edges.filter((e) => {
+      const a = pos.get(e.a)!, b = pos.get(e.b)!;
+      return !(covered(a) && covered(b) && covered({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }));
+    });
+    const used = new Set(fresh.flatMap((e) => [e.a, e.b]));
+    out.nodes.push(...net.nodes.filter((n) => used.has(n.id)).map((n) => ({ ...n, id: `${k}${n.id}` })));
+    out.edges.push(...fresh.map((e) => ({ ...e, a: `${k}${e.a}`, b: `${k}${e.b}` })));
+    for (const e of fresh) placed.push([pos.get(e.a)!, pos.get(e.b)!]);
+  });
+  return out;
+}
+
+/** One pass of tracing: a ready-made mask of line pixels, or else everything close in colour to `colours`. */
+function trace(r: Raster, colours: RGB[], ready: Mask | null, opts: DetectOptions): Detection {
   const { scale = 1, bridge = 0.12 } = opts;
   const diag = Math.hypot(r.w, r.h);
-  const dist = colourDistance(r, colours);
-  const tolerance = opts.tolerance ?? autoTolerance(dist);
   const area = r.w * r.h;
-  let raw = colourMask(r, colours, tolerance, dist);
+  let tolerance = opts.tolerance ?? LINE_TOLERANCE;
+  let raw: Mask;
+  if (ready) raw = ready;
+  else {
+    const dist = colourDistance(r, colours);
+    tolerance = opts.tolerance ?? autoTolerance(dist);
+    raw = colourMask(r, colours, tolerance, dist);
+  }
   if (opts.join) {
     // Dashes are tiny separate marks: swell them until they touch, then shrink back.
     const n = Math.round(opts.join);
@@ -491,12 +604,13 @@ export function detectWalkways(r: Raster, colours: RGB[], opts: DetectOptions = 
   }
   const mask = fillHoles(removeSmall(close(raw), Math.max(12, area * 0.0004)), area * 0.004);
   const centre = thin(mask);
-  if (opts.seeds?.length) {
+  const seeds = opts.seeds?.filter((q): q is Px => !!q) ?? [];
+  if (seeds.length) {
     // Thickness of the line the user tapped = the deepest mask pixel near each tap.
     const deep = depth(mask);
     let half = 0;
     const reach = Math.max(4, Math.round(diag * 0.012));
-    for (const sd of opts.seeds) {
+    for (const sd of seeds) {
       let best = 0;
       for (let y = Math.max(0, Math.round(sd.y) - reach); y <= Math.min(r.h - 1, Math.round(sd.y) + reach); y++)
         for (let x = Math.max(0, Math.round(sd.x) - reach); x <= Math.min(r.w - 1, Math.round(sd.x) + reach); x++)
@@ -709,7 +823,7 @@ export function lightLines(src: Raster, contrast = 28): Mask {
 }
 
 /**
- * The outline of the building on a floor plan: the convex shape wrapped round
+ * The outline of the building on a floor plan, notches and wings included, shrink-wrapped round
  * the wall lines: the largest connected group plus any sizeable group right beside it,
  * so a separate wing is included but stray marks, lettering and the board's edge are not. Used to keep the position dot
  * inside the building, and as the shape to fit to the building's real footprint.
@@ -754,24 +868,195 @@ export function buildingOutline(walls: Mask): Px[] | null {
     }
   }
   const best = cand.filter((c) => c.used).flatMap((c) => c.b);
-  // Convex hull (monotone chain) of that group.
-  const pts = best.map((p) => ({ x: p % w, y: Math.floor(p / w) })).sort((a, b) => a.x - b.x || a.y - b.y);
-  const cross = (o: Px, a: Px, b: Px) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-  const half = (list: Px[]) => { const out: Px[] = []; for (const p of list) { while (out.length >= 2 && cross(out[out.length - 2], out[out.length - 1], p) <= 0) out.pop(); out.push(p); } out.pop(); return out; };
-  return simplify([...half(pts), ...half([...pts].reverse())], Math.max(2, Math.max(w, h) * 0.006));
+  // Shrink-wrap: thicken the walls until doorways and broken lines close, flood in from the
+  // edge of the picture, and what the flood cannot reach is the building. Worked out on a
+  // coarse grid, which is plenty for an outline and much faster.
+  const cell = Math.max(1, Math.round(Math.max(w, h) / 300));
+  const pad = 14, gw = Math.ceil(w / cell) + 2 * pad, gh = Math.ceil(h / cell) + 2 * pad;
+  const seed = new Uint8Array(gw * gh);
+  for (const p of best) seed[(Math.floor(Math.floor(p / w) / cell) + pad) * gw + Math.floor((p % w) / cell) + pad] = 1;
+  const reachCells = 9; // closes gaps in the outer wall up to about 6% of the plan
+  let m: Mask = { w: gw, h: gh, data: seed };
+  for (let i = 0; i < reachCells; i++) m = morph(m, true);
+  const outside = new Uint8Array(gw * gh);
+  const flood = [0];
+  outside[0] = 1;
+  while (flood.length) {
+    const p = flood.pop()!, x = p % gw, y = (p - x) / gw;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const xx = x + dx, yy = y + dy, q = yy * gw + xx;
+      if (xx < 0 || yy < 0 || xx >= gw || yy >= gh || outside[q] || m.data[q]) continue;
+      outside[q] = 1; flood.push(q);
+    }
+  }
+  let body: Mask = { w: gw, h: gh, data: outside.map((v) => 1 - v) };
+  for (let i = 0; i < reachCells; i++) body = morph(body, false); // undo the thickening
+  const rim = traceOutline(body);
+  if (!rim) return null;
+  const px = rim.map((q) => ({ x: (q.x - pad) * cell, y: (q.y - pad) * cell }));
+  // A closed line has no ends to simplify between, so split it at its two most distant points.
+  let far = 0, fd = 0;
+  px.forEach((q, i) => { const d = Math.hypot(q.x - px[0].x, q.y - px[0].y); if (d > fd) { fd = d; far = i; } });
+  const eps = Math.max(2, Math.max(w, h) * 0.008);
+  return [...simplify(px.slice(0, far + 1), eps).slice(0, -1), ...simplify([...px.slice(far), px[0]], eps).slice(0, -1)];
 }
 
-/** Nearest point inside a convex outline: `p` itself when it is inside, otherwise the closest point on the edge. */
+/** The boundary of the largest blob in a mask, as the corner points of its pixels, in order. */
+function traceOutline(m: Mask): Px[] | null {
+  const big = largestBlob(m);
+  if (!big) return null;
+  const { w, h, data } = big;
+  const on = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && data[y * w + x] === 1;
+  const start = data.indexOf(1);
+  // Walk the pixel edges keeping the blob on the right-hand side.
+  let x = start % w, y = Math.floor(start / w), dir = 0; // 0 right, 1 down, 2 left, 3 up
+  const x0 = x, y0 = y, out: Px[] = [];
+  do {
+    out.push({ x, y });
+    [x, y] = [x + [1, 0, -1, 0][dir], y + [0, 1, 0, -1][dir]];
+    // The two pixels ahead of this corner, left and right of the direction of travel.
+    const L = [[x, y - 1], [x, y], [x - 1, y], [x - 1, y - 1]][dir], R = [[x, y], [x - 1, y], [x - 1, y - 1], [x, y - 1]][dir];
+    if (on(L[0], L[1])) dir = (dir + 3) % 4;
+    else if (!on(R[0], R[1])) dir = (dir + 1) % 4;
+  } while ((x !== x0 || y !== y0) && out.length < 4 * w * h);
+  return out;
+}
+
+function largestBlob(m: Mask): Mask | null {
+  const seen = new Uint8Array(m.data.length);
+  let best: number[] = [];
+  for (let s = 0; s < seen.length; s++) {
+    if (!m.data[s] || seen[s]) continue;
+    const blob = [s];
+    seen[s] = 1;
+    for (let i = 0; i < blob.length; i++) {
+      const p = blob[i], x = p % m.w;
+      for (const q of [x > 0 ? p - 1 : -1, x < m.w - 1 ? p + 1 : -1, p - m.w, p + m.w])
+        if (q >= 0 && q < seen.length && m.data[q] && !seen[q]) { seen[q] = 1; blob.push(q); }
+    }
+    if (blob.length > best.length) best = blob;
+  }
+  if (!best.length) return null;
+  const data = new Uint8Array(seen.length);
+  for (const p of best) data[p] = 1;
+  return { w: m.w, h: m.h, data };
+}
+
+/** Nearest point inside an outline of any shape: `p` itself when it is inside, otherwise the closest point on the edge. */
 export function keepInside(outline: Px[], p: Px): Px {
-  let inside = true, sign = 0, best = p, bd = Infinity;
-  for (let i = 0; i < outline.length; i++) {
-    const a = outline[i], b = outline[(i + 1) % outline.length];
-    const c = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-    if (c !== 0) { if (sign && Math.sign(c) !== sign) inside = false; sign = sign || Math.sign(c); }
+  let inside = false, best = p, bd = Infinity;
+  for (let i = 0, j = outline.length - 1; i < outline.length; j = i++) {
+    const a = outline[j], b = outline[i];
+    if (a.y > p.y !== b.y > p.y && p.x < ((a.x - b.x) * (p.y - b.y)) / (a.y - b.y) + b.x) inside = !inside;
     const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy || 1;
     const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
     const q = { x: a.x + t * dx, y: a.y + t * dy }, d = Math.hypot(q.x - p.x, q.y - p.y);
     if (d < bd) { bd = d; best = q; }
   }
   return inside ? p : best;
+}
+
+// ---- "You are here" -----------------------------------------------------------
+
+/**
+ * Finds the "You are here" label on a sign: a solid red box with pale lettering
+ * and a pointer. Returns the pointer's tip (the spot itself), or the middle of
+ * the box when it has no pointer. Null when nothing on the picture looks like one.
+ */
+export function findYouAreHere(r: Raster): { tip: Px; box: { x0: number; y0: number; x1: number; y1: number } } | null {
+  const { w, h } = r, n = w * h, mask = new Uint8Array(n);
+  for (let p = 0, i = 0; p < n; p++, i += 4) {
+    const R = r.data[i], G = r.data[i + 1], B = r.data[i + 2];
+    if (R > 95 && R - G > 0.38 * R && R - B > 0.32 * R && Math.abs(G - B) < 0.3 * R) mask[p] = 1;
+  }
+  const seen = new Uint8Array(n), side = Math.max(w, h);
+  // Look for boxes in an "opened" copy, where thin red lines (the pointer, red trails touching
+  // it) have been worn away and only solid patches are left.
+  // The lettering inside the box is filled in first, or it would break the box up.
+  let solid: Mask = { w, h, data: mask };
+  for (const grow of [true, true, false, false, false, false, true, true]) solid = morph(solid, grow);
+  const thick = solid.data;
+  let best: { score: number; tip: Px; box: { x0: number; y0: number; x1: number; y1: number } } | null = null;
+  for (let s = 0; s < n; s++) {
+    if (!thick[s] || seen[s]) continue;
+    const blob = [s];
+    seen[s] = 1;
+    for (let i = 0; i < blob.length; i++) {
+      const p = blob[i], x = p % w, y = (p - x) / w;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy, q = yy * w + xx;
+        if (xx >= 0 && yy >= 0 && xx < w && yy < h && thick[q] && !seen[q]) { seen[q] = 1; blob.push(q); }
+      }
+    }
+    if (blob.length < side * side * 0.00015 || blob.length > n * 0.03) continue;
+    // The box is where the red is dense: keep the rows and columns that are mostly red.
+    const cols = new Map<number, number>(), rows = new Map<number, number>();
+    for (const p of blob) { const x = p % w, y = (p - x) / w; cols.set(x, (cols.get(x) ?? 0) + 1); rows.set(y, (rows.get(y) ?? 0) + 1); }
+    const span = (c: Map<number, number>) => { const top = [...c.values()].sort((a, b) => b - a)[Math.floor(c.size * 0.15)]; const k = [...c].filter(([, v]) => v > top * 0.45).map(([q]) => q); return [k.reduce((a, b) => Math.min(a, b)), k.reduce((a, b) => Math.max(a, b))]; };
+    const [x0, x1] = span(cols), [y0, y1] = span(rows);
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    if (bw < 10 || bh < 7 || bw / bh > 4.5 || bh / bw > 1.4) continue;
+    let red = 0, pale = 0;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const i = (y * w + x) * 4;
+      if (mask[y * w + x]) red++;
+      else if (Math.min(r.data[i], r.data[i + 1], r.data[i + 2]) > 105) pale++;
+    }
+    const fill = red / (bw * bh), ink = pale / (bw * bh);
+    if (fill < 0.5 || fill > 0.97 || ink < 0.02) continue; // solid red with some pale lettering in it
+    // The lettering sits inside a red margin. Red lettering on white (a logo, say) has no such margin.
+    let rim = 0, rimRed = 0;
+    const inset = Math.max(1, Math.round(bh * 0.06));
+    for (let x = x0 + inset; x <= x1 - inset; x++) for (const y of [y0 + inset, y1 - inset]) { rim++; if (mask[y * w + x]) rimRed++; }
+    if (rimRed < 0.5 * rim) continue;
+    const tip = followPointer(r, { x0, y0, x1, y1 });
+    const score = fill * Math.min(1, ink * 8) * Math.sqrt(blob.length);
+    if (!best || score > best.score) best = { score, tip, box: { x0, y0, x1, y1 } };
+  }
+  return best && { tip: best.tip, box: best.box };
+}
+
+/**
+ * The end of a label's pointer. Rays are cast from the box in every direction; the pointer is
+ * the direction with the most red in it before the red gives out (but not
+ * indefinitely: something red that runs on for many box-widths is a trail, not a pointer).
+ */
+function followPointer(r: Raster, box: { x0: number; y0: number; x1: number; y1: number }): Px {
+  const { w, h } = r, bw = box.x1 - box.x0, bh = box.y1 - box.y0;
+  const cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2, limit = 2 * bw, rim = Math.max(2, bh * 0.15);
+  // How red a spot is, 0..1. The line is thin and blurred, so take the reddest of the pixels around.
+  // Orange and brown (green well above blue) are trails, and count for less.
+  const redness = (x: number, y: number) => {
+    let m = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const xx = Math.round(x) + dx, yy = Math.round(y) + dy;
+      if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+      const i = (yy * w + xx) * 4, R = r.data[i], G = r.data[i + 1], B = r.data[i + 2];
+      if (R > 60) m = Math.max(m, (R - Math.max(G, B)) / R - Math.max(0, (G - B) / R - 0.05));
+    }
+    return m;
+  };
+  let best = { x: cx, y: cy }, top = Math.max(1, bh * 0.08);
+  // Rays start at points round the box's edge, since pointers often leave from a corner.
+  const starts: Px[] = [];
+  for (let k = 0; k <= 6; k++) {
+    starts.push({ x: box.x0 + (bw * k) / 6, y: box.y0 }, { x: box.x0 + (bw * k) / 6, y: box.y1 });
+    starts.push({ x: box.x0, y: box.y0 + (bh * k) / 6 }, { x: box.x1, y: box.y0 + (bh * k) / 6 });
+  }
+  for (const st of starts) for (let a = 0; a < 180; a++) {
+    const c = Math.cos((a * Math.PI) / 90), s = Math.sin((a * Math.PI) / 90);
+    // Outward only: a ray that crosses the label would score the label's own red.
+    const px = st.x + c * 2, py = st.y + s * 2;
+    if (px > box.x0 && px < box.x1 && py > box.y0 && py < box.y1) continue;
+    let sum = 0, peak = 0, last = 0, miss = 0;
+    for (let d = 1; d <= limit && miss < 8; d++) {
+      const x = st.x + c * d, y = st.y + s * d;
+      if (x > box.x0 - rim && x < box.x1 + rim && y > box.y0 - rim && y < box.y1 + rim) continue; // the label's own border
+      const v = redness(x, y) - 0.12;
+      sum += v; miss = v > 0 ? 0 : miss + 1;
+      if (sum > peak) { peak = sum; last = d; }
+    }
+    if (peak > top && last < limit - 1) { top = peak; best = { x: st.x + c * last, y: st.y + s * last }; }
+  }
+  return best;
 }

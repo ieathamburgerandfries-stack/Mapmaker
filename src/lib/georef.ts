@@ -1,4 +1,4 @@
-import { fromLocal, haversine, toLocal } from './geo';
+import { fromLocal, haversine, offset, toLocal } from './geo';
 import type { ControlPoint, LatLng, Px } from './types';
 
 /**
@@ -120,4 +120,14 @@ export function controlSpread(points: ControlPoint[]): number {
     for (let j = i + 1; j < points.length; j++)
       m = Math.max(m, haversine(points[i].geo, points[j].geo));
   return m;
+}
+
+/**
+ * A compass bearing as a direction on the picture (radians, 0 = right, clockwise). Both points are
+ * worked out from the same place: measuring from the dot as drawn would turn the arrow whenever
+ * the dot had been moved onto a path.
+ */
+export function bearingOnPicture(ref: GeoRef, here: LatLng, bearing: number): number {
+  const a = geoToPx(ref, here), b = geoToPx(ref, offset(here, bearing, 10));
+  return Math.atan2(b.y - a.y, b.x - a.x);
 }

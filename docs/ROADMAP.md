@@ -1,22 +1,27 @@
 # Mapmaker: limitations and future work
 
 One list, so nothing is forgotten. Update it whenever something is finished, found or deferred.
-Last updated 27 Dec 2026.
+Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working and unit-tested (49 tests), and driven end to end in a browser with simulated GPS:
-picture import; corner and circle correction; lighting (to white paper) and colour restore;
-guided capture (photos are processed in the background while the next is taken); removing
-glare with a second photo; joining overlapping photos; walkway detection with gap
-bridging and route colours; calibration (pins, north + scale + one pin, automatic alignment
-against OpenStreetMap or NParks data); cross-check of detected paths against real ones;
-smoothed position, snap to paths, facing direction;
-routing and progress.
+Working, unit-tested (60 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+with simulated GPS:
+- **Home page**: list of maps, search by name, custom folders, add button.
+- **Adding a map**: Outdoor or Indoor is asked first and decides the scan. Outdoor finds walkways
+  and lines them up with real paths; Indoor finds walls and fits the plan to its building.
+- **Pictures**: guided capture, corner and circle correction, lighting, colour restore, glare
+  removal with a second photo, joining overlapping photos.
+- **Placing**: "You are here" finder, pins, north + scale + one pin, automatic alignment
+  (OpenStreetMap or NParks), building fit by location or name, cross-check against real paths.
+- **Using**: smoothed position, snap to paths, facing direction, routing and progress.
 
-Not yet done at all: running on a physical phone; the live OpenStreetMap and data.gov.sg
-servers (tests use stand-ins; the data.gov.sg download endpoint was checked by hand and
-answers as the code expects).
+Stays an **Expo Go** build for now; function comes before publication. Expo Go on the App Store
+(58.0.9) matches this project's SDK 58, so it can be opened on an iPhone today.
+
+Not done yet: running on a physical phone or in Apple's iOS Simulator (which needs Xcode on the
+Mac; it is not installed). The Overpass server (footpaths, building near me) has not been tried
+live. Tried live: building search by name (Nominatim) and both NParks files.
 
 ## Materials needed (to collect)
 
@@ -25,7 +30,7 @@ How to take them is in [CAPTURE_GUIDE.md](CAPTURE_GUIDE.md). In rough order of u
 1. **Two photos of the same sign from different angles**, both with visible reflections.
    Tests glare removal for real (so far only tested on an artificial pair).
 2. **A set of 4-9 overlapping close-ups of one sign**, plus one whole-sign photo. Tests joining,
-   and whether thin trails (MacRitchie) become detectable.
+   and how much finer detail it gives (MacRitchie's thin trails are now followed without it).
 3. **A walk with the phone**: stand at 3-4 identifiable spots shown on one map and note where
    you were (a screenshot of the phone's own map app at each is enough). This is the only way
    to measure how accurately the app places you.
@@ -33,8 +38,9 @@ How to take them is in [CAPTURE_GUIDE.md](CAPTURE_GUIDE.md). In rough order of u
    Seletar, MacRitchie), for comparison with the difficult versions.
 5. **A sign with a bold circular border photographed at a steep angle**, with the frame's four
    corners also in shot. Tests circle correction against corner correction.
-6. **A floor plan with a "You are here" marker** (mall or hotel), photographed where it hangs,
-   with location on. Ideally also the building's name, to find its outline.
+6. **A floor plan photographed where it hangs, with location on, and the building's name.**
+   The name matters most: the building fit has still only been tried on made-up outlines. The
+   name of the mall and the hotel already sent would do.
 7. **A short video sweep across a sign** (5-10 s), for when video capture is built.
 8. **Running the app on a phone**: any crash, anything slow (note roughly how many seconds),
    and whether the compass cone points the right way.
@@ -76,6 +82,34 @@ Better source pictures help more than any algorithm: square-on, filling the fram
 reflections (shoot from slightly to one side, or shade the glass), and one close-up per
 quarter of the sign if the trails are thin.
 
+## Test case: NParks signs from the web against the official maps
+
+Run 28 Dec 2026. NParks lists 57 parks, of which 38 publish a map as PDF. All 38 were compared with
+627 pictures found by web image search. None of these are in the repository. 41 pictures of park
+signs were then looked at closely (a mix of real sign photos and copies of the artwork).
+
+| Question | Result |
+| --- | --- |
+| Is the right park recognised? | Yes for 36 of the 38 whose park has a published PDF: the right map had the most agreeing points. Missed: Admiralty and Upper Seletar. |
+| Are wrong parks rejected? | Mostly. NParks signs share legend, icons and logo, so wrong maps reached 46 agreeing points, but bunched together. Points are now weighted by how widely they are spread. With that rule one wrong map in the set would still pass (Kent Ridge for a Mount Faber sign, though Mount Faber scored far higher), and four right ones are turned down for weak evidence. |
+| How well does the photo sit on the official map? | Typically within about 2 px on a 1400 px map (middle value over 36), and within 4 px for 30 of them. Two were 11 px out. Offsets above about 14 px cannot be seen by this check. |
+| Is "You are here" found? | The label was found on 25 of 41; most tips are within a few pixels. Two false finds (a legend icon, the NParks logo), so the app shows the spot and asks. Small or dark labels are missed. |
+
+What it led to:
+- **Trails are now found by contrast in hue, not exact colour.** On a photo a 3 px trail drifts
+  from orange to brown to pink. Matching one colour picked up the forest instead. Looking for "redder
+  than both sides" follows the MacRitchie trail nearly end to end from one tap, and the tap may
+  miss by a finger's width. Colours tapped later are traced separately and added.
+- **Alignment on real data.** With north, the scale bar and one rough pin, the user's own MacRitchie
+  photo was lined up with the real NParks tracks, and TreeTop Walk, Golf Link, Lornie Trail and the
+  Petai loop all fall into place. The pin position was estimated, not measured on site, so this
+  shows the shapes agree, not how accurate the dot would be there.
+- Earlier the search could shrink the map onto one path and report a high match. Distances are now
+  measured relative to the picture, the match is corrected for chance, and it refuses to
+  start when too little path has been found (a short stretch gave a confident answer 12 degrees out).
+- The NParks Tracks file had moved to a new ID, so "Align: NParks" could not have worked. Fixed, and
+  one missing file no longer stops the other. The Tracks file is 25 MB: slow on mobile data.
+
 ## Test case: floor plans (fire-escape plans, white lines on black)
 
 Two photos, run 27 Dec 2026 (not in the repository).
@@ -87,16 +121,15 @@ Two photos, run 27 Dec 2026 (not in the repository).
 
 Wall lines (27 Dec 2026): a detector for thin light lines on a dark board (brighter than their
 own surroundings, so glare does not matter) extracts the walls cleanly on both plans,
-including under the mall board's glare patches. The convex outline wrapped round them fits
-the hotel plan exactly; on the mall plan the first version missed the separate south wing
-(fixed by also taking in sizeable groups of lines right beside the main one; re-run, it now includes the wing and leaves out the edge of the board). The outline is
-used to keep the position dot inside the building.
+including under the mall board's glare patches. The outline follows the building's true shape
+(28 Dec), wings and notches included, on both plans. It is used to keep the position dot inside the building.
 
 Fitting the plan to the building (27 Dec 2026): built. The building is looked up on
 OpenStreetMap from where the photo was taken (or the first pin, or live GPS), and the plan's
 outline is laid on its footprint by trying every rotation; near-symmetrical buildings give
-several candidates to step through. Unit-tested on a made-up building. Not yet tried on a
-real building or against the live server: the two test photos carry no location.
+several candidates to step through. The building can also be found by name (28 Dec; ION Orchard,
+Northpoint City and VivoCity return outlines, Marina Bay Sands does not). The fit itself has only
+been tried on made-up buildings: the two test photos carry no location or name.
 
 Lighting on dark boards (27 Dec 2026): correcting the negative and turning it back works in
 principle and is built, with a prompt. On the mall photo it darkens the board overall (block
@@ -104,18 +137,14 @@ brightness 34-171 before, 11-126 after) but the glare patches are still clearly 
 second photo from another angle remains the real fix for glare.
 
 Next for floor plans, in order of value:
-1. **Try the building fit for real**: needs a floor-plan photo taken with location on, in a
-   building whose outline is on OpenStreetMap.
-2. **Find the building by name** as well as by location (a search box; OpenStreetMap's
-   name search).
-3. **Upper floors from the ground floor.** The ground floor matches the footprint best. Other
+1. **Try the building fit for real**: needs the building's name, or a photo with location on.
+2. **Upper floors from the ground floor.** The ground floor matches the footprint best. Other
    floors can be tied to it by features that sit in the same place on every floor: lift
    shafts and stair cores. Needs: a way to mark or detect lifts on each plan (the crossed-box
    symbol is a good target), then a fit between the two sets of marks; and a floor picker.
-4. **True outline instead of a convex one**, for L-shaped buildings and courtyards.
-5. Corridors: the free space between walls, thinned to centre lines, as the walkable network.
+3. Corridors: the free space between walls, thinned to centre lines, as the walkable network.
    Rooms are free space too, so this needs door gaps and room size to tell them apart.
-6. Stop the dot crossing walls: a position step that passes through a wall line is unlikely.
+4. Stop the dot crossing walls: a position step that passes through a wall line is unlikely.
 
 What these showed:
 - The marked routes are dashed or dotted, which the detector dropped as specks. Added a
@@ -139,19 +168,20 @@ What these showed:
    `georef.ts`, and a projective refinement step in `align.ts` (`homographyLsq` already exists).
 2. **Import official map files (PDF).** The app only takes pictures today. Rendering a PDF
    page to an image on the phone needs a native module. Then: match the user's sign photo to
-   it to carry over the "You are here" spot (shown to work, see the test case above).
+   it to carry over the "You are here" spot (matching shown to work on 36 signs, see above). A
+   home-screen search of the 38 official NParks maps would follow naturally, subject to their
+   reuse terms.
    Also: **video capture** (pull frames from a short sweep, pick sharp ones, feed them to the
    same joining code).
-3. **Close-ups of the north arrow, scale bar and "You are here" marker.** The matching code can
+3. **Close-ups of the north arrow and scale bar.** ("You are here" is found by itself.) The matching code can
    now locate a close-up inside the main picture, which is the hard half. Still to do: read the
    arrow's direction (dark-pixel principal axis plus which end is heavier), find the bar's ends
-   and read its number (needs text recognition), find the red "You are here" box by colour, and
-   have the app ask for each in turn. Today these are read by tapping on the main picture.
+   and read its number (needs text recognition), and have the app ask for each in turn. Today these are read by tapping on the main picture.
 4. **Reading the legend automatically.** Needs text recognition (ML Kit / Apple Vision, which
    need the app's own build rather than Expo Go). With OCR, street and place names could also
    be matched against OpenStreetMap names for calibration with no pin at all.
 5. **Recognising that a new photo is a map already in the library**, and merging into it.
-   The matching code can do the comparison; the library flow is not built. Combining is
+   The matching code can do the comparison (see the web photo test); the library flow is not built. Combining is
    currently only offered while a map is being added.
 6. **Floor plans**: see the floor-plan test case above for what is built and what is next.
 7. **A machine-learning model for matching or reading.** Not needed so far for matching.
@@ -171,8 +201,7 @@ belong to someone else, and location-tagged floor plans of private buildings are
 
 - Singapore: NParks Park Connector Loop and NParks Tracks on data.gov.sg (lines, open
   licence; used for alignment). NParks also publishes individual park maps as PDF files on
-  nparks.gov.sg (found for Central Catchment / MacRitchie; not checked park by park, and their
-  reuse terms have not been checked).
+  nparks.gov.sg (38 of the 57 parks listed; their reuse terms have not been checked).
 - United States: the National Park Service publishes over 1,000 park maps as free,
   public-domain JPEG and PDF files (nps.gov/carto), and separate GIS data. Good candidates for
   bundled, ready-made maps.
@@ -184,8 +213,10 @@ belong to someone else, and location-tagged floor plans of private buildings are
 ## Known limitations
 
 Detection
-- Works by colour, so it needs lines drawn in a colour distinct from their surroundings.
-- Lines 1-2 px wide at the 1000 px working size are mostly missed.
+- Needs lines drawn in a colour distinct from their surroundings. Grey and black lines are still
+  matched by exact colour, the weaker method.
+- A tap that lands on a symbol or a water's edge picks that up too. *Undo* takes it back.
+- Lines 1-2 px wide at the 1000 px working size are often missed.
 - Dashed lines need the Dashed switch; sloping dashes and widely spaced dots are still missed.
 - Low-contrast lines (grey roads on white) are broken up by reflections.
 - Gap bridging is a guess. On the clean sample map it currently adds a few short bridges at
@@ -211,7 +242,7 @@ Picture correction
 - Even lighting handles shade and dimness, not mirror-like reflections.
 - Speed. Measured on a desktop for a 1300 x 1400 picture: reading the JPEG 0.19 s, straightening
   0.07 s, even lighting 0.09 s, writing the JPEG 0.26 s. So the corrections themselves are
-  cheap; reading and writing JPEG in JavaScript is two-thirds of the time. A phone's JavaScript
+  cheap; reading and writing JPEG in JavaScript is about three-quarters of the time. A phone's JavaScript
   engine is several times slower (unmeasured). Done so far: guided capture keeps pictures in
   memory and writes once at the end. Next: move pixel work to the GPU (a Skia or OpenGL
   pipeline can decode, warp and encode natively), which removes the JPEG cost entirely.
@@ -221,13 +252,14 @@ Calibration and position
 - One transform for the whole picture (rotation, scale, stretch, skew). Illustrated maps that
   enlarge some areas will be off there; needs local (piecewise or thin-plate) warping.
 - Automatic alignment needs the reference data to contain the lines that were detected, and
-  searches at most 4 km around the pins.
+  searches at most 6 km around the pins.
+- It does not notice a map whose paths have since been rebuilt.
 - Photo location from the library depends on the phone passing EXIF location through.
 - Position is foreground-only. No indoor positioning. One picture is one floor.
 
 App
 - Not run on a device. Camera, picker, GPS, compass, and speed are unverified.
-- The GitHub repository is still named Routemaker; only the app was renamed.
+- A map is in one folder at a time; folders cannot be nested or reordered.
 - No way to rename or label route colours, export or share a calibrated map.
 
 ## Ideas

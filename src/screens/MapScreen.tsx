@@ -4,9 +4,11 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -14,14 +16,14 @@ import { Circle, G, Line, Path, Polyline, Text as SvgText } from 'react-native-s
 
 import { MapCanvas, MapCanvasHandle } from '../components/MapCanvas';
 import { loadPixels } from '../imageio';
-import { alignToOsm, Alignment, crossCheck } from '../lib/align';
+import { alignToOsm, Alignment, crossCheck, enoughToAlign } from '../lib/align';
 import { averageFixes, Fix } from '../lib/filter';
-import { fetchBuilding, fitOutline, OutlineFit } from '../lib/footprint';
-import { fetchFootpaths, fetchSgLines, inSingapore, OSM_CREDIT, SG_CREDIT, SG_DATASETS } from '../lib/osm';
-import { buildingOutline, detectWalkways, keepInside, lightLines, palette, Raster, RGB, sampleColour } from '../lib/raster';
+import { Building, fetchBuilding, findBuildings, fitOutline, NamedBuilding, OutlineFit } from '../lib/footprint';
+import { fetchFootpaths, fetchNParks, inSingapore, OSM_CREDIT, SG_CREDIT } from '../lib/osm';
+import { buildingOutline, detectWalkways, findYouAreHere, keepInside, lightLines, palette, Raster, RGB, sampleColour } from '../lib/raster';
 import { useLocation } from '../hooks/useLocation';
-import { formatDistance, formatWalkTime, offset, parseLatLng } from '../lib/geo';
-import { controlSpread, fitGeoRef, geoToPx, pxToGeo } from '../lib/georef';
+import { formatDistance, formatWalkTime, parseLatLng } from '../lib/geo';
+import { bearingOnPicture, controlSpread, fitGeoRef, geoToPx, pxToGeo } from '../lib/georef';
 import { dist, progressAlong } from '../lib/polyline';
 import { findRoute, Route, snapToNetwork } from '../lib/routing';
 import type { LatLng, MapDoc, Px } from '../lib/types';
@@ -39,11 +41,17 @@ const MODES: { id: Mode; label: string }[] = [
 const HIT = 22;
 const pts = (a: Px[]) => a.map((p) => `${p.x},${p.y}`).join(' ');
 
-export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) {
+/**
+ * One map: use it (Navigate) or improve it (Calibrate, Paths). `fresh` is set for a map that has just been
+ * added: the scan that suits its kind then starts by itself.
+ */
+export function MapScreen({ map, fresh, onBack }: { map: MapDoc; fresh: boolean; onBack: () => void }) {
+  const indoor = map.kind === 'floorplan';
   const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
   const canvas = useRef<MapCanvasHandle>(null);
   const loc = useLocation();
-  const [mode, setMode] = useState<Mode>('navigate');
+  const [mode, setMode] = useState<Mode>(!fresh ? 'navigate' : indoor ? 'calibrate' : 'paths');
 
   // Navigate
   const [tapped, setTapped] = useState<Px | null>(null);
@@ -61,13 +69,14 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   const [tool, setTool] = useState<{ kind: 'north' | 'scale'; pts: Px[] } | null>(null);
   const [lengthText, setLengthText] = useState('');
   const [swatches, setSwatches] = useState<RGB[]>([]);
+  const [naming, setNaming] = useState<{ text: string; found?: NamedBuilding[] } | null>(null); // searching for a building by name
   const [bfit, setBfit] = useState<{ fits: OutlineFit[]; at: number; ring: LatLng[]; name?: string }>({ fits: [], at: 0, ring: [] });
   const [dashed, setDashed] = useState(false); // the line being detected is dashed or dotted
   // Detected stretches with no real path under them (indices into map.edges), after a cross-check.
   const [doubt, setDoubt] = useState<number[] | null>(null);
   // Paths
   const [selected, setSelected] = useState<string | null>(null);
-  const [detect, setDetect] = useState<{ colours: RGB[]; seeds: Px[]; tolerance?: number; found?: number; inferred?: number } | null>(null);
+  const [detect, setDetect] = useState<{ colours: RGB[]; seeds: (Px | null)[]; tolerance?: number; found?: number; inferred?: number } | null>(null);
   const pixels = useRef<{ raster: Raster; scale: number } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [snap, setSnap] = useState(true);
@@ -115,8 +124,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   const facing = useMemo(() => {
     if (!georef || !userPx || loc.heading === null) return null;
     const here: LatLng = manualPx ? pxToGeo(georef, manualPx) : loc.coords!;
-    const ahead = geoToPx(georef, offset(here, loc.heading, 10));
-    return Math.atan2(ahead.y - userPx.y, ahead.x - userPx.x);
+    return bearingOnPicture(georef, here, loc.heading);
   }, [georef, userPx, manualPx, loc.heading, loc.coords]);
 
   // ---- Route and progress ------------------------------------------------
@@ -177,7 +185,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
       setCoordText('');
       return setPending(p);
     }
-    if (detect) return void sampleWalkway(p);
+    if (detect) return void sampleWalkway(p, k);
     // Paths: tap a point to select it, tap a line to add a junction on it, tap empty map to extend.
     const r = HIT * k;
     const near = map.nodes
@@ -243,7 +251,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   }, [averaging]);
 
   // ---- Walkway detection ---------------------------------------------------
-  async function runDetect(colours: RGB[], seeds: Px[], tolerance?: number, join = dashed) {
+  async function runDetect(colours: RGB[], seeds: (Px | null)[], tolerance?: number, join = dashed) {
     setBusy('Finding walkways…');
     try {
       pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
@@ -259,14 +267,16 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
       setBusy(null);
     }
   }
-  async function sampleWalkway(p: Px) {
+  async function sampleWalkway(p: Px, k: number) {
     setBusy('Finding walkways…');
     try {
       pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
       const { raster, scale } = pixels.current;
       const at = { x: p.x / scale, y: p.y / scale };
+      // A fingertip's reach: about 8 points on screen, whatever the zoom.
+      const reach = Math.max(4, Math.min(24, Math.round((8 * k) / scale)));
       // A new colour changes what "similar" means, so let the tolerance be chosen afresh.
-      await runDetect([...(detect?.colours ?? []), sampleColour(raster, at.x, at.y)], [...(detect?.seeds ?? []), at]);
+      await runDetect([...(detect?.colours ?? []), sampleColour(raster, at.x, at.y, reach)], [...(detect?.seeds ?? []), at]);
     } catch (e) {
       setBusy(null);
       notify('Could not read the picture', String((e as Error)?.message ?? e));
@@ -280,7 +290,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
       pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
       const { raster, scale } = pixels.current;
       const outline = buildingOutline(lightLines(raster));
-      if (!outline) return notify('No walls found', 'This works on plans drawn as light lines on a dark board.');
+      if (!outline) return notify('No walls found', 'No connected wall lines stood out on this picture. A closer, sharper photo may help.');
       edit((m) => ({ ...m, outline: outline.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale })) }));
     } catch (e) {
       notify('Could not read the picture', String((e as Error)?.message ?? e));
@@ -294,29 +304,65 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
    * the plan's outline on its real footprint. Symmetrical buildings fit more than one way round,
    * so repeated presses step through the candidates.
    */
-  async function fitToBuilding(next = false) {
+  async function fitToBuilding(chosen?: Building) {
     if (!map.outline) return;
+    let b: Building | null | undefined = chosen;
+    if (!b) {
+      const at = map.takenAt ?? map.controlPoints[0]?.geo ?? (loc.coords ? { lat: loc.coords.lat, lng: loc.coords.lng } : null);
+      if (!at) return setNaming({ text: '' }); // no location to go by: ask for the name instead
+      setBusy('Looking up the building on OpenStreetMap…');
+      try {
+        b = await fetchBuilding(at);
+      } catch (e) {
+        return notify('Could not look up the building', String((e as Error)?.message ?? e));
+      } finally {
+        setBusy(null);
+      }
+      if (!b) return notify('No building found', 'OpenStreetMap has no building outline within 150 m of that spot. Try searching by name.');
+    }
+    setNaming(null);
+    showFit({ fits: fitOutline(map.outline, b.ring, map.width, map.height), at: 0, ring: b.ring, name: b.name });
+  }
+
+  /** Previews one way of laying the plan on its building. */
+  function showFit(cur: typeof bfit) {
+    setBfit(cur);
+    const f = cur.fits[cur.at];
+    if (!f) return notify('Could not fit', 'The plan outline and the building outline could not be laid on each other.');
+    setPending(null);
+    setCandidate({
+      alignment: { controlPoints: f.controlPoints, ref: f.ref, match: f.match, meanError: 0 },
+      osm: [cur.ring],
+      credit: OSM_CREDIT,
+    });
+  }
+
+  async function searchBuilding() {
+    if (!naming?.text.trim()) return;
+    setBusy('Searching OpenStreetMap…');
     try {
-      let cur = bfit;
-      if (!next) {
-        const at = map.takenAt ?? map.controlPoints[0]?.geo ?? (loc.coords ? { lat: loc.coords.lat, lng: loc.coords.lng } : null);
-        if (!at) return notify('Where is this building?', 'Mapmaker needs a location: take the photo with location on, or wait for GPS.');
-        setBusy('Looking up the building on OpenStreetMap…');
-        const b = await fetchBuilding(at);
-        if (!b) return notify('No building found', 'OpenStreetMap has no building outline within 150 m of that spot.');
-        cur = { fits: fitOutline(map.outline, b.ring, map.width, map.height), at: 0, ring: b.ring, name: b.name };
-      } else cur = { ...bfit, at: (bfit.at + 1) % Math.max(1, bfit.fits.length) };
-      setBfit(cur);
-      const f = cur.fits[cur.at];
-      if (!f) return notify('Could not fit', 'The plan outline and the building outline could not be laid on each other.');
-      setPending(null);
-      setCandidate({
-        alignment: { controlPoints: f.controlPoints, ref: f.ref, match: f.match, meanError: 0 },
-        osm: [cur.ring],
-        credit: `${cur.name ? cur.name + '. ' : ''}Fit ${cur.at + 1} of ${cur.fits.length}. ${OSM_CREDIT}`,
-      });
+      const near = map.takenAt ?? (loc.coords ? { lat: loc.coords.lat, lng: loc.coords.lng } : null);
+      setNaming({ text: naming.text, found: await findBuildings(naming.text.trim(), near) });
     } catch (e) {
-      notify('Could not look up the building', String((e as Error)?.message ?? e));
+      notify('Could not search', String((e as Error)?.message ?? e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** Signs: finds the red "You are here" label and proposes the spot it points to as a pin. */
+  async function findMarker() {
+    setBusy('Looking for "You are here"…');
+    try {
+      const { raster, scale } = await loadPixels(imageUri(map), map.width, map.height, 1600); // the pointer is thin: needs detail
+      const hit = findYouAreHere(raster);
+      if (!hit) return notify('Not found', 'No red "You are here" label was found. Zoom in and tap the spot yourself.');
+      const at = { x: hit.tip.x * scale, y: hit.tip.y * scale };
+      setCoordText('');
+      setPending(at);
+      canvas.current?.centerOn(at, 3);
+    } catch (e) {
+      notify('Could not read the picture', String((e as Error)?.message ?? e));
     } finally {
       setBusy(null);
     }
@@ -334,29 +380,40 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
     }
   }
 
+  // A map that was just added is scanned straight away (after its first frame is on screen).
+  useEffect(() => {
+    if (!fresh) return;
+    const t = setTimeout(() => void (indoor ? findOutline() : startDetect()), 300);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // ---- Alignment with reference paths --------------------------------------
   async function alignWith(source: 'osm' | 'osm-roads' | 'nparks') {
     const pins = map.controlPoints;
-    setBusy(source === 'nparks' ? 'Fetching park connectors from NParks…' : 'Fetching paths from OpenStreetMap…');
+    if (!enoughToAlign(map, map.width, map.height)) {
+      return notify('Find more walkways first', 'Too little of the path network has been found to line this map up reliably. Under Paths, tap more walkways or add another colour (roads count too).');
+    }
+    setBusy(source === 'nparks' ? 'Fetching paths from NParks (27 MB)…' : 'Fetching paths from OpenStreetMap…');
     try {
       const centre = {
         lat: pins.reduce((t, c) => t + c.geo.lat, 0) / pins.length,
         lng: pins.reduce((t, c) => t + c.geo.lng, 0) / pins.length,
       };
       // How far to look: the picture's own size if its scale is known, otherwise a generous default.
-      const radius = Math.min(4000, Math.max(900, (map.metersPerPx ?? 0) * Math.hypot(map.width, map.height)));
+      // NParks data comes islandwide anyway, so looking wide costs nothing there.
+      const radius = map.metersPerPx ? Math.min(6000, Math.max(600, map.metersPerPx * diag)) : source === 'nparks' ? 5000 : 1500;
       const osm = (
         source === 'nparks'
-          ? [
-              ...(await fetchSgLines(SG_DATASETS.parkConnectorLoop, centre, radius)),
-              ...(await fetchSgLines(SG_DATASETS.nparksTracks, centre, radius)),
-            ]
+          ? await fetchNParks(centre, radius)
           : await fetchFootpaths(centre, radius, source === 'osm-roads')
-      ).slice(0, 1500);
+      );
+      const away = (l: LatLng[]) => Math.min(...l.map((g) => (g.lat - centre.lat) ** 2 + (g.lng - centre.lng) ** 2));
+      const kept = [...osm].sort((a, b) => away(a) - away(b)).slice(0, 2500); // nearest first, if there are very many
       if (!osm.length) return notify('Nothing found', 'No reference paths are mapped around your pins.');
       setBusy('Lining the map up with the real paths…');
       await new Promise((r) => setTimeout(r, 50)); // let the message paint before the heavy search
-      const alignment = alignToOsm({ network: { nodes: map.nodes, edges: map.edges }, width: map.width, height: map.height, osm, pins, hints });
+      const alignment = alignToOsm({ network: { nodes: map.nodes, edges: map.edges }, width: map.width, height: map.height, osm: kept, pins, hints });
       if (!alignment || alignment.match < 0.5) {
         return notify(
           'No convincing match',
@@ -364,7 +421,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         );
       }
       setPending(null);
-      setCandidate({ alignment, osm, credit: source === 'nparks' ? SG_CREDIT : OSM_CREDIT });
+      setCandidate({ alignment, osm: kept, credit: source === 'nparks' ? SG_CREDIT : OSM_CREDIT });
     } catch (e) {
       notify('Could not align', String((e as Error)?.message ?? e));
     } finally {
@@ -459,7 +516,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
           {facing !== null && (
             <Path
               d={`M ${userPx.x} ${userPx.y} L ${userPx.x + 38 * k * Math.cos(facing - 0.42)} ${userPx.y + 38 * k * Math.sin(facing - 0.42)} A ${38 * k} ${38 * k} 0 0 1 ${userPx.x + 38 * k * Math.cos(facing + 0.42)} ${userPx.y + 38 * k * Math.sin(facing + 0.42)} Z`}
-              fill={colors.accent} opacity={0.4} />
+              fill={colors.accent} fillOpacity={0.6} stroke="#fff" strokeWidth={1.5 * k} />
           )}
           <Circle cx={userPx.x} cy={userPx.y} r={8.5 * k} fill={colors.accent} stroke="#fff" strokeWidth={3 * k} />
         </G>
@@ -476,7 +533,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
       : loc.status === 'unavailable'
         ? 'Location is not available on this device. Tap where you are and choose "I\'m here".'
         : !georef
-          ? 'Not calibrated yet. Add 2 pins under Calibrate to see your GPS position, or tap where you are and choose "I\'m here".'
+          ? 'Not placed on the world yet: Calibrate does that.'
           : !loc.coords
             ? 'Waiting for GPS…'
             : offMap
@@ -540,11 +597,16 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
   const calibratePanel = candidate ? (
     <>
       <Text style={s.panelTitle}>
-        Proposed alignment · {Math.round(candidate.alignment.match * 100)}% of walkways match
+        {candidate.osm[0] === bfit.ring
+          ? `${bfit.name ?? 'This building'} · outlines agree ${Math.round(candidate.alignment.match * 100)}%`
+          : `Proposed alignment · ${Math.round(candidate.alignment.match * 100)}% of walkways match`}
       </Text>
       <Text style={s.hint}>
-        The purple lines are real footpaths. If they sit on the picture&apos;s walkways, use it. Typical offset{' '}
-        {candidate.alignment.meanError.toFixed(1)} m · 1 px ≈ {candidate.alignment.ref.metersPerPx.toFixed(2)} m. {candidate.credit}
+        {candidate.osm[0] === bfit.ring
+          ? `The purple line is the real building. If it sits on the plan's outer walls and the entrances are on the right sides, use it. ${
+              bfit.fits.length > 1 ? `Showing way ${bfit.at + 1} of ${bfit.fits.length} to turn it. ` : ''}`
+          : `The purple lines are real footpaths. If they sit on the picture's walkways, use it. Typical offset ${candidate.alignment.meanError.toFixed(1)} m. `}
+        {candidate.credit}
       </Text>
       <View style={[s.row, { marginTop: 8 }]}>
         <Button label="Use this" kind="primary" style={{ flex: 1 }}
@@ -554,7 +616,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
             setCandidate(null);
           }} />
         {bfit.fits.length > 1 && candidate.osm[0] === bfit.ring && (
-          <Button label="Other way round" style={{ flex: 1 }} onPress={() => fitToBuilding(true)} />
+          <Button label="Turn it" style={{ flex: 1 }} onPress={() => showFit({ ...bfit, at: (bfit.at + 1) % bfit.fits.length })} />
         )}
         <Button label="Discard" style={{ flex: 1 }} onPress={() => setCandidate(null)} />
       </View>
@@ -610,9 +672,30 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         <Button label="Cancel" onPress={() => setTool(null)} />
       </View>
     </>
+  ) : naming ? (
+    <>
+      <Text style={s.panelTitle}>Which building is this?</Text>
+      <View style={s.row}>
+        <TextInput style={s.input} placeholder="Building name" placeholderTextColor={colors.mute} value={naming.text} autoFocus
+          onChangeText={(text) => setNaming({ text })} onSubmitEditing={searchBuilding} returnKeyType="search" />
+        <Button label="Search" kind="primary" disabled={!naming.text.trim() || !!busy} onPress={searchBuilding} />
+      </View>
+      {naming.found?.map((b, i) => (
+        <Pressable key={i} style={s.result} onPress={() => fitToBuilding(b)}>
+          <Text style={s.chipText}>{b.name}</Text>
+          <Text style={[s.hint, { marginTop: 0 }]}>{b.where}</Text>
+        </Pressable>
+      ))}
+      {naming.found?.length === 0 && <Text style={s.hint}>No building with that name has an outline on OpenStreetMap.</Text>}
+      <View style={[s.row, { marginTop: 8 }]}>
+        <Text style={[s.hint, { flex: 1, marginTop: 0 }]}>{OSM_CREDIT}</Text>
+        <Button label="Cancel" onPress={() => setNaming(null)} />
+      </View>
+    </>
   ) : pending ? (
     <>
       <Text style={s.panelTitle}>Where is this spot in the real world?</Text>
+      <Text style={[s.hint, { marginTop: 0, marginBottom: 8 }]}>Not quite the right spot? Tap the picture again to move it.</Text>
       <View style={s.row}>
         <Button
           kind="primary"
@@ -645,15 +728,32 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
       <Text style={s.panelTitle}>
         {georef
           ? `Calibrated · 1 px ≈ ${georef.metersPerPx.toFixed(2)} m · pin error ±${georef.rmsMeters.toFixed(1)} m`
+          : map.outline && !map.controlPoints.length
+            ? 'Walls found. Now place the plan'
           : map.controlPoints.length < 2
             ? `${map.controlPoints.length} of 2 pins placed${map.north !== undefined && map.metersPerPx ? ' (1 is enough: north and scale are set)' : ''}`
             : 'Pins are too close together'}
       </Text>
       <Text style={s.hint}>
-        On a sign, zoom in and read three things: the north arrow, the scale bar, and the &quot;You are here&quot; marker
-        (tap it to pin it). Otherwise tap a spot you can find in real life, then stand there or paste its coordinates. Two pins far apart are enough; four or more, spread out, correct for a distorted drawing.
+        {indoor
+          ? 'Find the walls, then fit the plan to its building. Or tap two spots on the plan you can find in real life and stand on each.'
+          : 'On a sign, start with the "You are here" marker. Otherwise tap a spot you can find in real life. Two pins far apart are enough; four or more, spread out, correct a distorted drawing.'}
         {georef && map.controlPoints.length > 1 && spread < 50 ? ` Your pins are only ${Math.round(spread)} m apart: spread them out for a steadier fit.` : ''}
       </Text>
+      {indoor ? (
+        <>
+          <Button label={map.outline ? 'Find the walls again' : 'Find the walls'} kind={map.outline ? 'plain' : 'primary'}
+            style={{ marginTop: 8 }} disabled={!!busy} onPress={findOutline} />
+          {map.outline && (
+            <View style={[s.row, { marginTop: 8 }]}>
+              <Button label="Fit to building here" kind="primary" style={{ flex: 1 }} disabled={!!busy} onPress={() => fitToBuilding()} />
+              <Button label="Find by name" style={{ flex: 1 }} disabled={!!busy} onPress={() => { setPending(null); setNaming({ text: '' }); }} />
+            </View>
+          )}
+        </>
+      ) : (
+        <Button label={'Find "You are here"'} kind={georef ? 'plain' : 'primary'} style={{ marginTop: 8 }} disabled={!!busy} onPress={findMarker} />
+      )}
       {map.controlPoints.length > 0 && (
         <View style={[s.row, { flexWrap: 'wrap', marginTop: 8 }]}>
           {map.controlPoints.map((c, i) => (
@@ -670,15 +770,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         <Button label={map.metersPerPx ? `Scale ✓ ${map.metersPerPx.toFixed(2)} m/px` : 'Read scale bar'} style={{ flex: 1 }}
           onPress={() => { setPending(null); setLengthText(''); setTool({ kind: 'scale', pts: [] }); }} />
       </View>
-      {map.kind === 'floorplan' && (
-        <Button label={map.outline ? 'Building outline ✓ (find again)' : 'Find the building outline from its walls'}
-          style={{ marginTop: 8 }} disabled={!!busy} onPress={findOutline} />
-      )}
-      {map.kind === 'floorplan' && map.outline && (
-        <Button label="Fit the plan to this building (no pins needed)" style={{ marginTop: 8 }} disabled={!!busy}
-          onPress={() => fitToBuilding()} />
-      )}
-      {map.controlPoints.length > 0 && (
+      {!indoor && map.controlPoints.length > 0 && (
         <>
           <View style={[s.row, { marginTop: 10, flexWrap: 'wrap' }]}>
             <Button label="Align: footpaths" style={{ flex: 1 }} disabled={!map.edges.length || !!busy} onPress={() => alignWith('osm')} />
@@ -695,7 +787,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
           </Text>
           {savedRef && map.osm && map.edges.length > 0 && (
             <Button label="Check detected paths against the real ones" style={{ marginTop: 8 }}
-              onPress={() => setDoubt(crossCheck({ nodes: map.nodes, edges: map.edges }, savedRef, map.osm!))} />
+              onPress={() => setDoubt(crossCheck({ nodes: map.nodes, edges: map.edges }, savedRef, map.osm!, Math.max(12, 0.012 * diag * savedRef.metersPerPx)))} />
           )}
         </>
       )}
@@ -707,32 +799,38 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
       <Text style={s.panelTitle}>
         {detect.found === undefined
           ? 'Tap a walkway on the picture'
-          : `Found ${detect.found} segments${detect.inferred ? ` · ${detect.inferred} gaps bridged (dashed)` : ''}`}
+          : `Found ${detect.found} segment${detect.found === 1 ? '' : 's'}${detect.inferred ? ` · ${detect.inferred} gap${detect.inferred === 1 ? "" : "s"} bridged (dashed)` : ''}`}
       </Text>
       <Text style={s.hint}>
         {detect.found === undefined
           ? 'Tap a walkway, or pick its colour below. Tap several spots along it if the first tap misses; lettering and filled areas in the same colour are left out.'
-          : 'Missing some? Tap a walkway that was missed to add its colour, or widen the match. Picking up lawns or water? Narrow it.'}
+          : 'Missing some? Tap a walkway that was missed to add its colour, or choose More. Picked up something else? Undo, or choose Less.'}
       </Text>
       {swatches.length > 0 && (
         <View style={[s.row, { marginTop: 8, flexWrap: 'wrap' }]}>
           {swatches.map((c, i) => (
             <Pressable key={i} accessibilityLabel={`Use colour ${i + 1}`} disabled={!!busy}
-              onPress={() => runDetect([...detect.colours, c], detect.seeds)}
+              onPress={() => runDetect([...detect.colours, c], [...detect.seeds, null])}
               style={[s.swatch, { backgroundColor: `rgb(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])})` }]} />
           ))}
         </View>
       )}
-      <View style={[s.row, { marginTop: 8 }]}>
-        <Button label="Narrower" style={{ flex: 1 }} disabled={!detect.tolerance || !!busy}
+      <View style={[s.row, { marginTop: 8, flexWrap: 'wrap' }]}>
+        <Button label="Less" style={{ flex: 1 }} disabled={!detect.tolerance || !!busy}
           onPress={() => runDetect(detect.colours, detect.seeds, detect.tolerance! * 0.8)} />
-        <Button label="Wider" style={{ flex: 1 }} disabled={!detect.tolerance || !!busy}
+        <Button label="More" style={{ flex: 1 }} disabled={!detect.tolerance || !!busy}
           onPress={() => runDetect(detect.colours, detect.seeds, detect.tolerance! * 1.25)} />
         <Button label={dashed ? 'Dashed ✓' : 'Dashed?'} style={{ flex: 1 }} disabled={!!busy}
           onPress={() => { setDashed(!dashed); if (detect.colours.length) void runDetect(detect.colours, detect.seeds, detect.tolerance, !dashed); }} />
-        <Button label="Start over" style={{ flex: 1 }} disabled={!detect.colours.length || !!busy}
-          onPress={() => { edit((m) => ({ ...m, nodes: [], edges: [], routes: [] })); setDetect({ colours: [], seeds: [] }); }} />
-        <Button label="Done" kind="primary" style={{ flex: 1 }} onPress={() => setDetect(null)} />
+        <Button label="Undo" style={{ flex: 1 }} disabled={!detect.colours.length || !!busy}
+          onPress={() => {
+            // Takes back the last tap; taking back the first leaves a clean picture.
+            if (detect.colours.length > 1) return void runDetect(detect.colours.slice(0, -1), detect.seeds.slice(0, -1));
+            edit((m) => ({ ...m, nodes: [], edges: [], routes: [] }));
+            setDetect({ colours: [], seeds: [] });
+          }} />
+        <Button label="Done" kind="primary" style={{ flex: 1 }}
+          onPress={() => { setDetect(null); if (fresh && !savedRef) setMode('calibrate'); /* new map: on to placing it */ }} />
       </View>
     </>
   ) : (
@@ -789,7 +887,7 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
         <View style={s.tabs}>
           {MODES.map((m) => (
             <Pressable key={m.id} style={[s.tab, mode === m.id && s.tabOn]}
-              onPress={() => { setMode(m.id); setTapped(null); setPending(null); setSelected(null); setDetect(null); setCandidate(null); setAveraging(0); setTool(null); setDoubt(null); }}>
+              onPress={() => { setMode(m.id); setTapped(null); setPending(null); setSelected(null); setDetect(null); setCandidate(null); setAveraging(0); setTool(null); setDoubt(null); setNaming(null); }}>
               <Text style={[s.tabText, mode === m.id && s.tabTextOn]}>{m.label}</Text>
             </Pressable>
           ))}
@@ -814,7 +912,10 @@ export function MapScreen({ map, onBack }: { map: MapDoc; onBack: () => void }) 
       </View>
 
       <View style={[s.panel, { paddingBottom: insets.bottom + 12 }]}>
-        {mode === 'navigate' ? navigatePanel : mode === 'calibrate' ? calibratePanel : pathsPanel}
+        {/* Scrolls when long, so the map above always keeps at least half the screen. */}
+        <ScrollView style={{ maxHeight: height * 0.36, flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+          {mode === 'navigate' ? navigatePanel : mode === 'calibrate' ? calibratePanel : pathsPanel}
+        </ScrollView>
         <View style={[s.row, s.status]}>
           <Text style={[s.hint, { flex: 1, marginTop: 0 }]}>{positionLine}</Text>
           {manualPx && <Button label="Use GPS" onPress={() => setManualPx(null)} />}
@@ -856,10 +957,11 @@ const s = StyleSheet.create({
   barFill: { height: 6, backgroundColor: colors.accent },
   status: { marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.line },
   input: {
-    flex: 1, minHeight: 44, borderWidth: 1, borderColor: colors.line, borderRadius: 10, paddingHorizontal: 12,
+    flex: 1, minWidth: 0, minHeight: 44, borderWidth: 1, borderColor: colors.line, borderRadius: 10, paddingHorizontal: 12,
     fontSize: 15, color: colors.ink,
   },
   swatch: { width: 40, height: 40, borderRadius: 8, borderWidth: 2, borderColor: colors.line },
+  result: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.line },
   chip: { paddingHorizontal: 12, minHeight: 36, justifyContent: 'center', borderRadius: 18, backgroundColor: colors.bg, borderWidth: 1, borderColor: colors.line },
   chipText: { fontSize: 13, fontWeight: '600', color: colors.ink },
 });

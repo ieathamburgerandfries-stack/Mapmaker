@@ -4,7 +4,9 @@ Turn a picture of any map into a live map. Photograph a theme-park map, a trail 
 mall floor plan, tell Mapmaker where two spots on it are in the real world, and it shows
 where you are, which way you are facing, and a route to wherever you tap.
 
-![Navigate, Calibrate and Paths screens](docs/screens.png)
+![Home page, adding a map, walkways found, lined up with real paths, live position](docs/screens.png)
+
+*Screens show a made-up sample map with simulated GPS.*
 
 Built with Expo (React Native + TypeScript), so one codebase runs on iOS and Android.
 
@@ -12,22 +14,19 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 
 | Need | How it works |
 | --- | --- |
-| Pictures of maps and floor plans | Take a photo or choose one. Each map is tagged *Outdoor map* or *Floor plan*. |
+| Keeping maps | The home page lists them: search by name, sort into your own folders, add new ones. |
+| Outdoor or indoor | Asked when adding. *Outdoor* finds the walkways and lines them up with real paths; *Indoor* finds the walls and fits the plan to its building. |
 | Angled photos | **Corners**: drag four handles onto the map's corners. **Circle**: for maps drawn inside a circle, drag five handles onto its rim and the picture is stretched until round. |
-| Glare and reflections | **2nd photo: remove glare**: add the same map shot from another angle. The photos are lined up automatically and, where they disagree, the darker one is kept, since reflections only ever add light. |
-| Big maps from close-ups | **Next photo: extend map**: add an overlapping photo; it is matched and joined on. Repeat for more. |
+| Glare and reflections | **Remove glare**: add the same map shot from another angle. The photos are lined up automatically and, where they disagree, the darker one is kept, since reflections only ever add light. |
+| Big maps from close-ups | **Extend map**: add an overlapping photo; it is matched and joined on. Repeat for more. |
 | Shade, dim light, fading | **Even lighting** flattens shade and dimness and brings the paper back to white; **Restore colours** undoes fading and colour cast. |
 | Live position and facing direction | **Calibrate** ties the picture to the world: by pins, by the map's own north arrow + scale bar + one pin, or automatically against real path data. |
-| "You are here" | The photo's location (from its EXIF tag, or the phone's position when taken in-app) can be dropped on the marker as a pin in one tap. |
-| Walkway detection | **Paths → Detect from picture**: tap a walkway or pick its colour from swatches of the picture's main colours. Lettering and filled areas in the same colour are left out by line thickness. |
+| "You are here" | The photo's location (from its EXIF tag, or the phone's position when taken in-app) can be dropped on the marker as a pin in one tap. *Find "You are here"* looks for the red label and its pointer. |
+| Walkway detection | **Paths → Detect from picture**: tap a walkway, roughly. Thin coloured trails are followed by how they differ from the ground on both sides, so shade and print changes along the way do not break them. Swatches of the picture's main colours work too. |
 | Colour-coded routes | Pick several colours; each stretch remembers which colour it was drawn in. |
 | Maps partly covered (moss, stickers, wear) | Detected paths that stop dead are joined to the path they most plausibly continued into (dashed lines). |
-| Floor plans | GPS that lands just outside the plan is pulled back inside it; *I'm here* places you by hand. |
+| Floor plans | The outer walls are laid on the building's outline from OpenStreetMap, found by location or by name. GPS that lands just outside the plan is pulled back inside it; *I'm here* places you by hand. |
 | Routes and progress | Shortest path over the network; walked part grey, distance and time left, re-plans if you stray. |
-
-![Detect walkways, align with OpenStreetMap, straighten, result](docs/screens-2.png)
-
-![Colour swatches, circle correction, north arrow and scale bar](docs/screens-3.png)
 
 ## How the position is made accurate
 
@@ -81,17 +80,18 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 
 ## Using it
 
-1. **Add a map.** *Take photo* or *Choose picture*. If the photo is at an angle or the map is
-   faded, press *Straighten or restore colours* before adding it.
-2. **Find the walkways.** *Paths → Detect from picture*, tap a walkway. Tap another if some were
-   missed (a second colour), or use *Wider* / *Narrower*. Tidy by hand if needed: tap to add
+1. **Add a map.** *+ Add a map*, then *Outdoor* or *Indoor*, then a photo or picture. If the photo
+   is at an angle or the map is faded, press *Straighten or restore colours* before adding it.
+2. **Find the walkways** (outdoor; opens by itself). Tap a walkway. Tap another if some were
+   missed, *Undo* a tap that picked up something else, or use *More* / *Less*. Tidy by hand if needed: tap to add
    points, tap a point to continue from it, tap a line to add a junction.
 3. **Calibrate.**
    - Quickest outdoors: place one pin (tap where you are standing, *I'm standing here*), then
-     *Align with OpenStreetMap footpaths*, check the purple lines, *Use this*.
+     *Align: footpaths* (or *Align: NParks* in Singapore), check the purple lines, *Use this*.
    - By hand: two or more pins, far apart. Stand on each spot or paste its coordinates
      (long-press the spot in a maps app to copy them). 2 or 3 pins rotate, scale and shift the
      picture; 4 or more also correct stretch and skew.
+   - Indoors: *Fit to building here*, or *Find by name*.
    - The panel shows the scale and the pin error, so you can see whether the fit is good.
 4. **Navigate.** Your dot and facing cone appear on the picture. Tap a destination and press
    *Route here* for a route.
@@ -109,24 +109,24 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
   for the whole picture. A map drawn with some areas enlarged will be off in those areas.
 - **Walkway detection works by colour.** It needs walkways drawn in a colour distinct from their
   surroundings. Photos with strong shadows or glare, or maps where paths and buildings share a
-  colour, will need *Narrower*, a second colour, or hand tidying.
+  colour, will need *Less*, a second colour, or hand tidying.
 - **Covered areas are bridged, not redrawn.** Where something hides the map, Mapmaker joins the
   walkways across the gap. It does not repaint the hidden picture; that needs a generative image
   model, which this version does not use.
-- **Alignment needs OpenStreetMap coverage** and an internet connection, and looks 900 m around
+- **Alignment needs OpenStreetMap coverage** and an internet connection, and looks up to 6 km around
   your pins.
 - **Picture processing runs in JavaScript.** Straightening a large photo can take several seconds on a
   phone; pictures are reduced to 1400 px on the long side when straightened or restored.
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Not yet run on a physical device.** The logic is unit-tested (49 tests, including detection on
-  a mossy, faded test map and alignment from one rough pin) and every flow has been driven in a
-  browser with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
+- **Not yet run on a physical device.** The logic is unit-tested (60 tests, including detection on
+  a mossy, faded test map and alignment from one rough pin) and every flow has been driven in
+  Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing on a phone still need a device.
 
 ## Code map
 
 ```
-App.tsx                      two screens: map list, one map
+App.tsx                      home page, adding a map, one map
 src/lib/                     pure logic, no React (unit-tested)
                              see docs/ROADMAP.md for limitations and future work
   geo.ts                     distances, local metres <-> lat/lng, formatting
@@ -139,9 +139,11 @@ src/lib/                     pure logic, no React (unit-tested)
   filter.ts                  GPS smoothing, facing direction, pin averaging
   routing.ts                 snap to network + Dijkstra
   polyline.ts                progress along a route
+  footprint.ts               floor plan <-> building outline, building search by name
+  library.ts                 search and folders on the home page
 src/imageio.ts               picture pixels in and out (expo-image-manipulator + jpeg-js)
 src/components/MapCanvas.tsx pan / pinch / tap picture with an SVG overlay
-src/screens/                 LibraryScreen (list, guided capture), PrepareScreen (straighten, restore), MapScreen
+src/screens/                 LibraryScreen (home), AddMapScreen (indoor/outdoor, guided capture), PrepareScreen (straighten, restore), MapScreen
 src/hooks/useLocation.ts     smoothed GPS + facing direction
 src/store.ts                 maps saved to AsyncStorage, images to the document directory
 ```

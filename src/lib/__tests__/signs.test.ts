@@ -3,13 +3,15 @@ import path from 'path';
 
 import jpeg from 'jpeg-js';
 
-import { alignToOsm, crossCheck } from '../align';
-import { fitOutline, overpassBuildings, parseBuildings, pickBuilding } from '../footprint';
+import { alignToOsm, crossCheck, enoughToAlign } from '../align';
+import { fitOutline, nominatimQuery, overpassBuildings, parseBuildings, parseNamed, pickBuilding } from '../footprint';
+import { filterMaps, nextName } from '../library';
 import { haversine, offset } from '../geo';
-import { fitGeoRef, geoToPx, pxToGeo } from '../georef';
+import { bearingOnPicture, fitGeoRef, geoToPx, pxToGeo } from '../georef';
 import { fitEllipse, unsquash } from '../homography';
+import { trusted } from '../match';
 import { exifLocation, inSingapore, overpassQuery, parseGeoJsonLines } from '../osm';
-import { buildingOutline, detectWalkways, evenLighting, evenLightingAuto, invert, isDark, keepInside, lightLines, palette, Raster, sampleColour } from '../raster';
+import { buildingOutline, detectWalkways, evenLighting, evenLightingAuto, findYouAreHere, invert, isDark, keepInside, lightLines, palette, Raster, sampleColour } from '../raster';
 
 const load = (name: string): Raster => {
   const j = jpeg.decode(fs.readFileSync(path.join(__dirname, 'fixtures', name)), { useTArray: true });
@@ -208,5 +210,134 @@ describe('reference data and photo location', () => {
     expect(exifLocation({ GPSLatitude: '1/1,22/1,5952/100', GPSLongitude: [103, 51, 29.16] })!.lat).toBeCloseTo(1.3832, 4);
     expect(exifLocation({ GPSLatitude: 0, GPSLongitude: 0 })).toBeNull();
     expect(exifLocation(null)).toBeNull();
+  });
+});
+
+describe('library', () => {
+  const m = (name: string, createdAt: number, folder?: string) => ({ id: name, name, folder, createdAt, kind: 'outdoor' as const, image: '', width: 1, height: 1, controlPoints: [], nodes: [], edges: [] });
+  const folders = [{ id: 'f1', name: 'Nature parks' }, { id: 'f2', name: 'Malls' }];
+  const maps = [m('MacRitchie Reservoir', 1, 'f1'), m('Café level 2', 3, 'f2'), m('Lower Seletar Reservoir', 2, 'f1'), m('Office', 4)];
+  const names = (q: string, f: string | null = null) => filterMaps(maps, folders, q, f).map((x) => x.name);
+  test('newest first; search by part of a name, any word order, any case, accents optional', () => {
+    expect(names('')).toEqual(['Office', 'Café level 2', 'Lower Seletar Reservoir', 'MacRitchie Reservoir']);
+    expect(names('reservoir')).toEqual(['Lower Seletar Reservoir', 'MacRitchie Reservoir']);
+    expect(names('RESERVOIR seletar')).toEqual(['Lower Seletar Reservoir']);
+    expect(names('cafe')).toEqual(['Café level 2']);
+    expect(names('zoo')).toEqual([]);
+  });
+  test('folders narrow the list, and a folder name finds its maps', () => {
+    expect(names('', 'f2')).toEqual(['Café level 2']);
+    expect(names('reservoir', 'f2')).toEqual([]);
+    expect(names('nature')).toHaveLength(2);
+  });
+  test('default names never clash', () => {
+    expect(nextName(maps, 'Park map')).toBe('Park map 1');
+    expect(nextName([m('Park map 1', 1), m('Park map 3', 2)], 'Park map')).toBe('Park map 2');
+  });
+});
+
+describe('building search by name', () => {
+  test('keeps only results with an outline, and copes with multi-part buildings', () => {
+    const sq = (o: number) => [[103 + o, 1], [103.1 + o, 1], [103.1 + o, 1.1], [103 + o, 1]];
+    const r = parseNamed([
+      { name: 'Big Mall', display_name: 'Big Mall, 1, Main Road, Town, City', category: 'shop', geojson: { type: 'Polygon', coordinates: [sq(0)] } },
+      { name: 'Bus stop', category: 'highway', geojson: { type: 'Point', coordinates: [103, 1] } },
+      { name: 'Twin Hall', display_name: 'Twin Hall', category: 'building', geojson: { type: 'MultiPolygon', coordinates: [[sq(1)], [[...sq(2), [102, 1]]]] } },
+      { name: 'Some District', category: 'boundary', geojson: { type: 'Polygon', coordinates: [sq(0)] } },
+    ]);
+    expect(r.map((x) => x.name)).toEqual(['Big Mall', 'Twin Hall']);
+    expect(r[0].where).toBe('1, Main Road, Town');
+    expect(r[0].ring[0]).toEqual({ lat: 1, lng: 103 });
+    expect(r[1].ring).toHaveLength(5);
+    expect(parseNamed({ error: 'x' })).toEqual([]);
+    expect(nominatimQuery('A & B', sign)).toContain('q=A%20%26%20B');
+  });
+});
+
+describe('sign and plan features', () => {
+  const blank = (w: number, h: number, v: number): Raster => ({ w, h, data: new Uint8ClampedArray(w * h * 4).fill(v) });
+  const box = (r: Raster, x0: number, y0: number, x1: number, y1: number, c: number[]) => {
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) r.data.set([...c, 255], (y * r.w + x) * 4);
+  };
+  test('"You are here": finds the label among other red things and follows its pointer', () => {
+    const r = blank(600, 500, 235), red = [180, 30, 40];
+    box(r, 300, 200, 360, 236, red);
+    for (const y of [208, 222]) for (let x = 308; x < 352; x += 6) box(r, x, y, x + 2, y + 6, [245, 245, 245]); // lettering
+    for (let i = 0; i <= 40; i++) box(r, 300 - i, 236 + i, 302 - i, 237 + i, red); // pointer to (260, 276)
+    for (let x = 20; x < 580; x++) box(r, x, 400, x, 402, red); // a long red trail
+    box(r, 60, 60, 90, 90, red); // a plain red square, no lettering
+    const hit = findYouAreHere(r)!;
+    expect(Math.hypot(hit.tip.x - 260, hit.tip.y - 276)).toBeLessThan(6);
+    expect(findYouAreHere(blank(200, 200, 235))).toBeNull();
+  });
+  test('building outline keeps the notch of an L-shaped plan, and closes a doorway', () => {
+    const r = blank(400, 400, 20), w = [230, 230, 230];
+    // L: (50,50)-(350,50)-(350,200)-(200,200)-(200,350)-(50,350), with a 16 px door in the top wall
+    box(r, 50, 50, 190, 52, w); box(r, 206, 50, 350, 52, w); box(r, 348, 50, 350, 200, w); box(r, 200, 198, 350, 200, w);
+    box(r, 198, 200, 200, 350, w); box(r, 50, 348, 200, 350, w); box(r, 50, 50, 52, 350, w);
+    const o = buildingOutline(lightLines(r))!;
+    const area = Math.abs(o.reduce((t, p, i) => { const q = o[(i + 1) % o.length]; return t + p.x * q.y - q.x * p.y; }, 0)) / 2;
+    expect(area / (300 * 300 - 150 * 150)).toBeCloseTo(1, 1); // the L, not the square round it
+    const out = keepInside(o, { x: 300, y: 260 }); // in the notch: outside the building
+    expect(out.y).toBeLessThan(206);
+    expect(keepInside(o, { x: 100, y: 300 })).toEqual({ x: 100, y: 300 });
+  });
+});
+
+describe('thin coloured trails, as photographed', () => {
+  // A 3 px trail that drifts from orange to brown to pink across green forest, with black lettering near it.
+  const w = 500, h = 400, data = new Uint8ClampedArray(w * h * 4);
+  const put = (x: number, y: number, c: number[]) => { if (x >= 0 && y >= 0 && x < w && y < h) data.set([...c, 255], (y * w + x) * 4); };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) put(x, y, x < 120 ? [240, 240, 240] : [120, 200, 80]);
+  for (let x = 30; x < 470; x++) {
+    const y = Math.round(200 + 60 * Math.sin(x / 60)), t = x / 500;
+    const c = t < 0.4 ? [205, 90, 60] : t < 0.7 ? [150, 90, 70] : [225, 120, 140];
+    for (let d = -1; d <= 1; d++) put(x, y + d, c);
+  }
+  for (let k = 0; k < 12; k++) for (let y = 60; y < 74; y++) for (let d = 0; d < 3; d++) put(200 + k * 9 + d, y, [15, 15, 15]);
+  const r = { w, h, data } as unknown as Raster;
+  const lineY = (x: number) => 200 + 60 * Math.sin(x / 60);
+
+  it('is found whole from one tap that misses it by a finger\'s width', () => {
+    const tap = { x: 250, y: lineY(250) + 9 };
+    const net = detectWalkways(r, [sampleColour(r, tap.x, tap.y, 16)], { seeds: [tap] });
+    const pos = new Map(net.nodes.map((n) => [n.id, n]));
+    let length = 0;
+    for (const e of net.edges) { const a = pos.get(e.a)!, b = pos.get(e.b)!; length += Math.hypot(a.x - b.x, a.y - b.y); }
+    for (const n of net.nodes) expect(Math.abs(n.y - lineY(n.x))).toBeLessThan(6); // on the trail, not the lettering or the forest edge
+    expect(length).toBeGreaterThan(440);
+  });
+
+  it('is not thrown off by a second, unrelated tap', () => {
+    const tap = { x: 250, y: lineY(250) };
+    const one = detectWalkways(r, [sampleColour(r, tap.x, tap.y, 8)], { seeds: [tap] });
+    const two = detectWalkways(r, [sampleColour(r, tap.x, tap.y, 8), [120, 200, 80]], { seeds: [tap, null] });
+    expect(two.edges.length).toBeGreaterThanOrEqual(one.edges.length);
+  });
+});
+
+describe('when to believe a match', () => {
+  it('trusts points spread over the picture, not a cluster in the legend', () => {
+    const h = [1, 0, 0, 0, 1, 0, 0, 0, 1] as unknown as NonNullable<Parameters<typeof trusted>[0]>['h'];
+    expect(trusted({ h, inliers: 60, spread: 0.3 })).toBe(true);
+    expect(trusted({ h, inliers: 31, spread: 0.08 })).toBe(false);
+    expect(trusted(null)).toBe(false);
+  });
+  it('wants a fair length of path before lining a map up', () => {
+    const net = (len: number) => ({ nodes: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: len, y: 0 }], edges: [{ a: 'a', b: 'b' }] });
+    expect(enoughToAlign(net(900), 1000, 1000)).toBe(true);
+    expect(enoughToAlign(net(300), 1000, 1000)).toBe(false);
+  });
+});
+
+describe('facing direction on the picture', () => {
+  it('follows the compass bearing, whichever way the picture is turned', () => {
+    const o = { lat: 1.35, lng: 103.83 };
+    const pin = (x: number, y: number, bearing: number, d: number) => ({ id: `${x}`, px: { x, y }, geo: offset(o, bearing, d) });
+    const upright = fitGeoRef([pin(0, 0, 0, 0), pin(100, 0, 90, 200)])!; // north is up
+    expect(bearingOnPicture(upright, o, 270)).toBeCloseTo(Math.PI, 1); // west = left
+    expect(bearingOnPicture(upright, o, 0)).toBeCloseTo(-Math.PI / 2, 2); // north = up
+    const turned = fitGeoRef([pin(0, 0, 0, 0), pin(100, 0, 180, 200)])!; // south is right
+    expect(bearingOnPicture(turned, o, 180)).toBeCloseTo(0, 2);
   });
 });

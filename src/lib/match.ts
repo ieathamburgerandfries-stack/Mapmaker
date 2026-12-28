@@ -1,4 +1,4 @@
-import { applyH, H, homography, homographyLsq, invertH, warp } from './homography';
+import { applyH, H, homography, homographyLsq, invertH, isConvexQuad, warp } from './homography';
 import type { Raster } from './raster';
 import type { Px } from './types';
 
@@ -125,33 +125,62 @@ function bits(v: number): number {
   v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
   return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
 }
-const hamming = (a: Uint32Array, b: Uint32Array) => {
-  let n = 0;
-  for (let i = 0; i < 8; i++) n += bits(a[i] ^ b[i]);
-  return n;
-};
-
 export type Registration = {
   /** Carries a pixel of the second photo onto the first. */
   h: H;
   /** How many feature pairs agree with it. Under about 15 is not to be trusted. */
   inliers: number;
+  /** Share of photo `a` that the agreeing points are spread over, 0..1. */
+  spread: number;
 };
+
+/**
+ * Is this a real match? Signs in one series share their legend, icons and logo, so two different
+ * maps can agree on a couple of dozen points; but those sit together in one corner, where a true
+ * match agrees all over. So points count for more the wider they are spread. (Limit set from 41
+ * web photos of NParks signs against the 38 official maps, December 2026.)
+ */
+export const trusted = (r: Registration | null): r is Registration => !!r && r.inliers >= 15 && r.inliers * r.spread >= 4;
+
+/** A picture reduced to its distinctive points. Small, and quick to compare with many others. */
+export type Fingerprint = { features: Feature[]; k: number; w: number; h: number };
+
+export function fingerprint(r: Raster, max = 900): Fingerprint {
+  const k = Math.min(1, MATCH_EDGE / Math.max(r.w, r.h));
+  const w = Math.round(r.w * k), h = Math.round(r.h * k);
+  return { features: features(toGray(r, w, h), max), k, w, h };
+}
 
 /** Finds how photo `b` sits on photo `a`. Null when they do not show enough of the same thing. */
 export function register(a: Raster, b: Raster): Registration | null {
-  const ka = Math.min(1, MATCH_EDGE / Math.max(a.w, a.h)), kb = Math.min(1, MATCH_EDGE / Math.max(b.w, b.h));
-  const fa = features(toGray(a, Math.round(a.w * ka), Math.round(a.h * ka)), 900);
-  const fb = features(toGray(b, Math.round(b.w * kb), Math.round(b.h * kb)), 900);
+  return registerPrints(fingerprint(a), fingerprint(b));
+}
+
+/** As `register`, from fingerprints taken earlier. */
+export function registerPrints(A: Fingerprint, B: Fingerprint): Registration | null {
+  const fa = A.features, fb = B.features, ka = A.k, kb = B.k, wa = A.w, ha = A.h;
   if (fa.length < 8 || fb.length < 8) return null;
 
-  // Each feature of b -> its closest in a, kept only if clearly better than the runner-up and mutual.
-  const bestFor = (src: Feature[], dst: Feature[]) => src.map((s) => {
-    let d1 = 999, d2 = 999, at = -1;
-    dst.forEach((t, j) => { const d = hamming(s.desc, t.desc); if (d < d1) { d2 = d1; d1 = d; at = j; } else if (d < d2) d2 = d; });
-    return d1 < 80 && d1 < 0.85 * d2 ? at : -1;
-  });
-  const ba = bestFor(fb, fa), ab = bestFor(fa, fb);
+  // Each feature of b -> its closest in a, kept only if clearly better than the runner-up and
+  // mutual. Both directions come out of one pass over the distances. A distance is only counted
+  // in full when it could still matter, which skips most of the work.
+  const na = fa.length, nb = fb.length;
+  const best = (n: number) => ({ d1: new Uint16Array(n).fill(999), d2: new Uint16Array(n).fill(999), at: new Int32Array(n).fill(-1) });
+  const A1 = best(na), B1 = best(nb);
+  const flat = (f: Feature[]) => { const o = new Int32Array(f.length * 8); f.forEach((x, i) => o.set(x.desc, i * 8)); return o; };
+  const da = flat(fa), db = flat(fb);
+  for (let i = 0; i < nb; i++) {
+    for (let k = 0; k < na; k++) {
+      const p = i * 8, q = k * 8, need = Math.max(B1.d2[i], A1.d2[k]);
+      let d = bits(db[p] ^ da[q]) + bits(db[p + 1] ^ da[q + 1]) + bits(db[p + 2] ^ da[q + 2]);
+      if (d >= need) continue;
+      d += bits(db[p + 3] ^ da[q + 3]) + bits(db[p + 4] ^ da[q + 4]) + bits(db[p + 5] ^ da[q + 5]) + bits(db[p + 6] ^ da[q + 6]) + bits(db[p + 7] ^ da[q + 7]);
+      if (d < B1.d1[i]) { B1.d2[i] = B1.d1[i]; B1.d1[i] = d; B1.at[i] = k; } else if (d < B1.d2[i]) B1.d2[i] = d;
+      if (d < A1.d1[k]) { A1.d2[k] = A1.d1[k]; A1.d1[k] = d; A1.at[k] = i; } else if (d < A1.d2[k]) A1.d2[k] = d;
+    }
+  }
+  const good = (m: typeof A1, i: number) => (m.d1[i] < 80 && m.d1[i] < 0.85 * m.d2[i] ? m.at[i] : -1);
+  const ba = fb.map((_f, i) => good(B1, i)), ab = fa.map((_f, i) => good(A1, i));
   const pairs: { p: Px; q: Px }[] = [];
   ba.forEach((j, i) => { if (j >= 0 && ab[j] === i) pairs.push({ p: fb[i], q: fa[j] }); });
   if (pairs.length < 8) return null;
@@ -161,7 +190,7 @@ export function register(a: Raster, b: Raster): Registration | null {
   const rnd = (n: number) => Math.floor(((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x80000000) * n);
   const tol = 3.5;
   const agree = (h: H) => pairs.filter(({ p, q }) => { const m = applyH(h, p); return Math.hypot(m.x - q.x, m.y - q.y) < tol; });
-  let best: { p: Px; q: Px }[] = [];
+  let agreed: { p: Px; q: Px }[] = [];
   for (let it = 0; it < 1500; it++) {
     const pick = new Set<number>();
     while (pick.size < 4) pick.add(rnd(pairs.length));
@@ -169,18 +198,18 @@ export function register(a: Raster, b: Raster): Registration | null {
     const h = homography(four.map((k) => k.p), four.map((k) => k.q));
     if (!h) continue;
     const ok = agree(h);
-    if (ok.length > best.length) best = ok;
+    if (ok.length > agreed.length) agreed = ok;
   }
-  if (best.length < 12) return null;
+  if (agreed.length < 12) return null;
   // Refit on everything that agreed (in units of ~1 for a well-behaved solve), twice.
   const S = 360;
   let h: H | null = null;
   for (let round = 0; round < 2; round++) {
-    const hn = homographyLsq(best.map((k) => ({ x: k.p.x / S, y: k.p.y / S })), best.map((k) => ({ x: k.q.x / S, y: k.q.y / S })));
+    const hn = homographyLsq(agreed.map((k) => ({ x: k.p.x / S, y: k.p.y / S })), agreed.map((k) => ({ x: k.q.x / S, y: k.q.y / S })));
     if (!hn) break;
     h = [hn[0], hn[1], hn[2] * S, hn[3], hn[4], hn[5] * S, hn[6] / S, hn[7] / S, 1];
-    best = agree(h);
-    if (best.length < 12) return null;
+    agreed = agree(h);
+    if (agreed.length < 12) return null;
   }
   if (!h) return null;
   // From matching size back to full-size pixels of each photo: a_full = Ka^-1 * h * Kb * b_full.
@@ -189,7 +218,12 @@ export function register(a: Raster, b: Raster): Registration | null {
     (h[3] * kb) / ka, (h[4] * kb) / ka, h[5] / ka,
     h[6] * kb, h[7] * kb, 1,
   ];
-  return { h: full, inliers: best.length };
+  // A camera cannot turn a rectangle inside out or squeeze it to a sliver: reject such answers.
+  const box = [{ x: 0, y: 0 }, { x: MATCH_EDGE, y: 0 }, { x: MATCH_EDGE, y: MATCH_EDGE }, { x: 0, y: MATCH_EDGE }].map((p) => applyH(h!, p));
+  if (!isConvexQuad(box)) return null;
+  // Area the agreeing points cover: count the cells of an 8 x 8 grid that hold at least one.
+  const cells = new Set(agreed.map((k) => Math.floor((k.q.x / wa) * 8) + 8 * Math.floor((k.q.y / ha) * 8)));
+  return { h: full, inliers: agreed.length, spread: cells.size / 64 };
 }
 
 /**

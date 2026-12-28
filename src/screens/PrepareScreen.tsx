@@ -164,7 +164,7 @@ export function PrepareScreen(props: {
       <View style={[s.panel, { paddingBottom: insets.bottom + 12 }]}>
         <View style={s.row}>
           {(['corners', 'circle', 'off'] as const).map((k) => (
-            <Button key={k} label={k === 'corners' ? 'Corners' : k === 'circle' ? 'Circle' : 'No reshaping'}
+            <Button key={k} label={k === 'corners' ? 'Corners' : k === 'circle' ? 'Circle' : 'Neither'}
               kind={shape === k ? 'primary' : 'plain'} style={{ flex: 1 }} onPress={() => setShape(k)} />
           ))}
         </View>

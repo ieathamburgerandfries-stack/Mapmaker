@@ -2,15 +2,18 @@ import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useState } from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { AddMapScreen } from './src/screens/AddMapScreen';
 import { LibraryScreen } from './src/screens/LibraryScreen';
 import { MapScreen } from './src/screens/MapScreen';
 import { loadMaps, useMaps } from './src/store';
 
-/** Two screens only (map list, one map), so plain state stands in for a navigation library. */
+/** Three screens (library, add a map, one map), so plain state stands in for a navigation library. */
 export default function App() {
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [view, setView] = useState<{ at: 'library' } | { at: 'add' } | { at: 'map'; id: string; fresh: boolean }>({ at: 'library' });
+  const [folder, setFolder] = useState<string | null>(null); // kept here so it survives a visit to a map
   const { maps } = useMaps();
-  const open = maps.find((m) => m.id === openId);
+  const open = view.at === 'map' ? maps.find((m) => m.id === view.id) : undefined;
+  const home = () => setView({ at: 'library' });
 
   useEffect(() => {
     loadMaps();
@@ -19,7 +22,14 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <StatusBar style="dark" />
-      {open ? <MapScreen map={open} onBack={() => setOpenId(null)} /> : <LibraryScreen onOpen={setOpenId} />}
+      {view.at === 'map' && open ? (
+        <MapScreen key={open.id} map={open} fresh={view.fresh} onBack={home} />
+      ) : view.at === 'add' ? (
+        <AddMapScreen folder={folder ?? undefined} onDone={(id) => setView({ at: 'map', id, fresh: true })} onCancel={home} />
+      ) : (
+        <LibraryScreen folder={folder} onFolder={setFolder} onAdd={() => setView({ at: 'add' })}
+          onOpen={(id) => setView({ at: 'map', id, fresh: false })} />
+      )}
     </SafeAreaProvider>
   );
 }

@@ -24,6 +24,8 @@ export type MapDoc = {
   id: string;
   name: string;
   kind: MapKind;
+  /** Id of the folder this map is filed in, if any. */
+  folder?: string;
   /** File name inside the app's document directory (native) or a full URI (web). */
   image: string;
   width: number;
@@ -39,7 +41,7 @@ export type MapDoc = {
   north?: number;
   /** Real-world size of one picture pixel, from the map's scale bar. */
   metersPerPx?: number;
-  /** Floor plans: the building's outline on the picture (a convex polygon), found from its wall lines. */
+  /** Floor plans: the building's outline on the picture (a polygon), found from its wall lines. */
   outline?: Px[];
   /** Where the photo was taken. For a sign, this is its "You are here" spot. */
   takenAt?: LatLng;

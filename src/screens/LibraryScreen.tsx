@@ -1,371 +1,199 @@
-import * as ImagePicker from 'expo-image-picker';
-import * as Location from 'expo-location';
-import React, { useRef, useState } from 'react';
-import { FlatList, Image, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useState } from 'react';
+import { FlatList, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { loadPixels, savePixels } from '../imageio';
 import { fitGeoRef } from '../lib/georef';
-import { register, removeGlare, stitch } from '../lib/match';
-import { evenLighting, Raster } from '../lib/raster';
-import { exifLocation } from '../lib/osm';
-import type { LatLng, MapDoc, MapKind } from '../lib/types';
-import { addMap, imageUri, importImage, newId, removeMap, useMaps } from '../store';
-import { Button, colors, confirm, notify } from '../ui';
-import { Prepared, PrepareScreen } from './PrepareScreen';
+import { filterMaps } from '../lib/library';
+import type { MapDoc } from '../lib/types';
+import { addFolder, imageUri, removeFolder, removeMap, renameFolder, updateMap, useMaps } from '../store';
+import { Button, colors, confirm, FolderChips, Sheet } from '../ui';
 
-type Draft = {
-  uri: string;
-  width: number;
-  height: number;
-  name: string;
-  kind: MapKind;
-  /** Where the photo was taken (a sign's "You are here" spot), if known. */
-  takenAt?: LatLng;
-  /** Set once the picture has been straightened or restored: it is already in app storage. */
-  prepared?: Prepared;
-};
+/** What the pop-up at the bottom is doing, if it is open. */
+type Panel =
+  | { what: 'map'; id: string } // actions for one map
+  | { what: 'rename'; id: string; text: string }
+  | { what: 'move'; id: string }
+  | { what: 'folder'; id?: string; text: string; file?: string }; // new (no id) or edit; `file` = map to put in it
 
-const imageSize = (uri: string) =>
-  new Promise<{ width: number; height: number }>((resolve, reject) =>
-    Image.getSize(uri, (width, height) => resolve({ width, height }), reject),
-  );
-
-export function LibraryScreen({ onOpen }: { onOpen: (id: string) => void }) {
+/** Home page: every saved map, searchable by name and grouped into the user's own folders. */
+export function LibraryScreen(props: {
+  folder: string | null;
+  onFolder: (id: string | null) => void;
+  onOpen: (id: string) => void;
+  onAdd: () => void;
+}) {
   const insets = useSafeAreaInsets();
-  const { maps, loaded } = useMaps();
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [preparing, setPreparing] = useState(false);
+  const { maps, folders, loaded } = useMaps();
+  const [query, setQuery] = useState('');
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const folder = folders.some((f) => f.id === props.folder) ? props.folder : null;
+  const shown = filterMaps(maps, folders, query, folder);
+  const target = panel && 'id' in panel ? maps.find((m) => m.id === panel.id) : undefined;
+  const folderName = (id?: string) => folders.find((f) => f.id === id)?.name;
 
-  /** Gets one picture from the camera or the library, with its true size and where it was taken. */
-  async function acquire(from: 'camera' | 'library') {
-    if (from === 'camera') {
-      const perm = await ImagePicker.requestCameraPermissionsAsync();
-      if (!perm.granted) {
-        notify('Camera access needed', 'Allow camera access in Settings to photograph a map.');
-        return null;
-      }
+  function saveFolder() {
+    if (panel?.what !== 'folder' || !panel.text.trim()) return;
+    if (panel.id) renameFolder(panel.id, panel.text.trim());
+    else {
+      const id = addFolder(panel.text.trim());
+      if (panel.file) updateMap(panel.file, (m) => ({ ...m, folder: id }));
+      else props.onFolder(id);
     }
-    const res =
-      from === 'camera'
-        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.9, exif: true })
-        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9, exif: true });
-    if (res.canceled || !res.assets?.[0]) return null;
-    const a = res.assets[0];
-    // Ask the image itself for its size: the picker's numbers ignore EXIF rotation on some phones.
-    const size = await imageSize(a.uri).catch(() => ({ width: a.width, height: a.height }));
-    // Where was this taken? The photo's own location tag, or for a fresh photo, where the phone is now.
-    let takenAt = exifLocation(a.exif) ?? undefined;
-    if (!takenAt && from === 'camera') {
-      const last = await Location.getLastKnownPositionAsync({ maxAge: 60000 }).catch(() => null);
-      if (last) takenAt = { lat: last.coords.latitude, lng: last.coords.longitude };
-    }
-    return { uri: a.uri, ...size, takenAt };
+    setPanel(null);
   }
 
-  async function pick(from: 'camera' | 'library') {
-    try {
-      const got = await acquire(from);
-      if (got) setDraft({ ...got, name: `Map ${maps.length + 1}`, kind: 'outdoor' });
-    } catch (e) {
-      notify('Could not open that picture', String((e as Error)?.message ?? e));
-    }
-  }
-
-  // ---- Guided capture ------------------------------------------------------
-  // A fixed sequence of photos, each feeding one kind of correction. Every photo is worked on
-  // as soon as it arrives, in the background, while the next one is being taken.
-  const STEPS = [
-    { title: 'The whole map, square-on', why: 'The base picture. Stand straight in front, fill the frame, keep the whole map in shot.' },
-    { title: 'The whole map again, one step to the side', why: 'Reflections move, the print does not: the two are compared to remove glare. Optional.' },
-    { title: 'Close-ups, each overlapping the last by a third', why: 'Joined on for fine detail and thin trails. Add as many as you like, then Finish.' },
-  ];
-  const [guide, setGuide] = useState<{ step: number; log: string[] } | null>(null);
-  const work = useRef<{ base: Raster | null; first: Awaited<ReturnType<typeof acquire>>; queue: Promise<void> }>({ base: null, first: null, queue: Promise.resolve() });
-  const say = (line: string) => setGuide((g) => (g ? { ...g, log: [...g.log, line] } : g));
-
-  async function guidedPhoto(from: 'camera' | 'library') {
-    if (!guide) return;
-    const step = guide.step;
-    try {
-      const got = await acquire(from);
-      if (!got) return;
-      setGuide((g) => (g ? { ...g, step: Math.min(2, step + 1) } : g)); // move on at once; the work follows behind
-      const w = work.current;
-      w.queue = w.queue.then(async () => {
-        try {
-          const { raster } = await loadPixels(got.uri, got.width, got.height, 1400);
-          if (step === 0 || !w.base) { w.base = raster; w.first = got; return say('Base picture ready.'); }
-          const reg = register(w.base, raster);
-          if (!reg || reg.inliers < 15) return say(step === 1 ? 'Second angle could not be matched: skipped.' : 'A close-up could not be matched: skipped. Overlap it more with what is already covered.');
-          w.base = step === 1 ? removeGlare(w.base, raster, reg) : stitch(w.base, raster, reg);
-          say(step === 1 ? 'Glare removed using the second angle.' : `Close-up joined on (map is now ${w.base.w} x ${w.base.h}).`);
-        } catch (e) {
-          say('A picture could not be read: skipped. ' + String((e as Error)?.message ?? e));
-        }
-      });
-    } catch (e) {
-      notify('Could not open that picture', String((e as Error)?.message ?? e));
-    }
-  }
-
-  async function finishGuide() {
-    setBusy(true);
-    try {
-      const w = work.current;
-      await w.queue;
-      if (!w.base || !w.first) return setGuide(null);
-      const out = evenLighting(w.base); // shade and tint are always worth removing
-      const prepared = { image: await savePixels(out, newId()), width: out.w, height: out.h };
-      setDraft({ uri: w.first.uri, width: w.first.width, height: w.first.height, takenAt: w.first.takenAt, name: `Map ${maps.length + 1}`, kind: 'outdoor', prepared });
-      setGuide(null);
-    } catch (e) {
-      notify('Could not finish', String((e as Error)?.message ?? e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  /** The picture as it currently stands for the map being added: the prepared version if there is one. */
-  const current = (d: Draft) =>
-    d.prepared
-      ? { uri: imageUri({ image: d.prepared.image } as MapDoc), width: d.prepared.width, height: d.prepared.height }
-      : { uri: d.uri, width: d.width, height: d.height };
-
-  /**
-   * Brings in a second photo of the same map. 'glare': same view from another angle, used to
-   * cancel reflections. 'extend': an overlapping neighbour, joined on to make a bigger map.
-   */
-  async function addPhoto(mode: 'glare' | 'extend') {
-    if (!draft) return;
-    try {
-      const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
-      if (res.canceled || !res.assets?.[0]) return;
-      setBusy(true);
-      const b = res.assets[0];
-      const bs = await imageSize(b.uri).catch(() => ({ width: b.width, height: b.height }));
-      const cur = current(draft);
-      const A = (await loadPixels(cur.uri, cur.width, cur.height, 1400)).raster;
-      const B = (await loadPixels(b.uri, bs.width, bs.height, 1400)).raster;
-      const reg = register(A, B);
-      if (!reg || reg.inliers < 15) {
-        return notify(
-          'Could not match the two photos',
-          mode === 'glare'
-            ? 'They need to show the same map. Take the second from a different angle but a similar distance.'
-            : 'They need to overlap by about a third, at a similar distance from the map.',
-        );
-      }
-      const out = mode === 'glare' ? removeGlare(A, B, reg) : stitch(A, B, reg);
-      setDraft({ ...draft, prepared: { image: await savePixels(out, newId()), width: out.w, height: out.h } });
-    } catch (e) {
-      notify('Could not combine the photos', String((e as Error)?.message ?? e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function save() {
-    if (!draft) return;
-    setBusy(true);
-    try {
-      const id = newId();
-      const doc: MapDoc = {
-        id,
-        name: draft.name.trim() || 'Untitled map',
-        kind: draft.kind,
-        image: draft.prepared?.image ?? (await importImage(draft.uri, id)),
-        width: draft.prepared?.width ?? draft.width,
-        height: draft.prepared?.height ?? draft.height,
-        takenAt: draft.takenAt,
-        controlPoints: [],
-        nodes: [],
-        edges: [],
-        createdAt: Date.now(),
-      };
-      addMap(doc);
-      setDraft(null);
-      onOpen(id);
-    } catch (e) {
-      notify('Could not save the map', String((e as Error)?.message ?? e));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const card = ({ item }: { item: MapDoc }) => {
+    const ready = !!fitGeoRef(item.controlPoints, item);
+    return (
+      <Pressable style={s.card} accessibilityLabel={`Open ${item.name}`} onPress={() => props.onOpen(item.id)}>
+        <Image source={{ uri: imageUri(item) }} style={s.thumb} resizeMode="cover" />
+        <View style={{ flex: 1 }}>
+          <Text style={s.cardTitle} numberOfLines={2}>{item.name}</Text>
+          <Text style={s.cardMeta} numberOfLines={1}>
+            {item.kind === 'floorplan' ? 'Indoor' : 'Outdoor'}
+            {folder === null && folderName(item.folder) ? ` · ${folderName(item.folder)}` : ''}
+          </Text>
+          <Text style={[s.cardMeta, { color: ready ? colors.ok : colors.warn }]}>
+            {ready ? 'Shows your position' : 'Not placed on the world yet'}
+          </Text>
+        </View>
+        <Pressable accessibilityLabel={`More for ${item.name}`} hitSlop={8} style={s.more} onPress={() => setPanel({ what: 'map', id: item.id })}>
+          <Text style={s.moreText}>⋯</Text>
+        </Pressable>
+      </Pressable>
+    );
+  };
 
   return (
     <View style={[s.screen, { paddingTop: insets.top }]}>
       <View style={s.header}>
-        <Text style={s.title}>Mapmaker</Text>
-        <Text style={s.sub}>Turn any map picture into a live map.</Text>
+        <Text style={s.title}>Maps</Text>
+        <TextInput
+          style={s.search}
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search by name"
+          placeholderTextColor={colors.mute}
+          accessibilityLabel="Search maps by name"
+          autoCorrect={false}
+          clearButtonMode="while-editing"
+          returnKeyType="search"
+        />
       </View>
+      <FolderChips folders={folders} value={folder} noneLabel="All" onChange={props.onFolder} inset={16}
+        onNew={() => setPanel({ what: 'folder', text: '' })} />
 
       <FlatList
-        data={maps}
+        data={shown}
         keyExtractor={(m) => m.id}
-        contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: 24 }}
+        renderItem={card}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ padding: 16, gap: 10, paddingBottom: 24 }}
+        ListHeaderComponent={
+          folder && !query ? (
+            <Pressable onPress={() => setPanel({ what: 'folder', id: folder, text: folderName(folder) ?? '' })}>
+              <Text style={s.edit}>Rename or delete this folder</Text>
+            </Pressable>
+          ) : undefined
+        }
         ListEmptyComponent={
           loaded ? (
             <View style={s.empty}>
-              <Text style={s.emptyTitle}>No maps yet</Text>
+              <Text style={s.emptyTitle}>{query ? `No map called "${query.trim()}"` : folder ? 'This folder is empty' : 'No maps yet'}</Text>
               <Text style={s.emptyText}>
-                Photograph a park map or a floor plan, or pick a picture you already have. Then pin two
-                places on it and Mapmaker will show where you are.
+                {query
+                  ? folder ? 'Only this folder was searched. Choose All to search every map.' : 'Check the spelling, or add it as a new map.'
+                  : folder
+                    ? 'Add a map here, or move one in from its ⋯ menu.'
+                    : 'Photograph a park sign or a floor plan, and Mapmaker will show you where you are on it.'}
               </Text>
             </View>
           ) : undefined
         }
-        renderItem={({ item }) => {
-          const calibrated = !!fitGeoRef(item.controlPoints, item);
-          return (
-            <Pressable style={s.card} onPress={() => onOpen(item.id)}>
-              <Image source={{ uri: imageUri(item) }} style={s.thumb} resizeMode="cover" />
-              <View style={{ flex: 1 }}>
-                <Text style={s.cardTitle} numberOfLines={1}>{item.name}</Text>
-                <Text style={s.cardMeta}>
-                  {item.kind === 'floorplan' ? 'Floor plan' : 'Outdoor map'} ·{' '}
-                  {calibrated ? 'Calibrated' : 'Not calibrated'} ·{' '}
-                  {item.edges.length ? `${item.edges.length} path segments` : 'No paths'}
-                </Text>
-              </View>
-              <Pressable
-                accessibilityLabel={`Delete ${item.name}`}
-                hitSlop={10}
-                onPress={() =>
-                  confirm('Delete this map?', `"${item.name}" and its pins and paths will be removed.`, 'Delete', () =>
-                    removeMap(item.id),
-                  )
-                }>
-                <Text style={s.del}>Delete</Text>
-              </Pressable>
-            </Pressable>
-          );
-        }}
       />
 
       <View style={[s.footer, { paddingBottom: insets.bottom + 12 }]}>
-        <Button label="Guided capture" onPress={() => { work.current = { base: null, first: null, queue: Promise.resolve() }; setGuide({ step: 0, log: [] }); }} style={{ flex: 1 }} />
-        <Button label="Take photo" onPress={() => pick('camera')} style={{ flex: 1 }} />
-        <Button label="Choose picture" kind="primary" onPress={() => pick('library')} style={{ flex: 1 }} />
+        <Button label="+ Add a map" kind="primary" onPress={props.onAdd} />
       </View>
 
-      <Modal visible={!!guide && !draft} transparent animationType="fade" onRequestClose={() => setGuide(null)}>
-        <View style={s.scrim}>
-          {guide && (
-            <View style={s.sheet}>
-              <Text style={s.sheetTitle}>Guided capture · step {guide.step + 1} of 3</Text>
-              {STEPS.map((st, i) => (
-                <View key={i} style={{ opacity: i === guide.step ? 1 : 0.45, marginBottom: 8 }}>
-                  <Text style={s.cardTitle}>{i < guide.step ? '✓ ' : ''}{st.title}</Text>
-                  {i === guide.step && <Text style={s.cardMeta}>{st.why}</Text>}
-                </View>
-              ))}
-              {guide.log.slice(-3).map((l, i) => (
-                <Text key={i} style={s.cardMeta}>• {l}</Text>
-              ))}
-              <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
-                <Button label="Take photo" kind="primary" disabled={busy} onPress={() => guidedPhoto('camera')} style={{ flex: 1 }} />
-                <Button label="Choose picture" disabled={busy} onPress={() => guidedPhoto('library')} style={{ flex: 1 }} />
-              </View>
-              <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-                <Button label="Cancel" disabled={busy} onPress={() => setGuide(null)} style={{ flex: 1 }} />
-                {guide.step === 1 && <Button label="Skip" disabled={busy} onPress={() => setGuide({ ...guide, step: 2 })} style={{ flex: 1 }} />}
-                <Button label={busy ? 'Finishing…' : 'Finish'} disabled={busy || guide.step === 0} onPress={finishGuide} style={{ flex: 1 }} />
-              </View>
-            </View>
+      {panel?.what === 'map' && target && (
+        <Sheet title={target.name} onClose={() => setPanel(null)}>
+          <Button label="Rename" onPress={() => setPanel({ what: 'rename', id: target.id, text: target.name })} />
+          <Button label="Move to a folder" onPress={() => setPanel({ what: 'move', id: target.id })} />
+          <Button label="Delete" kind="danger"
+            onPress={() =>
+              confirm('Delete this map?', `"${target.name}" and its pins and paths will be removed.`, 'Delete', () => {
+                removeMap(target.id);
+                setPanel(null);
+              })
+            } />
+        </Sheet>
+      )}
+      {panel?.what === 'rename' && target && (
+        <Sheet title="Rename map" onClose={() => setPanel(null)}>
+          <TextInput style={s.input} value={panel.text} autoFocus selectTextOnFocus accessibilityLabel="Map name"
+            onChangeText={(text) => setPanel({ ...panel, text })} />
+          <Button label="Save" kind="primary" disabled={!panel.text.trim()}
+            onPress={() => { updateMap(target.id, (m) => ({ ...m, name: panel.text.trim() })); setPanel(null); }} />
+        </Sheet>
+      )}
+      {panel?.what === 'move' && target && (
+        <Sheet title={`Move "${target.name}"`} onClose={() => setPanel(null)}>
+          {folders.map((f) => (
+            <Button key={f.id} label={target.folder === f.id ? `${f.name} ✓` : f.name}
+              onPress={() => { updateMap(target.id, (m) => ({ ...m, folder: f.id })); setPanel(null); }} />
+          ))}
+          {target.folder && (
+            <Button label="No folder" onPress={() => { updateMap(target.id, (m) => ({ ...m, folder: undefined })); setPanel(null); }} />
           )}
-        </View>
-      </Modal>
-
-      <Modal visible={!!draft && preparing} animationType="slide" onRequestClose={() => setPreparing(false)}>
-        {draft && (
-          <PrepareScreen
-            {...current(draft)}
-            onCancel={() => setPreparing(false)}
-            onDone={(prepared) => { setDraft({ ...draft, prepared }); setPreparing(false); }}
-          />
-        )}
-      </Modal>
-
-      <Modal visible={!!draft && !preparing} transparent animationType="fade" onRequestClose={() => setDraft(null)}>
-        <View style={s.scrim}>
-          {draft && (
-            <View style={s.sheet}>
-              <Text style={s.sheetTitle}>New map</Text>
-              <Image
-                source={{ uri: draft.prepared ? imageUri({ image: draft.prepared.image } as MapDoc) : draft.uri }}
-                style={s.preview} resizeMode="contain" />
-              <Button
-                label={draft.prepared ? 'Straighten or restore again…' : 'Straighten or restore colours…'}
-                onPress={() => setPreparing(true)} style={{ marginTop: 8 }} />
-              <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-                <Button label="2nd photo: remove glare" disabled={busy} onPress={() => addPhoto('glare')} style={{ flex: 1 }} />
-                <Button label="Next photo: extend map" disabled={busy} onPress={() => addPhoto('extend')} style={{ flex: 1 }} />
-              </View>
-              <Text style={s.cardMeta}>
-                {busy
-                  ? 'Working on the pictures…'
-                  : 'Glare: add the same map shot from another angle. Extend: add an overlapping close-up; repeat for more.'}
-              </Text>
-              <Text style={s.label}>Name</Text>
-              <TextInput
-                style={s.input}
-                value={draft.name}
-                onChangeText={(name) => setDraft({ ...draft, name })}
-                selectTextOnFocus
-              />
-              <Text style={s.label}>What is it?</Text>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                {(['outdoor', 'floorplan'] as const).map((k) => (
-                  <Button
-                    key={k}
-                    label={k === 'outdoor' ? 'Outdoor map' : 'Floor plan'}
-                    kind={draft.kind === k ? 'primary' : 'plain'}
-                    onPress={() => setDraft({ ...draft, kind: k })}
-                    style={{ flex: 1 }}
-                  />
-                ))}
-              </View>
-              <View style={{ flexDirection: 'row', gap: 8, marginTop: 16 }}>
-                <Button label="Cancel" onPress={() => setDraft(null)} style={{ flex: 1 }} />
-                <Button label={busy ? 'Saving…' : 'Add map'} kind="primary" disabled={busy} onPress={save} style={{ flex: 1 }} />
-              </View>
-            </View>
+          <Button label="+ New folder" onPress={() => setPanel({ what: 'folder', text: '', file: target.id })} />
+        </Sheet>
+      )}
+      {panel?.what === 'folder' && (
+        <Sheet title={panel.id ? 'Edit folder' : 'New folder'} onClose={() => setPanel(null)}>
+          <TextInput style={s.input} value={panel.text} autoFocus selectTextOnFocus placeholder="Folder name" placeholderTextColor={colors.mute}
+            accessibilityLabel="Folder name" onChangeText={(text) => setPanel({ ...panel, text })} onSubmitEditing={saveFolder} />
+          <Button label={panel.id ? 'Save' : 'Create folder'} kind="primary" disabled={!panel.text.trim()} onPress={saveFolder} />
+          {panel.id && (
+            <Button label="Delete folder" kind="danger"
+              onPress={() =>
+                confirm('Delete this folder?', 'The maps in it are kept and moved out of the folder.', 'Delete folder', () => {
+                  removeFolder(panel.id!);
+                  props.onFolder(null);
+                  setPanel(null);
+                })
+              } />
           )}
-        </View>
-      </Modal>
+        </Sheet>
+      )}
     </View>
   );
 }
 
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
-  header: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 4 },
-  title: { fontSize: 28, fontWeight: '700', color: colors.ink },
-  sub: { fontSize: 15, color: colors.mute, marginTop: 2 },
-  empty: { padding: 24, alignItems: 'center' },
-  emptyTitle: { fontSize: 17, fontWeight: '600', color: colors.ink },
+  header: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 10, gap: 10 },
+  title: { fontSize: 30, fontWeight: '700', color: colors.ink },
+  search: {
+    minHeight: 44, borderRadius: 10, paddingHorizontal: 14, fontSize: 16, color: colors.ink,
+    backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line,
+  },
+  edit: { fontSize: 14, color: colors.accent, fontWeight: '600', paddingVertical: 4 },
+  empty: { paddingVertical: 48, paddingHorizontal: 24, alignItems: 'center' },
+  emptyTitle: { fontSize: 17, fontWeight: '600', color: colors.ink, textAlign: 'center' },
   emptyText: { fontSize: 15, lineHeight: 21, color: colors.mute, textAlign: 'center', marginTop: 6 },
   card: {
     flexDirection: 'row', alignItems: 'center', gap: 12, padding: 10, borderRadius: 12,
     backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line,
   },
-  thumb: { width: 64, height: 64, borderRadius: 8, backgroundColor: colors.line },
+  thumb: { width: 76, height: 76, borderRadius: 8, backgroundColor: colors.line },
   cardTitle: { fontSize: 16, fontWeight: '600', color: colors.ink },
   cardMeta: { fontSize: 13, color: colors.mute, marginTop: 3 },
-  del: { fontSize: 14, color: colors.danger, padding: 6 },
-  footer: {
-    flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingTop: 12,
-    borderTopWidth: 1, borderTopColor: colors.line, backgroundColor: colors.card,
-  },
-  scrim: { flex: 1, backgroundColor: 'rgba(16,24,40,0.5)', justifyContent: 'center', padding: 20 },
-  sheet: { backgroundColor: colors.card, borderRadius: 14, padding: 16 },
-  sheetTitle: { fontSize: 18, fontWeight: '700', color: colors.ink, marginBottom: 10 },
-  preview: { width: '100%', height: 160, borderRadius: 8, backgroundColor: colors.bg },
-  label: { fontSize: 13, fontWeight: '600', color: colors.mute, marginTop: 12, marginBottom: 6 },
+  more: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
+  moreText: { fontSize: 22, color: colors.mute },
+  footer: { paddingHorizontal: 16, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.line, backgroundColor: colors.card },
   input: {
-    minHeight: 44, borderWidth: 1, borderColor: colors.line, borderRadius: 10, paddingHorizontal: 12,
+    minHeight: 48, borderWidth: 1, borderColor: colors.line, borderRadius: 10, paddingHorizontal: 12,
     fontSize: 16, color: colors.ink,
   },
 });
