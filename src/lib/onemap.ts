@@ -126,24 +126,41 @@ function thinOut(pts: Px[], eps: number): Px[] {
 }
 
 export type Fetcher = (url: string) => Promise<Uint8Array>;
-const get: Fetcher = async (url) => {
+export const get: Fetcher = async (url) => {
   const r = await fetch(url, { headers: { 'User-Agent': APP_NAME } });
   if (!r.ok) throw new Error(`OneMap replied ${r.status}.`);
   return new Uint8Array(await r.arrayBuffer());
 };
 
+/** Squares read lately: the same few are looked at again and again. */
+const recent = new Map<string, Raster>();
+async function square(url: string, load: Fetcher): Promise<Raster> {
+  const had = recent.get(url);
+  if (had) return had;
+  const t = decodePng(await load(url));
+  recent.set(url, t);
+  if (recent.size > 48) recent.delete(recent.keys().next().value!);
+  return t;
+}
+
+/** A block of map squares as one picture. */
+export async function squares(z: number, x0: number, y0: number, x1: number, y1: number, load: Fetcher = get): Promise<Raster & { data: Uint8ClampedArray }> {
+  const cols = x1 - x0 + 1, rows = y1 - y0 + 1, w = cols * TILE, h = rows * TILE, data = new Uint8ClampedArray(w * h * 4).fill(255);
+  await Promise.all(Array.from({ length: cols * rows }, async (_, k) => {
+    const cx = k % cols, cy = Math.floor(k / cols), t = await square(tileUrl(z, x0 + cx, y0 + cy), load);
+    for (let y = 0; y < Math.min(TILE, t.h); y++) data.set(t.data.subarray(y * t.w * 4, (y * t.w + Math.min(TILE, t.w)) * 4), ((cy * TILE + y) * w + cx * TILE) * 4);
+  }));
+  return { w, h, data };
+}
+
 /** The official outline of the building that `rough` (or a spot in it) stands for. Null outside Singapore, or if there is none. */
 export async function officialOutline(rough: LatLng[], load: Fetcher = get): Promise<LatLng[] | null> {
   if (!rough.length || !rough.every(inSingapore)) return null;
-  const { z, x0, y0, x1, y1 } = squaresFor(rough, 18), cols = x1 - x0 + 1, rows = y1 - y0 + 1, w = cols * TILE, h = rows * TILE, data = new Uint8ClampedArray(w * h * 4).fill(255);
-  await Promise.all(Array.from({ length: cols * rows }, async (_, k) => {
-    const cx = k % cols, cy = Math.floor(k / cols), t = decodePng(await load(tileUrl(z, x0 + cx, y0 + cy)));
-    for (let y = 0; y < Math.min(TILE, t.h); y++) data.set(t.data.subarray(y * t.w * 4, (y * t.w + Math.min(TILE, t.w)) * 4), ((cy * TILE + y) * w + cx * TILE) * 4);
-  }));
+  const { z, x0, y0, x1, y1 } = squaresFor(rough, 18), map = await squares(z, x0, y0, x1, y1, load);
   const here = (g: LatLng) => { const p = toTilePx(g, z); return { x: p.x - x0 * TILE, y: p.y - y0 * TILE }; };
   let shape = rough.map(here);
   if (shape.length < 3) { const { x, y } = shape[0], r = 4; shape = [{ x: x - r, y: y - r }, { x: x + r, y: y - r }, { x: x + r, y: y + r }, { x: x - r, y: y + r }]; }
-  const edge = traceBuilding({ w, h, data }, shape);
+  const edge = traceBuilding(map, shape);
   if (!edge) return null;
   const ring = edge.map((p) => fromTilePx({ x: p.x + x0 * TILE, y: p.y + y0 * TILE }, z));
   return [...ring, ring[0]];

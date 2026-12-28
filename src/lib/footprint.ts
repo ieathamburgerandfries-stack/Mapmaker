@@ -44,15 +44,17 @@ export function pickBuilding(list: Building[], at: LatLng): Building | null {
   return best;
 }
 
-export async function fetchBuilding(at: LatLng): Promise<Building | null> {
+/** Everything built around a spot. */
+export async function fetchBuildings(at: LatLng, radius = 150): Promise<Building[]> {
   const res = await fetch(OVERPASS_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'User-Agent': APP_NAME },
-    body: 'data=' + encodeURIComponent(overpassBuildings(at)),
+    body: 'data=' + encodeURIComponent(overpassBuildings(at, radius)),
   });
   if (!res.ok) throw new Error(`OpenStreetMap server replied ${res.status}. Try again in a minute.`);
-  return pickBuilding(parseBuildings(await res.json()), at);
+  return parseBuildings(await res.json());
 }
+export const fetchBuilding = async (at: LatLng): Promise<Building | null> => pickBuilding(await fetchBuildings(at), at);
 
 // ---- Finding a building by name -------------------------------------------------
 
@@ -141,14 +143,17 @@ function rim(poly: P[], n: number): P[] {
   }
   return out;
 }
-function toEdge(poly: P[], p: P): number {
-  let best = Infinity;
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i], b = poly[(i + 1) % poly.length], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy || 1;
-    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
-    best = Math.min(best, Math.hypot(a.x + t * dx - p.x, a.y + t * dy - p.y));
+/** The corners of a closed line as plain numbers: this is asked a great many times. */
+const flatten = (poly: P[]) => { const f = new Float64Array(2 * poly.length + 2); poly.forEach((p, i) => { f[2 * i] = p.x; f[2 * i + 1] = p.y; }); f[2 * poly.length] = poly[0].x; f[2 * poly.length + 1] = poly[0].y; return f; };
+function toEdge(f: Float64Array, x: number, y: number): number {
+  let best = Infinity, ax = f[0], ay = f[1];
+  for (let i = 2; i < f.length; i += 2) {
+    const bx = f[i], by = f[i + 1], dx = bx - ax, dy = by - ay, u = x - ax, v = y - ay, l2 = dx * dx + dy * dy, t = u * dx + v * dy;
+    const e = t <= 0 || !l2 ? u * u + v * v : t >= l2 ? (x - bx) * (x - bx) + (y - by) * (y - by) : ((u * dy - v * dx) * (u * dy - v * dx)) / l2;
+    if (e < best) best = e;
+    ax = bx; ay = by;
   }
-  return best;
+  return Math.sqrt(best);
 }
 
 export type OutlineFit = {
@@ -163,7 +168,7 @@ export type OutlineFit = {
  * A near-symmetrical building fits almost as well turned round, so several
  * candidates are returned for the user to choose between.
  */
-export function fitOutline(outlinePx: Px[], ring: LatLng[], width: number, height: number): OutlineFit[] {
+export function fitOutline(outlinePx: Px[], ring: LatLng[], width: number, height: number, /** Only ways turned about this much. */ turned?: number): OutlineFit[] {
   if (outlinePx.length < 3 || ring.length < 4) return [];
   const origin: LatLng = { lat: ring.reduce((t, p) => t + p.lat, 0) / ring.length, lng: ring.reduce((t, p) => t + p.lng, 0) / ring.length };
   // True shapes, not wrapped ones: the notches of an L-shaped or stepped building are what
@@ -171,7 +176,7 @@ export function fitOutline(outlinePx: Px[], ring: LatLng[], width: number, heigh
   const open = <T,>(l: T[], same: (a: T, b: T) => boolean) => (same(l[0], l[l.length - 1]) ? l.slice(0, -1) : l);
   const M: P[] = open(ring, (a, b) => a.lat === b.lat && a.lng === b.lng).map((g) => { const l = toLocal(origin, g); return { x: l.e, y: l.s }; });
   const Pp: P[] = outlinePx;
-  const sm = shape(M), sp = shape(Pp);
+  const sm = shape(M), sp = shape(Pp), Mf = flatten(M);
   const rimP = rim(Pp, 90), rimM = rim(M, 90);
   // Picture pixel -> metres: scale k, turn r, centroid to centroid plus a shift.
   // `st` and `sk` are a slight stretch and skew, for a plan photographed a little off square.
@@ -187,16 +192,16 @@ export function fitOutline(outlinePx: Px[], ring: LatLng[], width: number, heigh
   // not drag the rest of the walls out of line.
   const cost = (v: V, cap = Infinity) => {
     const fwd = place(v);
-    const inPlan = Pp.map(fwd);
+    const inPlan = flatten(Pp.map(fwd));
     let t = 0;
-    for (const p of rimP) t += Math.min(cap, toEdge(M, fwd(p)));
-    for (const q of rimM) t += Math.min(cap, toEdge(inPlan, q));
+    for (const p of rimP) { const q = fwd(p); t += Math.min(cap, toEdge(Mf, q.x, q.y)); }
+    for (const q of rimM) t += Math.min(cap, toEdge(inPlan, q.x, q.y));
     return t / (rimP.length + rimM.length) / sm.size;
   };
   const k0 = sm.size / sp.size;
   const still = { sx: 0, sy: 0, st: 0, sk: 0 };
   const coarse = Array.from({ length: 180 }, (_, i) => { const r = (i * 2 * Math.PI) / 180; return { r, c: cost({ k: k0, r, ...still }) }; });
-  const minima = coarse.filter((v, i) => v.c <= coarse[(i + 179) % 180].c && v.c <= coarse[(i + 1) % 180].c).sort((a, b) => a.c - b.c).slice(0, 4);
+  const minima = coarse.filter((v) => turned === undefined || Math.abs(Math.atan2(Math.sin(v.r - turned), Math.cos(v.r - turned))) < 0.2).filter((v) => { const i = coarse.indexOf(v); return v.c <= coarse[(i + 179) % 180].c && v.c <= coarse[(i + 1) % 180].c; }).sort((a, b) => a.c - b.c).slice(0, turned === undefined ? 4 : 1);
   const fits = minima.map((m) => {
     const v = { k: k0, r: m.r, ...still };
     const settle = (cap: number, bend: boolean) => {

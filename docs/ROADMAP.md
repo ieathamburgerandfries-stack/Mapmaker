@@ -5,7 +5,7 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (130 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (136 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: six numbered steps, any of which can be redone from a dropdown, ending in a Finish screen. Using a map is separate.
@@ -295,6 +295,37 @@ So OneMap is tried first in Singapore, and OpenStreetMap's outline is used when 
 
 **Terms.** The Singapore Open Data Licence allows adapting with credit, which is shown. OneMap's general terms are stricter about its maps. Ask the
 Singapore Land Authority before the app is published. An outline needs a connection the first time.
+
+## Placing itself from the GPS position
+
+Built 28 Dec 2026 (`slide.ts`). The plan's shape is the kernel: at 21 sizes and 40 turns it is slid over everything built around the phone, scored by building
+inside its edge and open ground outside, and the best places are settled on the surveyed outline. No name, no pins. It starts as soon as the picture is finished.
+
+**Why not satellite pictures.** Roofs lean away from where the walls stand, OneMap's satellite layer is closed to other apps (403), and Google's terms
+do not allow it. The official map has the same buildings without either problem.
+
+| Test | Result |
+| --- | --- |
+| Four real plans, no name given | All placed. Two from the real position stored in the photo, two from the middle of the building |
+| Same four, position and outline varied, 100 runs | 96 right. The three wrong ones on the Sofitel said they were not sure |
+| 160 tries with buildings from the URA's data (80 HDB blocks, 80 landmarks), turned, stretched and roughened like a photo, GPS wrong by about 20 m or 40 m | 141 right, typically within 0.5 m. Said to be sure in 96: 94 right, 2 about 11 m out, where the two official maps differ |
+| The same plans with the phone somewhere else | Nothing certain in 152 of 160. So a photo without a location is never called certain |
+
+The 160 are buildings both official maps draw alike; 20 others were left out.
+
+Junction 8 improved by it: under its name OpenStreetMap has an outline that leaves out a strip of the building. Found by shape, the outlines agree 97%, before 91%.
+
+What still needs a person:
+- **Twins.** Blocks of flats of one design stand side by side. If GPS is nearer the wrong one it can be offered first. The app looks for copies nearby and then says it is not sure.
+- **Near-rectangles** (Sofitel) fit almost as well turned round. "You are here" decides, if it is found on the plan.
+- **A photo with no location, made into a map elsewhere.** The phone's present position is used, and refused unless the match is beyond doubt; then it asks for the name.
+- **Underground stations** are not placed by outline.
+- Other floors are laid on the walls of the floor that is placed. Tried only with two photos of the same plan.
+
+Outdoors, "You are here" on the sign and the phone's position now make the first pin without a tap; if the roads then disagree, the pin is dropped and it asks. The label is
+found on 25 of 41 signs. For the rest, sliding a sign over the roads without any pin is the next step; it is much slower, as signs cover kilometres.
+
+Time in the phone's JavaScript engine on a computer: about 14 s, in the background. Not tried on a phone.
 
 ## Test case: brushed metal (Junction 8)
 

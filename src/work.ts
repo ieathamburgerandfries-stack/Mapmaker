@@ -1,10 +1,13 @@
 import { useSyncExternalStore } from 'react';
 
-import { breathe, photoReader, savePixels, savePng, showPixels } from './imageio';
+import { breathe, loadPixels, photoReader, savePixels, savePng, showPixels } from './imageio';
+import { fetchBuildings } from './lib/footprint';
 import type { Parts } from './lib/plan';
 import { drawIt, Look, lookAt, Settings } from './lib/prepare';
-import type { MapDoc } from './lib/types';
-import { current, fileUri, newId, setPicture, updateMap } from './store';
+import { buildingOutline, findYouAreHere, lightLines } from './lib/raster';
+import { Placement, placeByShape } from './lib/slide';
+import type { LatLng, MapDoc, Px } from './lib/types';
+import { current, fileUri, imageUri, newId, setPicture, updateMap } from './store';
 
 /**
  * Preparing pictures in the background, one at a time, while the user goes on. Each map gets a first look (straightened,
@@ -99,6 +102,9 @@ export function draw(id: string) {
       if (!mapOf(id) || turn.get(id) !== me) return;
       setPicture(id, { image, width: d.map.w, height: d.map.h, plain, legend }, (x) => ({ ...fresh(x), due: undefined }));
       say(id, { phase: 'done', share: 1 });
+      const now = mapOf(id);
+      // Where it belongs can be looked up while the name is being typed.
+      if (now?.kind === 'floorplan' && now.takenAt) void seek(now, now.takenAt, PHOTO_REACH).catch(() => {});
     } catch (e) {
       if (turn.get(id) === me) say(id, { phase: 'failed', at: 'draw', error: String((e as Error)?.message ?? e) });
     }
@@ -111,4 +117,26 @@ export function forget(id: string) {
   jobs.delete(id);
   updateMap(id, (m) => ({ ...m, due: undefined }));
   listeners.forEach((l) => l());
+}
+
+/** A photo taken indoors says where it was to within about this many metres. */
+export const PHOTO_REACH = 60;
+export type Sought = { /** The plan's outer walls. Null: none were found. */ outline: Px[] | null; places: Placement[] };
+let sought: { key: string; done: Promise<Sought> } | null = null;
+
+/** Slides a floor plan over everything built around a position. Asked twice for the same, it is worked out once. */
+export function seek(m: MapDoc, at: LatLng, reach: number): Promise<Sought> {
+  const key = [m.id, m.image, at.lat.toFixed(5), at.lng.toFixed(5), Math.round(reach)].join();
+  if (sought?.key === key) return sought.done;
+  const done = (async (): Promise<Sought> => {
+    const { raster, scale } = await loadPixels(imageUri(m), m.width, m.height, 1000);
+    await breathe();
+    const found = buildingOutline(lightLines(raster));
+    if (!found) return { outline: null, places: [] };
+    const outline = found.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale })), mark = m.takenAt ? findYouAreHere(raster) : null;
+    return { outline, places: await placeByShape(outline, m.width, m.height, at, reach, { here: mark ? { x: mark.tip.x * scale, y: mark.tip.y * scale } : undefined, pause: breathe, buildings: fetchBuildings }) };
+  })();
+  sought = { key, done };
+  done.catch(() => { if (sought?.key === key) sought = null; });
+  return done;
 }

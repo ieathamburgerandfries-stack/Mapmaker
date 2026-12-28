@@ -23,6 +23,7 @@ import { averageFixes, Fix } from '../lib/filter';
 import { Building, Exit, fetchBuilding, findExits, findBuildings, fitOutline, NamedBuilding, OutlineFit, Stretch, stretchToOutline } from '../lib/footprint';
 import { cleanPrint } from '../lib/clean';
 import { officialOutline, ONEMAP_CREDIT } from '../lib/onemap';
+import { certain, Placement } from '../lib/slide';
 import { applyH, invertH, warp } from '../lib/homography';
 import { floorTitle, isGround } from '../lib/library';
 import { squareByRoads } from '../lib/square';
@@ -31,7 +32,7 @@ import { fetchFootpaths, fetchNParks, fetchRoads, inSingapore, OSM_CREDIT, SG_CR
 import { buildingOutline, detectWalkways, findYouAreHere, keepInside, lightLines, palette, Raster, RGB, sampleColour } from '../lib/raster';
 import { useLocation } from '../hooks/useLocation';
 import { compassPoint, formatDistance, formatWalkTime, haversine, parseLatLng } from '../lib/geo';
-import { bearingOnPicture, controlSpread, fitGeoRef, withTies, geoToPx, pxToGeo } from '../lib/georef';
+import { bearingOnPicture, controlSpread, fitGeoRef, GeoRef, withTies, geoToPx, pxToGeo } from '../lib/georef';
 import { placeByRoads, RoadFit } from '../lib/junctions';
 import { covers, floorsOf, levels, Neighbour, placed, refOf, sameHouse, toOtherFloor } from '../lib/levels';
 import { dist, progressAlong } from '../lib/polyline';
@@ -39,6 +40,7 @@ import { findRoute, Route, snapToNetwork } from '../lib/routing';
 import type { ControlPoint, LatLng, MapDoc, Px } from '../lib/types';
 import { fileUri, imageUri, newId, setPicture, updateMap, useMaps } from '../store';
 import { Button, colors, confirm, notify } from '../ui';
+import { PHOTO_REACH, seek } from '../work';
 
 type Mode = 'navigate' | 'calibrate' | 'paths';
 
@@ -102,8 +104,8 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   const [tool, setTool] = useState<{ kind: 'north' | 'scale'; pts: Px[] } | null>(null);
   const [lengthText, setLengthText] = useState('');
   const [swatches, setSwatches] = useState<RGB[]>([]);
-  const [naming, setNaming] = useState<{ text: string; found?: NamedBuilding[] } | null>(null); // searching for a building by name
-  const [bfit, setBfit] = useState<{ fits: OutlineFit[]; at: number; ring: LatLng[]; name?: string; official?: boolean; stretch?: Stretch | null }>({ fits: [], at: 0, ring: [] });
+  const [naming, setNaming] = useState<{ text: string; found?: NamedBuilding[]; why?: string } | null>(null); // searching for a building by name
+  const [bfit, setBfit] = useState<{ fits: (OutlineFit & { ring?: LatLng[]; official?: boolean })[]; at: number; ring: LatLng[]; name?: string; official?: boolean; credit?: string; stretch?: Stretch | null; /** Found by its shape around the phone; `sure`: nothing else comes close. */ found?: 'sure' | 'unsure' | /** By where the phone is now, which may not be where the photo is from. */ 'here' }>({ fits: [], at: 0, ring: [] });
   const [dashed, setDashed] = useState(false); // the line being detected is dashed or dotted
   // Detected stretches with no real path under them (indices into map.edges), after a cross-check.
   const [doubt, setDoubt] = useState<number[] | null>(null);
@@ -397,6 +399,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     setNaming(null);
     if (b.name && !map.building) edit((m) => ({ ...m, building: b.name }));
     // In Singapore the official map says where the walls stand. The other one still counts if the plan fits it much better.
+    if (await fromNearby(outline, b)) return;
     setBusy('Fetching the official outline…');
     const ring = await officialOutline(b.ring).catch(() => null);
     setBusy(null);
@@ -404,9 +407,35 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     showFit({ fits: official ? theirs : mine, at: 0, ring: official ? ring! : b.ring, name: b.name, official }, outline);
   }
 
+  /**
+   * A named building is a place to look, not yet a shape: the two maps do not always draw the same thing under one name.
+   * So the plan is slid over what stands there, and that is used if it fits well.
+   */
+  async function fromNearby(outline: Px[], b: Building): Promise<boolean> {
+    const at = { lat: b.ring.reduce((t, p) => t + p.lat, 0) / b.ring.length, lng: b.ring.reduce((t, p) => t + p.lng, 0) / b.ring.length };
+    setBusy('Matching the shape of the building…');
+    const { places } = await seek({ ...map, takenAt: undefined }, at, 25).catch(() => ({ places: [] as Placement[] }));
+    setBusy(null);
+    if (!places[0] || places[0].match < 0.85) return false;
+    offer(places, outline, b.name);
+    return true;
+  }
+  const offer = (places: Placement[], outline: Px[], name?: string) => showFit({ fits: places.filter((p) => p.match > 0.7).slice(0, 6), at: 0, ring: places[0].ring, name, found: !map.takenAt ? 'here' : certain(places) ? 'sure' : 'unsure' }, outline);
+
+  /** Where the photo was taken, or else where the phone is now. Waits a little for the first fix. */
+  const live = useRef(loc.coords);
+  useEffect(() => { live.current = loc.coords; }, [loc.coords]);
+  async function position(): Promise<{ at: LatLng; reach: number } | null> {
+    if (map.takenAt) return { at: map.takenAt, reach: PHOTO_REACH };
+    for (let i = 0; i < 16 && !live.current; i++) await new Promise((r) => setTimeout(r, 500));
+    const c = live.current;
+    return c ? { at: { lat: c.lat, lng: c.lng }, reach: Math.max(50, Math.min(120, 2 * (c.accuracy ?? 40))) } : null;
+  }
+
   /** Previews one way of laying the plan on its building. */
   function showFit(cur: typeof bfit, outline = map.outline) {
     const f = cur.fits[cur.at];
+    if (f?.ring) cur = { ...cur, ring: f.ring, official: f.official }; // found by shape: each has its own building
     // Only the ground floor meets the outline on the map, so only its walls are pulled onto it.
     const stretch = f && outline && isGround(map.floor) ? stretchToOutline(outline, cur.ring, f.ref, map.width, map.height) : null;
     const bent = stretch && withTies(stretch.pins, stretch.reach, stretch.noise);
@@ -417,7 +446,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     setCandidate({
       alignment: { controlPoints: f.controlPoints, ref: bent || f.ref, match: f.match, meanError: 0 },
       osm: [cur.ring],
-      credit: cur.official ? ONEMAP_CREDIT : OSM_CREDIT,
+      credit: cur.credit ?? (cur.official ? ONEMAP_CREDIT : OSM_CREDIT),
     });
   }
 
@@ -448,8 +477,10 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       if (!hit) return void setTrouble({ title: 'No “You are here” found', why: 'No red “You are here” label stood out. Zoom in and tap that spot yourself, or any spot you can point to in real life.', again: () => void placeNew() });
       const at = { x: hit.tip.x * scale, y: hit.tip.y * scale };
       canvas.current?.centerOn(at, 3);
-      if (map.takenAt) {
-        const pin = { id: `here-${newId()}`, px: at, geo: map.takenAt };
+      // Standing at the sign, the phone knows as much as the photo would have. If the roads then do not agree, the pin goes again.
+      const now = map.takenAt ?? (quiet && live.current && (live.current.accuracy ?? 99) <= 30 ? { lat: live.current.lat, lng: live.current.lng } : null);
+      if (now) {
+        const pin = { id: `here-${newId()}`, px: at, geo: now };
         edit((m) => ({ ...m, controlPoints: [...m.controlPoints.filter((c) => !c.id.startsWith('here')), pin], roads: undefined }));
         return pin;
       }
@@ -477,19 +508,37 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   /** A new sign: its "You are here" gives a pin for free, and from that one pin the roads do the rest. */
   async function placeNew() {
     setTrouble(null);
+    if (!map.takenAt) { setBusy('Waiting for GPS…'); await position(); }
     const pin = await findMarker(true);
-    if (pin) await alignRoads([pin]);
+    if (!pin || (await alignRoads([pin])) || map.takenAt) return;
+    // Only a guess that the photo was taken here just now, and the roads say otherwise: ask.
+    edit((m) => ({ ...m, controlPoints: m.controlPoints.filter((c) => c.id !== pin.id) }));
+    setTrouble(null);
+    setPending(pin.px);
   }
 
   /** A new floor plan: its walls give an outline, and its building, by name or by where the photo was taken, the real one. */
   async function placeIndoor() {
     setTrouble(null);
+    // Its shape, slid over what is built around the phone. No name or pin needed.
+    const underground = /\b(mrt|lrt|station|interchange)\b/i.test(map.building ?? '');
+    if (!underground && !(twin && !isGround(map.floor))) {
+      setBusy(map.takenAt ? 'Matching its shape to the buildings where the photo was taken…' : 'Matching its shape to the buildings around you…');
+      try {
+        const here = await position(), got = here && (await seek(map, here.at, here.reach));
+        if (got?.outline) edit((m) => ({ ...m, outline: got.outline! }));
+        // From where the phone is now, only a match beyond doubt counts: the photo may be from somewhere else.
+        if (got?.outline && got.places[0]?.match >= (map.takenAt ? 0.8 : 0.86) && (map.takenAt || certain(got.places) || !map.building)) return offer(got.places, got.outline, map.building);
+        // Nothing there has this shape, and there is no name to go by: ask for it, instead of trying the nearest building.
+        if (got?.outline && !map.building) return setNaming({ text: '', why: `No building ${map.takenAt ? 'where the photo was taken' : 'around you'} clearly has this shape. ${map.takenAt ? '' : 'If the photo is from somewhere else, that is why. '}Its name will find it.` });
+      } catch { /* no connection to that map: by name, below */ } finally { setBusy(null); }
+    }
     const outline = await findOutline();
     if (!outline) return;
     // On another floor's lifts it can be placed better than on an outline that is not this floor's.
-    if (twin && !isGround(map.floor)) return;
+    if (twin && !isGround(map.floor)) return void likeFloorBelow(outline);
     // A station's outline on the map is not the shape of its platforms or concourse. Its exits are what the two share.
-    if (/\b(mrt|lrt|station|interchange)\b/i.test(map.building ?? '')) return;
+    if (underground) return;
     if (!map.building) return void fitToBuilding(undefined, outline);
     setBusy('Looking up the building…');
     try {
@@ -501,6 +550,16 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     } finally {
       setBusy(null);
     }
+  }
+
+  /** Floors of one building mostly share their outer walls: laid on those of a floor that is placed already. Floors are drawn the same way up. */
+  function likeFloorBelow(outline: Px[]) {
+    const ref = twin && refOf(twin, maps);
+    if (!twin?.outline || !ref) return;
+    const turn = (r: GeoRef) => { const a = pxToGeo(r, { x: 0, y: 0 }), b = pxToGeo(r, { x: 100, y: 0 }); return Math.atan2(b.lat - a.lat, (b.lng - a.lng) * Math.cos((a.lat * Math.PI) / 180)); };
+    const same = (r: GeoRef) => Math.cos(turn(r) - turn(ref)) > 0.9, w = twin.outline.map((p) => pxToGeo(ref, p)), ring = [...w, w[0]];
+    const fits = fitOutline(outline, ring, map.width, map.height).sort((a, b) => b.match + (same(b.ref) ? 0.06 : 0) - a.match - (same(a.ref) ? 0.06 : 0));
+    if (fits[0]?.match >= 0.85) showFit({ fits, at: 0, ring, name: `Like ${twin.floor ? floorTitle(twin.floor) : twin.name}`, credit: `Purple: the walls of ${twin.name}.` }, outline);
   }
 
   async function searchExits() {
@@ -555,6 +614,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       }
       setPending(null);
       setCandidate({ alignment: { controlPoints: pins, ref: fit.ref, match: fit.match, meanError: 0 }, osm: lines, credit: OSM_CREDIT, roads: fit });
+      return true;
     } catch (e) {
       setTrouble({ title: 'Could not match the roads', why: String((e as Error)?.message ?? e), again: () => void alignRoads(pins, harder) });
     } finally {
@@ -825,16 +885,16 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     <>
       <Text style={s.panelTitle}>
         {candidate.osm[0] === bfit.ring
-          ? `${bfit.name ?? 'This building'} · outlines agree ${Math.round(candidate.alignment.match * 100)}%`
+          ? `${bfit.found === 'sure' && !bfit.at ? 'Placed by itself' : bfit.name ?? (bfit.found ? 'Is it this one?' : 'This building')} · outlines agree ${Math.round(candidate.alignment.match * 100)}%`
           : candidate.roads
             ? candidate.roads.ties.length ? `Placed by ${candidate.roads.ties.length} road junctions` : 'Placed by its roads'
             : `Proposed alignment · ${Math.round(candidate.alignment.match * 100)}% of walkways match`}
       </Text>
       <Text style={s.hint}>
         {candidate.osm[0] === bfit.ring
-          ? `The purple line is the real building${bfit.stretch ? `, and the walls have been stretched onto it (by ${bfit.stretch.meters.toFixed(1)} m typically)` : ''}. If the entrances are on the right sides, use it. ${
-              isGround(map.floor) ? '' : `OpenStreetMap only has the outline at ground level, so ${map.floor ? floorTitle(map.floor) : 'this floor'} may not match it exactly and is not stretched. `}${
-              bfit.fits.length > 1 ? `Showing way ${bfit.at + 1} of ${bfit.fits.length} to turn it. ` : ''}`
+          ? `The purple line is the ${bfit.credit ? 'floor that is placed already' : 'real building'}${bfit.stretch ? `, and the walls have been stretched onto it (by ${bfit.stretch.meters.toFixed(1)} m typically)` : ''}. ${bfit.found === 'here' && !bfit.name ? 'The photo does not say where it was taken, so this was looked for around you. ' : ''}${bfit.found === 'unsure' ? 'Another place or way round fits nearly as well, so check that the blue dot and the entrances are where they should be. ' : 'If the entrances are on the right sides, use it. '}${
+              isGround(map.floor) || bfit.credit ? '' : `The map only has the outline at ground level, so ${map.floor ? floorTitle(map.floor) : 'this floor'} may not match it exactly and is not stretched. `}${
+              bfit.fits.length > 1 ? `Showing ${bfit.at + 1} of ${bfit.fits.length}${bfit.found ? '' : ' ways to turn it'}. ` : ''}`
           : candidate.roads
             ? 'The purple lines are real roads. If they lie on the drawn ones, use it. '
             : `The purple lines are real footpaths. If they sit on the picture's walkways, use it. Typical offset ${candidate.alignment.meanError.toFixed(1)} m. `}
@@ -853,7 +913,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             onNext?.(); // placed: on to the paths, not back to the start of this step
           }} />
         {bfit.fits.length > 1 && candidate.osm[0] === bfit.ring && (
-          <Button label="Turn it" style={{ flex: 1 }} onPress={() => showFit({ ...bfit, at: (bfit.at + 1) % bfit.fits.length })} />
+          <Button label={bfit.found ? 'Another' : 'Turn it'} style={{ flex: 1 }} onPress={() => showFit({ ...bfit, at: (bfit.at + 1) % bfit.fits.length })} />
         )}
         <Button label="Discard" style={{ flex: 1 }} onPress={() => setCandidate(null)} />
       </View>
@@ -912,6 +972,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   ) : trouble && !naming && !pending ? troubleCard : naming ? (
     <>
       <Text style={s.panelTitle}>Which building is this?</Text>
+      {naming.why && <Text style={[s.hint, { marginTop: 0, marginBottom: 8 }]}>{naming.why}</Text>}
       <View style={s.row}>
         <TextInput style={s.input} placeholder="Building name" placeholderTextColor={colors.mute} value={naming.text} autoFocus
           onChangeText={(text) => setNaming({ text })} onSubmitEditing={searchBuilding} returnKeyType="search" />
@@ -999,7 +1060,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             ? `${twin.name} is already placed. Tap a lift or stair here, then “Point at it on another map” and tap the same one there. Two of them, far apart, place this floor.`
             : floors.length > 1
             ? 'For a station, tap two exits on this plan and pick them by name: far apart is best. The other floors follow. For an ordinary building, fit the plan to its outline instead.'
-            : 'Find the walls, then fit the plan to its building. Or tap two spots on the plan you can find in real life and stand on each.'
+            : 'It is placed by its shape, from where the photo was taken or where you are now. If that finds nothing, search for the building by name, or tap two spots on the plan you can find in real life and stand on each.'
           : 'On a sign, start with the "You are here" marker. Otherwise tap a spot you can find in real life. Two pins far apart are enough; four or more, spread out, correct a distorted drawing.'}
         {georef && map.controlPoints.length > 1 && spread < 50 ? ` Your pins are only ${Math.round(spread)} m apart: spread them out for a steadier fit.` : ''}
       </Text>
@@ -1011,7 +1072,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             style={{ marginTop: 8 }} disabled={!!busy} onPress={findOutline} />
           {map.outline && (
             <View style={[s.grow, { marginTop: 8 }]}>
-              <Button label="Fit to building here" kind={twin && !isGround(map.floor) ? "plain" : "primary"} style={s.wide} disabled={!!busy} onPress={() => fitToBuilding()} />
+              <Button label="Match its shape here" kind={twin && !isGround(map.floor) ? "plain" : "primary"} style={s.wide} disabled={!!busy} onPress={() => void placeIndoor()} />
               <Button label="Find by name" style={s.wide} disabled={!!busy} onPress={() => { setPending(null); setNaming({ text: map.building ?? '' }); }} />
             </View>
           )}

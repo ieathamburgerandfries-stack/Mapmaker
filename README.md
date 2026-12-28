@@ -34,7 +34,7 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Walkway detection | **Paths → Detect from picture**: tap a walkway, roughly. Thin coloured trails are followed by how they differ from the ground on both sides, so shade and print changes along the way do not break them. Swatches of the picture's main colours work too. |
 | Colour-coded routes | Pick several colours; each stretch remembers which colour it was drawn in. |
 | Maps partly covered (moss, stickers, wear) | Detected paths that stop dead are joined to the path they most plausibly continued into (dashed lines). |
-| Floor plans | The building is found by location or by name, and the outer walls are laid on its outline: in Singapore the one on OneMap, elsewhere OpenStreetMap's. On the ground floor the walls can then be stretched to meet it. Both have only the outline at the ground, so other floors follow by a lift or stair they share. GPS that lands just outside the plan is pulled back inside it; *I'm here* places you by hand. |
+| Floor plans | Placed by themselves: the plan's shape is turned, sized and slid over every building around the phone until it fits, and the outer walls are laid on that building's outline: in Singapore the one on OneMap, elsewhere OpenStreetMap's. On the ground floor the walls can then be stretched to meet it. Both have only the outline at the ground, so other floors follow by a lift or stair they share. GPS that lands just outside the plan is pulled back inside it; *I'm here* places you by hand. |
 | Routes and progress | Shortest path over the network; walked part grey, distance and time left, re-plans if you stray. |
 
 ## How the position is made accurate
@@ -116,11 +116,14 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
    *Several floors here*. *Background is matte* skips the search for reflections.
 3. **Name and folder.** For a building, its name and the floor; the rest is filled in. *Choose myself* to override.
 4. **Place it on the world.**
-   - Outdoors: put one pin where you are standing. The roads are matched by themselves; check the purple lines, *Use this*.
+   - Outdoors: at the sign, "You are here" and GPS make the first pin and the roads are matched by themselves; check the purple
+     lines, *Use this*. If the marker is not found, put one pin where you are standing.
      If the photo was at an angle and no match is found, *Straighten by the roads*.
    - By hand: two or more pins, far apart. Stand on each spot or paste its coordinates
      (long-press the spot in a maps app to copy them).
-   - Indoors: the building is looked up by name, or *Fit to building here*.
+   - Indoors: it places itself by its shape, from where the photo was taken or where you are now. Check that the purple line and the
+     blue dot are right, then *Use this*; *Another* shows the next best. If nothing nearby fits, it asks for the building's name.
+     Other floors follow the one that is placed.
 5. **Paths** (optional). Only needed for routes. Tap a walkway; *Undo*, *More* and *Less* adjust. Skip it for floor plans.
 6. **Finish.** Says what the map can do, and what is still missing.
 
@@ -149,7 +152,7 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
 - **Picture processing runs in JavaScript.** Cleaning a 12-megapixel photo took about 8 s to show and 11 s more to finish behind, and combining three photos about 24 s, in the phone's
   JavaScript engine on a computer, and longer when served by `npx expo start`; a phone may be slower or faster. Straightening by the roads takes minutes.
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (130 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (136 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
@@ -178,6 +181,7 @@ src/lib/                     pure logic, no React (unit-tested)
   upright.ts                 straightening by the plan's own right angles
   clean.ts, plan.ts          lines first, then reflections out and paper to white; plan, legend and the rest
   onemap.ts                  building outlines traced from OneMap (Singapore)
+  slide.ts                   placing a floor plan by its shape, from the GPS position alone
   png.ts                     PNG files, written strip by strip
   square.ts                  straightening by real roads
   pdf.ts                     maps to PDF and back
