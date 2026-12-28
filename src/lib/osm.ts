@@ -94,6 +94,14 @@ export async function fetchNParks(centre: LatLng, radius: number): Promise<LatLn
 
 // ---- Photo location -------------------------------------------------------------
 
+/** The photo's lens, as a 35 mm-equivalent focal length (24-28 is a phone's main camera, 13-16 its ultra-wide). */
+export function exifLens(exif: Record<string, unknown> | null | undefined): number | undefined {
+  if (!exif) return undefined;
+  const inner = (exif['{Exif}'] as Record<string, unknown> | undefined) ?? {};
+  const v = Number(exif.FocalLengthIn35mmFilm ?? exif.FocalLenIn35mmFilm ?? inner.FocalLenIn35mmFilm ?? inner.FocalLengthIn35mmFilm);
+  return v >= 8 && v <= 400 ? v : undefined;
+}
+
 /** Where a photo was taken, from its EXIF data. Handles the shapes iOS and Android report. */
 export function exifLocation(exif: Record<string, unknown> | null | undefined): LatLng | null {
   if (!exif) return null;

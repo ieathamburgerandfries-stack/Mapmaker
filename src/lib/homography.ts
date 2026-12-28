@@ -61,18 +61,72 @@ export function rectifiedSize(q: Px[]): { w: number; h: number } {
   };
 }
 
+/** A phone's main camera sees about as much as a 26 mm lens on a 35 mm camera. Used when the photo does not say. */
+const USUAL_LENS = 26;
+
+/**
+ * The board's true shape, from how perspective has bent it: its proportions, and its four corners
+ * in the photo. `lens` is the photo's 35 mm-equivalent focal length, if known.
+ *
+ * With `openBottom`, the bottom edge is not in the photo, and the lower two points are just places
+ * on the left and right edges. A sign's top is level and its sides upright, so where the bottom
+ * would run is known: every upright shares a direction in space, "level" is square to it, and both
+ * can be read from the three edges that are visible.
+ * Null if the edges are too nearly in line to tell.
+ */
+export function boardShape(quad: Px[], w: number, h: number, lens?: number, openBottom = false): { quad: Px[]; aspect: number } | null {
+  type V = [number, number, number];
+  const f = ((lens ?? USUAL_LENS) / 43.27) * Math.hypot(w, h);
+  const cross = (a: V, b: V): V => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a: V, b: V) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const unit = (a: V): V => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+  const ray = (p: Px): V => [(p.x - w / 2) / f, (p.y - h / 2) / f, 1];
+  const [tl, tr, br, bl] = quad.map(ray);
+  // Each edge and the camera span a plane; two such planes meet in the direction the edges share.
+  let down = unit(cross(cross(tl, bl), cross(tr, br)));
+  if (down[1] < 0) down = [-down[0], -down[1], -down[2]];
+  const topPlane = unit(cross(tl, tr));
+  let across = openBottom ? unit(cross(topPlane, down)) : unit(cross(topPlane, cross(bl, br)));
+  if (across[0] < 0) across = [-across[0], -across[1], -across[2]];
+  let out = unit(cross(across, down));
+  if (out[2] < 0) out = [-out[0], -out[1], -out[2]];
+  const on = (r: V): V | null => { const k = dot(out, r); return k > 0.02 ? [r[0] / k, r[1] / k, r[2] / k] : null; };
+  const P = [tl, tr, br, bl].map(on);
+  if (P.some((p) => !p)) return null;
+  const [A, B, C, D] = P as V[], len = (a: V, b: V) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  if (!openBottom) return { quad, aspect: (len(A, B) + len(D, C)) / (len(A, D) + len(B, C)) };
+  const wide = len(A, B), tall = Math.max(len(A, D), len(B, C));
+  const drop = (p: V): Px => { const q = [0, 1, 2].map((i) => p[i] + tall * down[i]); return { x: (q[0] / q[2]) * f + w / 2, y: (q[1] / q[2]) * f + h / 2 }; };
+  if (!(wide > 0) || !(tall > 0) || A[2] + tall * down[2] <= 0 || B[2] + tall * down[2] <= 0) return null;
+  return { quad: [quad[0], quad[1], drop(B), drop(A)], aspect: wide / tall };
+}
+
 /**
  * Perspective correction. `quad` is the map's four corners in the photo, in
  * the order top-left, top-right, bottom-right, bottom-left. The result is the
  * map as if photographed square-on (bilinear sampling).
  */
-export function straighten(src: Raster, quad: Px[], size = rectifiedSize(quad)): Raster | null {
+export function straighten(src: Raster, quad: Px[], size = rectifiedSize(quad), blank = false): Raster | null {
   const { w, h } = size;
   const back = homography(
     [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }],
     quad,
   );
-  return back ? warp(src, back, w, h) : null;
+  if (!back) return null;
+  if (!blank) return warp(src, back, w, h);
+  // Parts of the board that are not in the photo: plain white, rather than its edge smeared out.
+  const out = warp(src, back, w, h, false);
+  for (let i = 3; i < out.data.length; i += 4) if (!out.data[i]) out.data[i - 3] = out.data[i - 2] = out.data[i - 1] = out.data[i] = 255;
+  return out;
+}
+
+/** The part of a picture between two opposite corners. */
+export function crop(src: Raster, x0: number, y0: number, x1: number, y1: number): Raster {
+  const l = Math.max(0, Math.round(Math.min(x0, x1))), t = Math.max(0, Math.round(Math.min(y0, y1)));
+  const w = Math.max(1, Math.min(src.w, Math.round(Math.max(x0, x1))) - l), h = Math.max(1, Math.min(src.h, Math.round(Math.max(y0, y1))) - t);
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) data.set(src.data.subarray(((y + t) * src.w + l) * 4, ((y + t) * src.w + l + w) * 4), y * w * 4);
+  return { w, h, data };
 }
 
 /** Inverse of a projective transform. */

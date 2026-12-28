@@ -18,11 +18,16 @@ export type LocationState = {
   compassAccuracy: number | null;
 };
 
+const NOTHING: LocationState = { status: 'starting', coords: null, raw: null, heading: null, headingSource: 'none', compassAccuracy: null };
+let recent: { at: number; state: LocationState } | null = null;
+
 /** Live, smoothed GPS position and facing direction while the screen is open (foreground only). */
 export function useLocation(): LocationState {
-  const [state, setState] = useState<LocationState>({
-    status: 'starting', coords: null, raw: null, heading: null, headingSource: 'none', compassAccuracy: null,
-  });
+  // Stepping from one map to another starts this afresh. Begin from a moments-old position rather than none.
+  const [state, setState] = useState<LocationState>(() => (recent && Date.now() - recent.at < 15000 ? recent.state : NOTHING));
+  useEffect(() => {
+    if (state.raw) recent = { at: state.raw.time, state: { ...state, raw: null } };
+  }, [state]);
 
   useEffect(() => {
     let cancelled = false;

@@ -12,8 +12,9 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Circle, G, Line, Path, Polyline, Text as SvgText } from 'react-native-svg';
+import { Circle, G, Line, Path, Polygon, Polyline, Text as SvgText } from 'react-native-svg';
 
+import { BorrowPin } from '../components/BorrowPin';
 import { MapCanvas, MapCanvasHandle } from '../components/MapCanvas';
 import { loadPixels } from '../imageio';
 import { alignToOsm, Alignment, crossCheck, enoughToAlign } from '../lib/align';
@@ -24,10 +25,11 @@ import { buildingOutline, detectWalkways, findYouAreHere, keepInside, lightLines
 import { useLocation } from '../hooks/useLocation';
 import { formatDistance, formatWalkTime, parseLatLng } from '../lib/geo';
 import { bearingOnPicture, controlSpread, fitGeoRef, geoToPx, pxToGeo } from '../lib/georef';
+import { covers, levels, Neighbour, placed, refOf } from '../lib/levels';
 import { dist, progressAlong } from '../lib/polyline';
 import { findRoute, Route, snapToNetwork } from '../lib/routing';
 import type { LatLng, MapDoc, Px } from '../lib/types';
-import { imageUri, newId, updateMap } from '../store';
+import { imageUri, newId, updateMap, useMaps } from '../store';
 import { Button, colors, confirm, notify } from '../ui';
 
 type Mode = 'navigate' | 'calibrate' | 'paths';
@@ -41,11 +43,16 @@ const MODES: { id: Mode; label: string }[] = [
 const HIT = 22;
 const pts = (a: Px[]) => a.map((p) => `${p.x},${p.y}`).join(' ');
 
+/** What carries over when stepping between maps of the same place: where to look, where to go, where the user said they are. */
+export type Arrival = { look: LatLng; closer: boolean; dest?: LatLng; hand?: LatLng };
+
 /**
  * One map: use it (Navigate) or improve it (Calibrate, Paths). `fresh` is set for a map that has just been
  * added: the scan that suits its kind then starts by itself.
  */
-export function MapScreen({ map, fresh, onBack }: { map: MapDoc; fresh: boolean; onBack: () => void }) {
+export function MapScreen({ map, fresh, arrive, onBack, onSwitch }: {
+  map: MapDoc; fresh: boolean; arrive?: Arrival; onBack: () => void; onSwitch: (id: string, arrive: Arrival) => void;
+}) {
   const indoor = map.kind === 'floorplan';
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
@@ -55,13 +62,21 @@ export function MapScreen({ map, fresh, onBack }: { map: MapDoc; fresh: boolean;
 
   // Navigate
   const [tapped, setTapped] = useState<Px | null>(null);
-  const [manualPx, setManualPx] = useState<Px | null>(null);
+  const landing = useMemo(() => {
+    const ref = arrive && refOf(map);
+    if (!ref) return null;
+    const px = (g?: LatLng) => (g ? geoToPx(ref, g) : null);
+    return { look: px(arrive.look)!, dest: px(arrive.dest), hand: px(arrive.hand), zoom: arrive.closer ? 1.6 : 3 };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on arrival
+  }, []);
+  const [manualPx, setManualPx] = useState<Px | null>(landing?.hand ?? null);
   // A route is planned from `from` (where the user was when it was requested or last re-planned) to `dest`.
-  const [nav, setNav] = useState<{ from: Px; dest: Px } | null>(null);
+  const [nav, setNav] = useState<{ from: Px; dest: Px } | null>(landing?.dest ? { from: landing.hand ?? landing.look, dest: landing.dest } : null);
   const hint = useRef<{ route: Route; along: number } | null>(null);
   // Calibrate
   const [pending, setPending] = useState<Px | null>(null);
   const [coordText, setCoordText] = useState('');
+  const [borrowing, setBorrowing] = useState(false); // taking a pin's position from another map
   const [averaging, setAveraging] = useState(0); // seconds left while averaging GPS for a pin
   const fixes = useRef<Fix[]>([]);
   const [candidate, setCandidate] = useState<{ alignment: Alignment; osm: LatLng[][]; credit: string } | null>(null);
@@ -119,6 +134,24 @@ export function MapScreen({ map, fresh, onBack }: { map: MapDoc; fresh: boolean;
   const offMap =
     !manualPx && !!gpsPx &&
     (gpsPx.x < -margin || gpsPx.y < -margin || gpsPx.x > map.width + margin || gpsPx.y > map.height + margin);
+
+  // ---- Other maps of the same place, closer up or further out ------------
+  const { maps } = useMaps();
+  const { closer, wider } = useMemo(() => levels(map, maps), [map, maps]);
+  const lenders = useMemo(() => maps.filter((m) => m.id !== map.id).map(placed).filter((n) => !!n), [maps, map.id]);
+  const hereGeo: LatLng | null = manualPx && georef ? pxToGeo(georef, manualPx) : loc.coords;
+  const inside = hereGeo ? closer.find((n) => covers(n, hereGeo)) : undefined; // the closest look at where the user is
+  function step(n: Neighbour, isCloser: boolean) {
+    if (!savedRef) return;
+    const seen = pxToGeo(savedRef, canvas.current?.center() ?? { x: map.width / 2, y: map.height / 2 });
+    const mid = pxToGeo(n.ref, { x: n.map.width / 2, y: n.map.height / 2 });
+    onSwitch(n.map.id, {
+      closer: isCloser,
+      look: hereGeo && covers(n, hereGeo) ? hereGeo : covers(n, seen) ? seen : mid,
+      dest: nav ? pxToGeo(savedRef, nav.dest) : undefined,
+      hand: manualPx ? pxToGeo(savedRef, manualPx) : undefined,
+    });
+  }
 
   // Compass bearing -> direction on the picture: see where a point 10 m ahead lands.
   const facing = useMemo(() => {
@@ -351,18 +384,27 @@ export function MapScreen({ map, fresh, onBack }: { map: MapDoc; fresh: boolean;
   }
 
   /** Signs: finds the red "You are here" label and proposes the spot it points to as a pin. */
-  async function findMarker() {
+  /**
+   * The sign's own "You are here" is a pin for free: the spot on the picture is found by its red
+   * label, and where that is in the world is where the photo was taken. If the photo did not record
+   * a place, the spot is shown and the user confirms it on site. `quiet`: run by itself on a new map.
+   */
+  async function findMarker(quiet = false) {
     setBusy('Looking for "You are here"…');
     try {
       const { raster, scale } = await loadPixels(imageUri(map), map.width, map.height, 1600); // the pointer is thin: needs detail
       const hit = findYouAreHere(raster);
-      if (!hit) return notify('Not found', 'No red "You are here" label was found. Zoom in and tap the spot yourself.');
+      if (!hit) return quiet ? undefined : notify('Not found', 'No red "You are here" label was found. Zoom in and tap the spot yourself.');
       const at = { x: hit.tip.x * scale, y: hit.tip.y * scale };
+      canvas.current?.centerOn(at, 3);
+      if (map.takenAt) {
+        const pin = { id: `here-${newId()}`, px: at, geo: map.takenAt };
+        return edit((m) => ({ ...m, controlPoints: [...m.controlPoints.filter((c) => !c.id.startsWith('here')), pin] }));
+      }
       setCoordText('');
       setPending(at);
-      canvas.current?.centerOn(at, 3);
     } catch (e) {
-      notify('Could not read the picture', String((e as Error)?.message ?? e));
+      if (!quiet) notify('Could not read the picture', String((e as Error)?.message ?? e));
     } finally {
       setBusy(null);
     }
@@ -468,6 +510,18 @@ export function MapScreen({ map, fresh, onBack }: { map: MapDoc; fresh: boolean;
             fill={n.id === selected ? colors.path : '#fff'} stroke={n.id === selected ? '#fff' : colors.path}
             strokeWidth={2.5 * k} />
         ))}
+
+      {/* Where a more detailed map takes over */}
+      {mode === 'navigate' && savedRef && closer.map((n) => {
+        const ring = n.ring.map((g) => geoToPx(savedRef, g)), top = ring.reduce((a, b) => (b.y < a.y ? b : a));
+        const cx = ring.reduce((t, p) => t + p.x, 0) / 4;
+        return (
+          <G key={n.map.id}>
+            <Polygon points={pts(ring)} fill={colors.accent} fillOpacity={0.07} stroke={colors.accent} strokeWidth={2 * k} strokeDasharray={`${7 * k} ${5 * k}`} />
+            <SvgText x={cx} y={Math.max(top.y - 6 * k, 14 * k)} fontSize={12 * k} fontWeight="700" textAnchor="middle" fill={colors.accent} stroke="#fff" strokeWidth={0.4 * k}>{n.map.name}</SvgText>
+          </G>
+        );
+      })}
 
       {/* Route: walked part grey, the rest blue */}
       {nav && route && (
@@ -706,7 +760,7 @@ export function MapScreen({ map, fresh, onBack }: { map: MapDoc; fresh: boolean;
         />
         <Button label="Cancel" onPress={() => { setAveraging(0); setPending(null); }} />
       </View>
-      {map.takenAt && (
+      {map.takenAt && !map.controlPoints.some((c) => c.id.startsWith('here')) && (
         <Button label="This is where the photo was taken (You are here)" style={{ marginTop: 8 }}
           onPress={() => addPin(map.takenAt!)} />
       )}
@@ -722,6 +776,9 @@ export function MapScreen({ map, fresh, onBack }: { map: MapDoc; fresh: boolean;
         />
         <Button label="Save" disabled={!parseLatLng(coordText)} onPress={() => addPin(parseLatLng(coordText)!)} />
       </View>
+      {lenders.length > 0 && (
+        <Button label="Point at it on another map" style={{ marginTop: 8 }} onPress={() => setBorrowing(true)} />
+      )}
     </>
   ) : (
     <>
@@ -752,14 +809,14 @@ export function MapScreen({ map, fresh, onBack }: { map: MapDoc; fresh: boolean;
           )}
         </>
       ) : (
-        <Button label={'Find "You are here"'} kind={georef ? 'plain' : 'primary'} style={{ marginTop: 8 }} disabled={!!busy} onPress={findMarker} />
+        <Button label={'Find "You are here"'} kind={georef ? 'plain' : 'primary'} style={{ marginTop: 8 }} disabled={!!busy} onPress={() => findMarker()} />
       )}
       {map.controlPoints.length > 0 && (
         <View style={[s.row, { flexWrap: 'wrap', marginTop: 8 }]}>
           {map.controlPoints.map((c, i) => (
             <Pressable key={c.id} style={s.chip}
               onPress={() => edit((m) => ({ ...m, controlPoints: m.controlPoints.filter((x) => x.id !== c.id) }))}>
-              <Text style={s.chipText}>{c.id.startsWith('auto') ? 'Auto' : 'Pin'} {i + 1}  ✕</Text>
+              <Text style={s.chipText}>{c.id.startsWith('here') ? 'You are here' : `${c.id.startsWith('auto') ? 'Auto' : 'Pin'} ${i + 1}`}  ✕</Text>
             </Pressable>
           ))}
         </View>
@@ -830,7 +887,12 @@ export function MapScreen({ map, fresh, onBack }: { map: MapDoc; fresh: boolean;
             setDetect({ colours: [], seeds: [] });
           }} />
         <Button label="Done" kind="primary" style={{ flex: 1 }}
-          onPress={() => { setDetect(null); if (fresh && !savedRef) setMode('calibrate'); /* new map: on to placing it */ }} />
+          onPress={() => {
+            setDetect(null);
+            if (!fresh || savedRef) return;
+            setMode('calibrate'); // new map: on to placing it, starting with the pin the sign gives for free
+            if (!map.controlPoints.length) void findMarker(true);
+          }} />
       </View>
     </>
   ) : (
@@ -895,7 +957,7 @@ export function MapScreen({ map, fresh, onBack }: { map: MapDoc; fresh: boolean;
       </View>
 
       <View style={{ flex: 1 }}>
-        <MapCanvas ref={canvas} uri={imageUri(map)} width={map.width} height={map.height} onTap={onTap}>
+        <MapCanvas ref={canvas} uri={imageUri(map)} width={map.width} height={map.height} onTap={onTap} start={landing && { p: landing.look, zoom: landing.zoom }}>
           {overlay}
         </MapCanvas>
         {busy && (
@@ -912,6 +974,16 @@ export function MapScreen({ map, fresh, onBack }: { map: MapDoc; fresh: boolean;
       </View>
 
       <View style={[s.panel, { paddingBottom: insets.bottom + 12 }]}>
+        {mode === 'navigate' && !tapped && (closer.length > 0 || wider.length > 0) && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginBottom: 10 }} contentContainerStyle={s.row}>
+            {closer.map((n) => (
+              <Button key={n.map.id} label={`Closer: ${n.map.name}`} kind={n === inside ? 'primary' : 'plain'} onPress={() => step(n, true)} />
+            ))}
+            {wider.slice(0, 2).map((n) => (
+              <Button key={n.map.id} label={`Wider: ${n.map.name}`} kind={offMap && !!hereGeo && covers(n, hereGeo) ? 'primary' : 'plain'} onPress={() => step(n, false)} />
+            ))}
+          </ScrollView>
+        )}
         {/* Scrolls when long, so the map above always keeps at least half the screen. */}
         <ScrollView style={{ maxHeight: height * 0.36, flexGrow: 0 }} keyboardShouldPersistTaps="handled">
           {mode === 'navigate' ? navigatePanel : mode === 'calibrate' ? calibratePanel : pathsPanel}
@@ -924,6 +996,9 @@ export function MapScreen({ map, fresh, onBack }: { map: MapDoc; fresh: boolean;
           )}
         </View>
       </View>
+      {borrowing && lenders.length > 0 && (
+        <BorrowPin from={lenders} onCancel={() => setBorrowing(false)} onPick={(g) => { setBorrowing(false); addPin(g); }} />
+      )}
     </KeyboardAvoidingView>
   );
 }

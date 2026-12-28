@@ -5,12 +5,13 @@ import jpeg from 'jpeg-js';
 
 import { alignToOsm, crossCheck, enoughToAlign } from '../align';
 import { fitOutline, nominatimQuery, overpassBuildings, parseBuildings, parseNamed, pickBuilding, plainName } from '../footprint';
+import { covers, levels, placed } from '../levels';
 import { filterMaps, nextName } from '../library';
 import { haversine, offset } from '../geo';
 import { bearingOnPicture, fitGeoRef, geoToPx, pxToGeo } from '../georef';
-import { fitEllipse, fitRim, unsquash } from '../homography';
+import { boardShape, crop, fitEllipse, fitRim, unsquash } from '../homography';
 import { trusted } from '../match';
-import { exifLocation, inSingapore, overpassQuery, parseGeoJsonLines } from '../osm';
+import { exifLens, exifLocation, inSingapore, overpassQuery, parseGeoJsonLines } from '../osm';
 import { buildingOutline, detectWalkways, evenLighting, evenLightingAuto, findYouAreHere, invert, isDark, keepInside, lightLines, palette, Raster, sampleColour } from '../raster';
 
 const load = (name: string): Raster => {
@@ -370,5 +371,63 @@ describe('building names as people say them', () => {
     expect(plainName('Funan Mall')).toBe('Funan');
     expect(plainName('Tampines Shopping Centre')).toBe('Tampines');
     expect(plainName('VivoCity')).toBeNull();
+  });
+});
+
+describe('a board with its bottom cut off', () => {
+  // A 1.2 x 1.6 m board seen from below and to one side by a 26 mm-equivalent phone camera.
+  const w = 900, h = 1200, f = (26 / 43.27) * Math.hypot(w, h), yaw = 0.35, pitch = -0.4;
+  const shoot = (x: number, y: number) => {
+    const X = x * Math.cos(yaw), Z0 = 1.6 + x * Math.sin(yaw), Y = y * Math.cos(pitch) - Z0 * Math.sin(pitch) - 0.6, Z = y * Math.sin(pitch) + Z0 * Math.cos(pitch);
+    return { x: w / 2 + (f * X) / Z, y: h / 2 + (f * Y) / Z };
+  };
+  const tl = shoot(-0.6, -0.8), tr = shoot(0.6, -0.8), br = shoot(0.6, 0.8), bl = shoot(-0.6, 0.8);
+  it('is recovered from the top and two sides', () => {
+    const got = boardShape([tl, tr, shoot(0.6, -0.3), bl], w, h, 26, true)!; // right side seen only near the top
+    expect(got.aspect).toBeCloseTo(0.75, 2);
+    expect(Math.hypot(got.quad[2].x - br.x, got.quad[2].y - br.y)).toBeLessThan(2);
+  });
+  it('gets the proportions right from all four corners too', () => expect(boardShape([tl, tr, br, bl], w, h, 26)!.aspect).toBeCloseTo(0.75, 2));
+});
+
+describe('cropping', () => {
+  it('keeps just the part between two corners', () => {
+    const r = { w: 4, h: 3, data: new Uint8ClampedArray(48).map((_, i) => (i % 4 ? 0 : i / 4)) } as unknown as Raster;
+    const c = crop(r, 3, 3, 1, 1);
+    expect([c.w, c.h]).toEqual([2, 2]);
+    expect([0, 1, 2, 3].map((i) => c.data[i * 4])).toEqual([5, 6, 9, 10]);
+  });
+});
+
+describe('maps of one place at different levels of detail', () => {
+  const o = { lat: 1.35, lng: 103.85 };
+  /** A square map `size` metres across, centred `east` metres from o. */
+  const make = (id: string, size: number, east: number) => {
+    const c = offset(o, 90, east), at = (x: number, y: number) => offset(offset(c, 90, (x / 1000 - 0.5) * size), 180, (y / 1000 - 0.5) * size);
+    return { id, name: id, kind: 'outdoor' as const, image: '', width: 1000, height: 1000, nodes: [], edges: [], createdAt: 0,
+      controlPoints: [[0, 0], [1000, 0], [1000, 1000], [0, 1000]].map(([x, y], i) => ({ id: `${i}`, px: { x, y }, geo: at(x, y) })) };
+  };
+  const town = make('town', 9000, 0), park = make('park', 2000, 2500), pond = make('pond', 400, 2600), away = make('away', 1000, 20000);
+  const loose = { ...make('loose', 500, 0), controlPoints: [] };
+  const all = [town, park, pond, away, loose];
+  it('knows which is inside which, without being told', () => {
+    const ids = (m: typeof town) => { const l = levels(m, all); return [l.closer.map((n) => n.map.id), l.wider.map((n) => n.map.id)]; };
+    expect(ids(town)).toEqual([['pond', 'park'], []]);
+    expect(ids(park)).toEqual([['pond'], ['town']]);
+    expect(ids(pond)).toEqual([[], ['park', 'town']]);
+    expect(ids(away)).toEqual([[], []]);
+    expect(ids(loose)).toEqual([[], []]);
+  });
+  it('knows when you walk into the detailed one', () => {
+    expect(covers(placed(park)!, offset(o, 90, 2000))).toBe(true);
+    expect(covers(placed(park)!, offset(o, 90, 1000))).toBe(false);
+  });
+});
+
+describe('lens from a photo', () => {
+  it('reads either platform\'s spelling', () => {
+    expect(exifLens({ FocalLengthIn35mmFilm: 26 })).toBe(26);
+    expect(exifLens({ '{Exif}': { FocalLenIn35mmFilm: 13 } })).toBe(13);
+    expect(exifLens({})).toBeUndefined();
   });
 });

@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { loadPixels, savePixels } from '../imageio';
 import { nextName } from '../lib/library';
 import { register, removeGlare, stitch, trusted } from '../lib/match';
-import { exifLocation } from '../lib/osm';
+import { exifLens, exifLocation } from '../lib/osm';
 import { evenLightingAuto, isDark, Raster } from '../lib/raster';
 import type { LatLng, MapDoc, MapKind } from '../lib/types';
 import { addMap, imageUri, importImage, newId, useMaps } from '../store';
@@ -27,6 +27,8 @@ type Draft = {
   name: string;
   /** Where the photo was taken (a sign's "You are here" spot), if known. */
   takenAt?: LatLng;
+  /** The photo's lens (35 mm equivalent), if it says. */
+  lens?: number;
   /** Set once the picture has been straightened or restored: it is already in app storage. */
   prepared?: Prepared;
 };
@@ -51,7 +53,7 @@ export function AddMapScreen({ folder, onDone, onCancel }: { folder?: string; on
   const [into, setInto] = useState<string | undefined>(folder);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
-  const [preparing, setPreparing] = useState(false);
+  const [preparing, setPreparing] = useState<'straighten' | 'crop' | null>(null);
 
   /** Gets one picture from the camera or the library, with its true size and where it was taken. */
   async function acquire(from: 'camera' | 'library') {
@@ -76,7 +78,7 @@ export function AddMapScreen({ folder, onDone, onCancel }: { folder?: string; on
       const last = await Location.getLastKnownPositionAsync({ maxAge: 60000 }).catch(() => null);
       if (last) takenAt = { lat: last.coords.latitude, lng: last.coords.longitude };
     }
-    return { uri: a.uri, ...size, takenAt };
+    return { uri: a.uri, ...size, takenAt, lens: exifLens(a.exif) };
   }
 
   const newDraftName = () => nextName(maps, kind === 'floorplan' ? 'Floor plan' : 'Park map');
@@ -214,7 +216,7 @@ export function AddMapScreen({ folder, onDone, onCancel }: { folder?: string; on
   /** One step back: from the details to the choice of picture, from there out to the library. */
   function back() {
     if (busy) return;
-    if (preparing) setPreparing(false);
+    if (preparing) setPreparing(null);
     else if (draft) setDraft(null);
     else if (guide) setGuide(null);
     else onCancel();
@@ -227,9 +229,12 @@ export function AddMapScreen({ folder, onDone, onCancel }: { folder?: string; on
   if (draft && preparing) {
     return (
       <PrepareScreen
+        key={preparing}
+        job={preparing}
+        lens={draft.prepared ? undefined : draft.lens}
         {...current(draft)}
-        onCancel={() => setPreparing(false)}
-        onDone={(prepared) => { setDraft({ ...draft, prepared }); setPreparing(false); }}
+        onCancel={() => setPreparing(null)}
+        onDone={(prepared) => { setDraft({ ...draft, prepared }); setPreparing(null); }}
       />
     );
   }
@@ -300,7 +305,8 @@ export function AddMapScreen({ folder, onDone, onCancel }: { folder?: string; on
             <Image source={{ uri: current(draft).uri }} style={s.preview} resizeMode="contain" />
             <Text style={s.label}>Clean up (optional)</Text>
             <View style={{ gap: 8 }}>
-              <Button label={draft.prepared ? 'Straighten or restore again' : 'Straighten or restore colours'} disabled={busy} onPress={() => setPreparing(true)} />
+              <Button label={draft.prepared ? 'Straighten or restore again' : 'Straighten or restore colours'} disabled={busy} onPress={() => setPreparing('straighten')} />
+              <Button label="Crop" disabled={busy} onPress={() => setPreparing('crop')} />
               <View style={s.row}>
                 <Button label="Remove glare" disabled={busy} onPress={() => addPhoto('glare')} style={{ flex: 1 }} />
                 <Button label="Extend map" disabled={busy} onPress={() => addPhoto('extend')} style={{ flex: 1 }} />

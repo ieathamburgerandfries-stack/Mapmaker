@@ -5,16 +5,18 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (64 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (70 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, custom folders, add button.
 - **Adding a map**: Outdoor or Indoor is asked first and decides the scan. Outdoor finds walkways
   and lines them up with real paths; Indoor finds walls and fits the plan to its building.
-- **Pictures**: guided capture, corner and circle correction (points are placed under a magnifying
-  glass, with slow movement geared down), lighting, colour restore, glare
+- **Pictures**: guided capture, straightening by the board's corners (placed under a magnifying glass,
+  with slow movement geared down; the bottom may be cut off), cropping, lighting, colour restore, glare
   removal with a second photo, joining overlapping photos.
 - **Placing**: "You are here" finder, pins, north + scale + one pin, automatic alignment
   (OpenStreetMap or NParks), building fit by location or name, cross-check against real paths.
+- **Levels of detail**: maps of one place find each other. See "Maps inside maps" below.
+- **Zooming**: double tap, pinch, +/-, and Fit; saved pictures now keep up to 2000 px.
 - **Using**: smoothed position, snap to paths, facing direction, routing and progress.
 
 Stays an **Expo Go** build for now; function comes before publication. Expo Go on the App Store
@@ -110,6 +112,36 @@ What it led to:
 - The NParks Tracks file had moved to a new ID, so "Align: NParks" could not have worked. Fixed, and
   one missing file no longer stops the other. The Tracks file is 25 MB: slow on mobile data.
 
+## Maps inside maps
+
+Built 28 Dec 2026. Once two maps are placed on the world, the app knows which lies inside which. The
+overview shows the detailed map's area as a dashed outline; *Closer* and *Wider* buttons switch, and
+light up when you walk into the detailed area or off its edge. Position and destination carry over.
+A new map can also be placed by pointing at the same spot on one that is placed already.
+
+Checked on the Central Urban Loop and Ang Mo Kio Ave 5 signs, placed by the real positions of parks
+printed on them (6 pins, typical error 109 m; 4 pins, 17 m). The overview has a red circle
+marking what the Ave 5 sign shows. The app's own answer for that circle was about 6 px (117 m) off
+centre, radius 52 px against 48 printed.
+
+Not done:
+- **One route across both maps.** Each map plans on its own paths, so distances differ (an overview is
+  drawn roughly), and a route on the detailed map cannot use paths that are only on the overview.
+- Switching by itself while walking. It waits for a tap, so the map never changes under a finger.
+- Finding the detailed map's place from the overview's printed circle or outline.
+- The outline is the whole picture, title and legend included. Crop to the map for a tighter one.
+
+## Boards with a cut-off edge
+
+Built 28 Dec 2026. A sign's top is level and its sides upright, so three visible edges and the
+camera's lens angle fix its shape. The lens is read from the photo; if missing, the app assumes a phone's
+main camera and offers the 0.5x one. On the Ang Mo Kio photo (no lens data) the sign's circle, which
+is not used, came out 9% off round for a main camera and 2% off for 0.5x. A short visible stretch of
+one side is the weak point: place that handle with care.
+
+Circle correction is **set aside**: the lettering outside the circle is worth keeping, and corners do more. Its
+code and tests remain in `homography.ts` (`fitRim`, `unsquash`).
+
 ## Test case: floor plans (fire-escape plans, white lines on black)
 
 Two photos, run 27 Dec 2026 (not in the repository).
@@ -168,7 +200,8 @@ What these showed:
 
 ## Requested, not built yet
 
-1. **Perspective from the circle plus real roads.** A circle seen at an angle is exactly an
+1. **Perspective from real roads.** (Less pressing now that boards with a cut-off edge can be
+   straightened.) A circle seen at an angle is exactly an
    ellipse, and the ellipse fixes the tilt but leaves one unknown (how strongly the far side
    shrinks). Real road geometry can settle it: let the automatic alignment fit a full
    projective transform (8 numbers) instead of an affine one (6). Needs: a projective model in
@@ -244,8 +277,7 @@ Combining photos
 - Combining must be done before pins and paths are added; they are not moved afterwards.
 
 Picture correction
-- Circle correction takes any number of tapped rim points (five or more) and ignores stray ones. It
-  removes the squash from tilt, not the "far side looks smaller" effect.
+- Circle correction (set aside, not in the app) removes the squash from tilt, not the "far side looks smaller" effect.
   Corners correct both but need the sign's frame in shot.
 - Even lighting handles shade and dimness, not mirror-like reflections.
 - Speed. Measured on a desktop for a 1300 x 1400 picture: reading the JPEG 0.19 s, straightening
@@ -254,7 +286,9 @@ Picture correction
   engine is several times slower (unmeasured). Done so far: guided capture keeps pictures in
   memory and writes once at the end. Next: move pixel work to the GPU (a Skia or OpenGL
   pipeline can decode, warp and encode natively), which removes the JPEG cost entirely.
-- Pictures are reduced to 1400 px when corrected.
+- Pictures are reduced to 2000 px when corrected; guided capture works at 1400 px.
+- Even lighting can leave large coloured areas patchy (the green on MacRitchie), taking them for shade.
+- Cropping cannot be undone or redone after the map is saved.
 
 Calibration and position
 - One transform for the whole picture (rotation, scale, stretch, skew). Illustrated maps that
