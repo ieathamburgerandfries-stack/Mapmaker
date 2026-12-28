@@ -50,4 +50,6 @@ export type MapDoc = {
   /** One floor of several cut from the same sheet. `spots` are the same lifts or stairs on every floor, in the same order. */
   sheet?: { id: string; order: number; spots: Px[] };
   createdAt: number;
+  /** Last change, so that a backup never replaces newer work. Missing on maps made before backups existed. */
+  changedAt?: number;
 };

@@ -3,8 +3,10 @@ import { File, Paths } from 'expo-file-system';
 import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 
+import { Backup, merge } from './lib/backup';
 import type { Folder } from './lib/library';
 import type { MapDoc } from './lib/types';
+import { toBase64 } from './imageio';
 
 /**
  * All maps live in one small in-memory list that is mirrored to AsyncStorage.
@@ -14,13 +16,18 @@ import type { MapDoc } from './lib/types';
 const KEY = 'mapmaker.maps.v1';
 const FOLDER_KEY = 'mapmaker.folders.v1';
 
-type State = { maps: MapDoc[]; folders: Folder[]; loaded: boolean };
+type State = {
+  maps: MapDoc[]; folders: Folder[]; loaded: boolean;
+  /** Set when saved maps could not be read. Nothing is written while it is, so they are not replaced by an empty list. */
+  trouble?: string;
+};
 let state: State = { maps: [], folders: [], loaded: false };
 const listeners = new Set<() => void>();
 const timers: Record<string, ReturnType<typeof setTimeout>> = {};
 
 /** Writes shortly after the last change, so dragging or typing does not write on every step. */
 function saveSoon(key: string, value: () => unknown) {
+  if (state.trouble) return;
   clearTimeout(timers[key]);
   timers[key] = setTimeout(() => {
     AsyncStorage.setItem(key, JSON.stringify(value())).catch((e) => console.warn('Mapmaker: could not save', key, e));
@@ -40,16 +47,58 @@ function setFolders(folders: Folder[]) {
   saveSoon(FOLDER_KEY, () => state.folders);
 }
 
+/** The saved list was read but is broken beyond its spare copy (as opposed to storage not answering). */
+let damaged = false;
+
+/** A list as saved. Each good read leaves a spare copy, used if the list is ever found damaged. */
+async function read<T>(key: string): Promise<T[]> {
+  const parse = (text: string | null) => { const v: unknown = JSON.parse(text ?? '[]'); if (!Array.isArray(v)) throw new Error('not a list'); return v as T[]; };
+  const text = await AsyncStorage.getItem(key);
+  try {
+    const list = parse(text);
+    if (list.length) await AsyncStorage.setItem(`${key}.spare`, text!).catch(() => {});
+    return list;
+  } catch (e) {
+    console.warn('Mapmaker: damaged list, using the spare copy', key, e);
+    await AsyncStorage.setItem(`${key}.damaged`, text!).catch(() => {}); // kept, in case it can be mended by hand
+    const spare = await AsyncStorage.getItem(`${key}.spare`);
+    damaged = true;
+    const list = parse(spare);
+    damaged = false;
+    return list;
+  }
+}
+
 export async function loadMaps() {
-  const read = async <T,>(key: string): Promise<T[]> => {
-    try {
-      return JSON.parse((await AsyncStorage.getItem(key)) ?? '[]') as T[];
-    } catch (e) {
-      console.warn('Mapmaker: could not load', key, e);
-      return [];
-    }
-  };
-  change({ maps: await read<MapDoc>(KEY), folders: await read<Folder>(FOLDER_KEY), loaded: true });
+  try {
+    change({ maps: await read<MapDoc>(KEY), folders: await read<Folder>(FOLDER_KEY), loaded: true, trouble: undefined });
+  } catch (e) {
+    change({ loaded: true, trouble: String((e as Error)?.message ?? e) });
+  }
+}
+
+/** The state right now, for code outside the screens. */
+export const current = () => state;
+export const onChange = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+
+/** Adds what a backup has and the phone lacks, or has in an older version. Nothing on the phone is removed. */
+export async function restore(backup: Backup): Promise<{ added: number; updated: number }> {
+  if (state.trouble) await loadMaps();
+  if (state.trouble && !damaged) throw new Error('The phone\'s storage is not answering. Close the app, open it again, and retry.');
+  // Damaged for good, and put aside: a backup is the way out, so saving starts again from it.
+  if (state.trouble) { damaged = false; change({ trouble: undefined }); }
+  const m = merge(state, backup);
+  // Pictures first, so no map is ever listed without the picture that belongs to it.
+  const image = new Map<string, string>();
+  for (const id of m.take) {
+    const doc = backup.maps.find((d) => d.id === id)!, pic = backup.pictures[id];
+    if (pic) image.set(id, await writePicture(id, pic.type, pic.data));
+    else if (!state.maps.some((d) => d.id === id)) throw new Error(`The picture of "${doc.name}" is missing from the backup.`);
+  }
+  const mine = new Map(state.maps.map((d) => [d.id, d.image]));
+  setFolders(m.folders);
+  set(m.maps.map((d) => (m.take.includes(d.id) ? { ...d, image: image.get(d.id) ?? mine.get(d.id)! } : d)));
+  return { added: m.added, updated: m.take.length - m.added };
 }
 
 export function useMaps(): State {
@@ -63,7 +112,7 @@ export function useMaps(): State {
 export const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 export function addMap(doc: MapDoc) {
-  set([doc, ...state.maps]);
+  set([{ ...doc, changedAt: Date.now() }, ...state.maps]);
 }
 
 export function addFolder(name: string): string {
@@ -79,11 +128,11 @@ export function renameFolder(id: string, name: string) {
 /** Removes the folder only: the maps in it stay, unfiled. */
 export function removeFolder(id: string) {
   setFolders(state.folders.filter((f) => f.id !== id));
-  set(state.maps.map((m) => (m.folder === id ? { ...m, folder: undefined } : m)));
+  set(state.maps.map((m) => (m.folder === id ? { ...m, folder: undefined, changedAt: Date.now() } : m)));
 }
 
 export function updateMap(id: string, change: (m: MapDoc) => MapDoc) {
-  set(state.maps.map((m) => (m.id === id ? change(m) : m)));
+  set(state.maps.map((m) => (m.id === id ? { ...change(m), changedAt: Date.now() } : m)));
 }
 
 export function removeMap(id: string) {
@@ -115,4 +164,26 @@ export async function importImage(sourceUri: string, id: string): Promise<string
 export function imageUri(doc: MapDoc): string {
   if (doc.image.includes(':')) return doc.image; // already a full URI (web, or bundled asset)
   return new File(Paths.document, doc.image).uri;
+}
+
+/** A map's picture as text, for a backup. Null if the file has gone. */
+export async function readPicture(doc: MapDoc): Promise<{ type: string; data: string } | null> {
+  try {
+    if (Platform.OS === 'web') {
+      const blob = await (await fetch(imageUri(doc))).blob();
+      return { type: (blob.type.split('/')[1] || 'jpeg').replace('jpeg', 'jpg'), data: toBase64(new Uint8Array(await blob.arrayBuffer())) };
+    }
+    return { type: (doc.image.match(/\.(\w{3,4})$/)?.[1] ?? 'jpg').toLowerCase(), data: await new File(imageUri(doc)).base64() };
+  } catch (e) {
+    console.warn('Mapmaker: could not read picture', doc.name, e);
+    return null;
+  }
+}
+
+/** A new file each time: an open screen may still be showing the old one. */
+async function writePicture(id: string, type: string, data: string): Promise<string> {
+  if (Platform.OS === 'web') return `data:image/${type === 'jpg' ? 'jpeg' : type};base64,${data}`;
+  const name = `map-${id}-${newId()}.${type}`;
+  await new File(Paths.document, name).write(data, { encoding: 'base64' });
+  return name;
 }

@@ -5,6 +5,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AddMapScreen } from './src/screens/AddMapScreen';
 import { LibraryScreen } from './src/screens/LibraryScreen';
 import { Arrival, MapScreen } from './src/screens/MapScreen';
+import { keepOnMac } from './src/keep';
 import { loadMaps, useMaps } from './src/store';
 
 /** Three screens (library, add a map, one map), so plain state stands in for a navigation library. */
@@ -17,6 +18,7 @@ export default function App() {
 
   useEffect(() => {
     loadMaps();
+    return keepOnMac();
   }, []);
 
   return (

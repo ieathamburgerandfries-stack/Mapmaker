@@ -5,7 +5,7 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (80 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (85 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, custom folders, add button.
 - **Adding a map**: Outdoor or Indoor is asked first and decides the scan. Outdoor finds the
@@ -387,7 +387,11 @@ Calibration and position
 
 App
 - Not run on a device. Camera, picker, GPS, compass, and speed are unverified.
-- Publishing to Expo (`npm run share`) is set up but not yet tried from an account.
+- Published to Expo and opens in Expo Go (28 Dec 2026).
+- **Backups** (28 Dec 2026): automatic copy to the computer, backup file, restore. Tried in a browser against the real development server;
+  the share sheet, file picker and phone-to-computer copy still need a try on the phone. The published copy cannot reach the computer by
+  itself; syncing to a cloud folder would need an account of some kind.
+- The list of maps is one entry in the phone's storage. Android limits an entry to about 2 MB, so many large maps would need one entry each.
 - **Update the packages later** (looked at 28 Dec 2026). `npm install` warns of 24 vulnerabilities (22 moderate, 2 high). 17 are only in the
   test tools. The other 7 come through `expo` (a build tool) and `react-native-svg` (a CSS reader this app does not use). Everything matches what
   Expo SDK 58 asks for. Do it as one step with the next Expo SDK: update Expo, `npx expo install --fix`, ESLint 10 once Expo's lint rules

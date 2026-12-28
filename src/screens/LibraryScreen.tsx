@@ -1,15 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { FlatList, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { backUp, lastBackup, noteBackup, restoreFromFile, restoreFromMac, useMac } from '../keep';
 import { refOf } from '../lib/levels';
 import { filterMaps } from '../lib/library';
 import type { MapDoc } from '../lib/types';
-import { addFolder, imageUri, removeFolder, removeMap, renameFolder, updateMap, useMaps } from '../store';
-import { Button, colors, confirm, FolderChips, Sheet } from '../ui';
+import { addFolder, imageUri, loadMaps, removeFolder, removeMap, renameFolder, updateMap, useMaps } from '../store';
+import { Button, colors, confirm, FolderChips, notify, Sheet } from '../ui';
 
 /** What the pop-up at the bottom is doing, if it is open. */
 type Panel =
+  | { what: 'backup' }
   | { what: 'map'; id: string } // actions for one map
   | { what: 'rename'; id: string; text: string }
   | { what: 'move'; id: string }
@@ -23,7 +25,7 @@ export function LibraryScreen(props: {
   onAdd: () => void;
 }) {
   const insets = useSafeAreaInsets();
-  const { maps, folders, loaded } = useMaps();
+  const { maps, folders, loaded, trouble } = useMaps();
   const [query, setQuery] = useState('');
   const [panel, setPanel] = useState<Panel | null>(null);
   const folder = folders.some((f) => f.id === props.folder) ? props.folder : null;
@@ -67,7 +69,18 @@ export function LibraryScreen(props: {
   return (
     <View style={[s.screen, { paddingTop: insets.top }]}>
       <View style={s.header}>
-        <Text style={s.title}>Maps</Text>
+        <View style={s.titleRow}>
+          <Text style={s.title}>Maps</Text>
+          <Pressable accessibilityRole="button" hitSlop={10} onPress={() => setPanel({ what: 'backup' })}>
+            <Text style={s.edit}>Backup</Text>
+          </Pressable>
+        </View>
+        {trouble && (
+          <View style={s.trouble}>
+            <Text style={s.troubleText}>Your saved maps could not be read just now. They have not been deleted, and nothing will be saved over them. Anything you add before this is fixed will not be kept.</Text>
+            <Button label="Try again" onPress={loadMaps} />
+          </View>
+        )}
         <TextInput
           style={s.search}
           value={query}
@@ -116,13 +129,14 @@ export function LibraryScreen(props: {
         <Button label="+ Add a map" kind="primary" onPress={props.onAdd} />
       </View>
 
+      {panel?.what === 'backup' && <BackupSheet count={maps.length} onClose={() => setPanel(null)} />}
       {panel?.what === 'map' && target && (
         <Sheet title={target.name} onClose={() => setPanel(null)}>
           <Button label="Rename" onPress={() => setPanel({ what: 'rename', id: target.id, text: target.name })} />
           <Button label="Move to a folder" onPress={() => setPanel({ what: 'move', id: target.id })} />
           <Button label="Delete" kind="danger"
             onPress={() =>
-              confirm('Delete this map?', `"${target.name}" and its pins and paths will be removed.`, 'Delete', () => {
+              confirm('Delete this map?', `"${target.name}" and its pins and paths will be removed from this phone. Copies already in a backup or on your computer stay there.`, 'Delete', () => {
                 removeMap(target.id);
                 setPanel(null);
               })
@@ -170,9 +184,69 @@ export function LibraryScreen(props: {
   );
 }
 
+/** Copies of the maps kept outside the app, and getting them back. */
+function BackupSheet({ count, onClose }: { count: number; onClose: () => void }) {
+  const mac = useMac();
+  const [last, setLast] = useState<number | null>(null);
+  const [busy, setBusy] = useState('');
+  useEffect(() => { lastBackup().then(setLast).catch(() => {}); }, []);
+  const maps = (n: number) => `${n} map${n === 1 ? '' : 's'}`;
+
+  async function run(what: string, job: () => Promise<string | null>) {
+    setBusy(what);
+    try {
+      const said = await job();
+      if (said) notify('Done', said);
+    } catch (e) {
+      notify('That did not work', String((e as Error)?.message ?? e));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  return (
+    <Sheet title="Backup" onClose={onClose}>
+      <Text style={s.note}>
+        Updating the app keeps your maps. Deleting Expo Go, or losing the phone, does not, so keep a backup file somewhere else.
+        {last ? ` Last backup file: ${new Date(last).toLocaleString()}.` : ''}
+      </Text>
+      {mac.at !== 'off' && (
+        <Text style={[s.note, { color: mac.at === 'failed' ? colors.warn : colors.ok }]}>
+          {mac.at === 'saving' ? 'Copying to your computer…'
+            : mac.at === 'failed' ? 'Some maps are not on your computer yet. It tries again after the next change.'
+              : `Copied to your computer by itself: ${maps(count)}.`}
+        </Text>
+      )}
+      <Button label={busy === 'save' ? 'Preparing…' : `Save a backup file (${maps(count)})`} kind="primary" disabled={!count || !!busy}
+        onPress={() => run('save', async () => {
+          const { missing } = await backUp();
+          const t = Date.now();
+          await noteBackup(t);
+          setLast(t);
+          return missing.length ? `The picture could not be read for: ${missing.join(', ')}. The rest is in the file.` : null;
+        })} />
+      <Button label={busy === 'file' ? 'Restoring…' : 'Restore from a backup file'} disabled={!!busy}
+        onPress={() => run('file', async () => {
+          const r = await restoreFromFile();
+          if (!r) return null;
+          return r.added || r.updated ? `${maps(r.added)} added, ${r.updated} updated. Nothing was removed.` : 'Everything in that file is already here.';
+        })} />
+      {mac.only.length > 0 && (
+        <Button label={busy === 'mac' ? 'Restoring…' : `Bring back ${maps(mac.only.length)} from your computer`} disabled={!!busy}
+          onPress={() => confirm('Bring these back?', `${mac.only.map((m) => m.name).join(', ')}. Maps you deleted on the phone are included.`, 'Bring back',
+            () => run('mac', async () => `${maps(await restoreFromMac(mac.only.map((m) => m.id)))} added.`))} />
+      )}
+    </Sheet>
+  );
+}
+
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   header: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 10, gap: 10 },
+  titleRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
+  note: { fontSize: 14, lineHeight: 20, color: colors.mute },
+  trouble: { gap: 10, padding: 12, borderRadius: 10, backgroundColor: '#fff4e5' },
+  troubleText: { fontSize: 14, lineHeight: 20, color: colors.warn },
   title: { fontSize: 30, fontWeight: '700', color: colors.ink },
   search: {
     minHeight: 44, borderRadius: 10, paddingHorizontal: 14, fontSize: 16, color: colors.ink,

@@ -18,7 +18,7 @@ function fromBase64(b64: string): Uint8Array {
   return out;
 }
 
-function toBase64(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
@@ -61,6 +61,6 @@ export async function savePixels(r: Raster, id: string): Promise<string> {
   const file = new File(Paths.document, name);
   if (file.exists) file.delete();
   file.create();
-  file.write(bytes);
+  await file.write(bytes); // finished before anything refers to the picture
   return name;
 }

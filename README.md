@@ -84,8 +84,20 @@ anywhere and choose **I'm here** to place yourself by hand.
 Expo can host the app, so it opens in Expo Go anywhere. `npm run share` publishes the current code (signed in with
 `npx expo login`). In Expo Go, signed in to the account that owns the project, open
 `exp://u.expo.dev/c30c4905-a6f0-452e-b419-b69a198c6a96?runtime-version=1.0.0&channel-name=main`. The entry left behind by
-`npx expo start` still needs the computer; it is not the published copy. Publish again after each update. Maps saved while running
-from the computer may not appear in the published copy.
+`npx expo start` still needs the computer; it is not the published copy. Publish again after each update. Maps made before the project was linked to an Expo
+account are kept apart by Expo Go and may not appear in the published copy.
+
+### Keeping your maps
+
+Updating the app does not touch the maps on the phone: they are stored apart from its code. On top of that:
+
+- **From the computer** (`npx expo start`, phone on the same Wi-Fi), every map is copied to `saved-maps/` in this folder within
+  seconds of being made or changed: its picture and a `map.json`, with the version before as `map.previous.json`. Git ignores the
+  folder. Deleting a map on the phone leaves its copy. Not over `--tunnel`, which is public.
+- **Anywhere**, *Backup* on the home page writes all maps into one file for Files, iCloud Drive or AirDrop, and reads it back. Restoring
+  adds missing maps and updates older ones; it never removes any.
+
+Deleting Expo Go deletes the maps on the phone.
 
 Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 
@@ -129,7 +141,7 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 - **Picture processing runs in JavaScript.** Straightening a large photo can take several seconds on a
   phone; pictures are reduced to 1400 px on the long side when straightened or restored.
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Not yet run on a physical device.** The logic is unit-tested (80 tests, including detection on
+- **Not yet run on a physical device.** The logic is unit-tested (85 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and every flow has been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing on a phone still need a device.

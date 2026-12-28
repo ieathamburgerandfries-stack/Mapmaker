@@ -39,3 +39,6 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# maps made in the app, copied here from the phone (see tools/keep-maps.js)
+/saved-maps/
