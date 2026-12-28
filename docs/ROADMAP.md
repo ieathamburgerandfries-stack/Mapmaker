@@ -5,13 +5,13 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (121 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (130 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: six numbered steps, any of which can be redone from a dropdown, ending in a Finish screen. Using a map is separate.
   Outdoor or Indoor is asked first. Outdoor finds the roads and lines them up with real ones; Indoor finds walls and fits the plan to
   its building. Paths are optional. Many pictures can be added at once. See "Making a map in steps" below.
-- **Pictures**: guided capture, straightening by the board's corners (placed under a magnifying glass,
+- **Pictures**: guided capture, floor plans straightened by themselves, signs by the board's corners (placed under a magnifying glass,
   with slow movement geared down; the bottom may be cut off), reflections out and paper to pure white from one photo or several,
   everything around the plan to white, joining overlapping photos.
 - **PDF** out and back in.
@@ -19,7 +19,7 @@ with simulated GPS:
   (OpenStreetMap or NParks), building fit by location or name, cross-check against real paths.
 - **Roads as free pins** and **stations with several floors**: see the two sections below.
 - **Levels of detail**: maps of one place find each other. See "Maps inside maps" below.
-- **Zooming**: double tap, pinch, +/-, and Fit; saved pictures now keep up to 2000 px.
+- **Zooming**: double tap, pinch, +/-, and Fit; finished maps keep up to 4096 px.
 - **Using**: smoothed position, snap to paths, facing direction, routing and progress.
 
 Stays an **Expo Go** build for now; function comes before publication. Expo Go on the App Store
@@ -247,10 +247,59 @@ Next:
 - Read the building and floor off the picture (needs text recognition, so the app's own build).
 - Import PDFs made by others (needs a native module).
 
+## Lines first, and less to decide
+
+Built 28 Dec 2026, after the cleaning turned out too strong in use: thin walls and pale legend symbols went white with the paper.
+
+**Order.** Walls and lines are found first, on the photo as it is, and are kept and darkened. Only then does the paper go white. What lies outside the
+plan is whitened by where it is, not by how pale it is. On park signs, lines are kept but not darkened, since roads there are pale on purpose.
+The error against the official MacRitchie print is unchanged (13.4), and a residential plan whose walls had vanished has them all back.
+
+**One switch.** Shade, colour and straightening always run. *Background is matte* skips the search for reflections.
+
+**Legend.** Recognised by its rows of letters, set apart, shown under the map and in the PDF. Right on every floor plan tried that has one, but on a photo of Junction 8 from
+further away the list stays on the map and has to be marked by hand. Screws beside a legend can come along with it.
+
+**Straightening by itself.** The camera's angle is found from the plan's own right angles.
+
+| Test | Result |
+| --- | --- |
+| Flat scan tilted by known amounts, 16 tries | 15 solved, corner error typically 0.07% of the plan's size, 0.11% at most |
+| Junction 8 against the real outline | by hand 91.2%, by itself 91.8% |
+| Residential plan against the real outline | by hand 92.0%, by itself 93.2% |
+| Funan, from a more tightly cropped copy | worse (86% against 93%): the lens centre is lost |
+| Park signs | turned down, as it should: winding roads have no right angles. Corners by hand |
+
+**Resolution.** The finished map is drawn from the original photo in strips, up to 4096 px or 12.5 megapixels, and its PNG goes into the PDF unopened. Before, everything
+was cut to 2000 px and saved as JPEG on the way. A 12-megapixel photo of Junction 8 gives a plan of 2167 x 1500 px, the same in the PDF.
+Joined close-ups stop at 3200 px, several photos combined at 2.6 megapixels.
+
+**In the background.** One picture at a time; the next in a batch is looked at in advance.
+
+Next:
+- Join and combine at full resolution.
+- Try the timings on a phone. In the phone's JavaScript engine on a computer: 8 s to look, 11 s to draw, for 12 megapixels.
+
+## OneMap for Singapore
+
+Tried 28 Dec 2026. OneMap (Singapore Land Authority) offers no building outlines or road lines as data, and its search now needs an account. Its map
+tiles are open, so outlines are traced from those, at about 30 cm a pixel.
+
+| Question | Result |
+| --- | --- |
+| How true is a traced outline? | 39 of 40 HDB blocks traced, typically 0.11-0.14 m from the URA's official outline |
+| Do walls sit closer than on OpenStreetMap? | Junction 8: typical gap 0.95 to 0.39 m. Funan: 1.02 to 0.53 m. Sofitel: OpenStreetMap was slightly better |
+| Roads? | No. The open road layer (National Map Line) has only major roads, about 8 m to the side of the centre line. OpenStreetMap stays |
+
+So OneMap is tried first in Singapore, and OpenStreetMap's outline is used when it fits clearly better. The building is still *found* on OpenStreetMap.
+
+**Terms.** The Singapore Open Data Licence allows adapting with credit, which is shown. OneMap's general terms are stricter about its maps. Ask the
+Singapore Land Authority before the app is published. An outline needs a connection the first time.
+
 ## Test case: brushed metal (Junction 8)
 
 Three photos of one fire-escape plan printed on a lift's metal panel, 28 Dec 2026 (not in the repository). Neither white paper nor a black board, and
-the first real set of several photos of one board. The panel's corners were marked by hand.
+the first real set of several photos of one board. The panel's corners were marked by hand at first; all three are now straightened by themselves.
 
 | Question | Result |
 | --- | --- |
@@ -434,7 +483,7 @@ Picture correction
   is not optimised, so use the published one for real work. Not timed on a phone. What is left is spread out: reading
   the three JPEGs 3.5 s, matching 7-10 s, combining 4-5 s, cleaning 2.5 s, saving 3 s. Next: pixel work on the GPU or in native code,
   which Expo Go does not allow.
-- Pictures are reduced to 2000 px when corrected; photos that are combined, 1600 px.
+- Finished maps stop at 4096 px or 12.5 megapixels, combined photos at 2.6 megapixels, joined close-ups at 3200 px.
 
 Calibration and position
 - Local correction needs matched road junctions. Pins alone give one turn and scale for the whole picture, so illustrated

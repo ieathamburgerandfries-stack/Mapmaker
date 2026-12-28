@@ -8,12 +8,14 @@ export type Backup = {
   savedAt: number;
   folders: Folder[];
   maps: MapDoc[];
-  /** By map id: file ending and the picture itself as base64. */
+  /** By map id (and `<id>~legend` for its legend): file ending and the picture itself as base64. */
   pictures: Record<string, { type: string; data: string }>;
 };
 
 const isPoint = (p: unknown) => !!p && typeof p === 'object';
 const TYPES = ['jpg', 'jpeg', 'png', 'webp', 'heic', 'gif'];
+/** Under what name a map's legend goes, wherever pictures are listed by map. */
+export const legendOf = (id: string) => `${id}~legend`;
 /** Ids become file names, so only what the app itself produces is let through. */
 export const goodId = (id: unknown): id is string => typeof id === 'string' && /^[\w-]{1,64}$/.test(id);
 
@@ -28,8 +30,10 @@ export function parseBackup(text: string): Backup {
   if (b.maps.length && !maps.length) throw new Error('No usable maps in this backup.');
   const pictures: Backup['pictures'] = {};
   for (const m of maps) {
-    const p = b.pictures?.[m.id];
-    if (p && TYPES.includes(p.type) && typeof p.data === 'string' && p.data) pictures[m.id] = p;
+    for (const k of [m.id, legendOf(m.id)]) {
+      const p = b.pictures?.[k];
+      if (p && TYPES.includes(p.type) && typeof p.data === 'string' && p.data) pictures[k] = p;
+    }
   }
   const folders = (Array.isArray(b.folders) ? b.folders : []).filter((f) => f && goodId(f.id) && typeof f.name === 'string');
   return { app: 'mapmaker', version: 1, savedAt: Number(b.savedAt) || 0, folders, maps, pictures };
@@ -37,7 +41,7 @@ export function parseBackup(text: string): Backup {
 
 /** A map as it goes into a backup: without the files that only exist on this phone. */
 export function portable(m: MapDoc): MapDoc {
-  const { source: _source, plain: _plain, batch: _batch, ...rest } = m;
+  const { source: _source, plain: _plain, batch: _batch, base: _base, corners: _corners, due: _due, ...rest } = m;
   return rest;
 }
 

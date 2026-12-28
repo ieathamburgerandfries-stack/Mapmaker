@@ -1,8 +1,9 @@
 import { unzlibSync, zlibSync } from 'fflate';
 
-import { Backup, parseBackup } from './backup';
+import { Backup, legendOf, parseBackup } from './backup';
 import { pxToGeo } from './georef';
 import { refOf } from './levels';
+import { decodePng, pngFrom, pngParts } from './png';
 import type { Raster } from './raster';
 import type { MapDoc } from './types';
 
@@ -12,7 +13,7 @@ import type { MapDoc } from './types';
  * the maps, so opening it in Mapmaker again gives them back with their pins and paths; and where a map lies in the
  * world, in the standard way for geographic PDFs, for other map software.
  */
-export type Page = { map: MapDoc; raster: Raster };
+export type Page = { map: MapDoc; /** The picture: as a PNG file, whose packed pixels go in as they are, or as pixels. */ png?: Uint8Array; raster?: Raster; legend?: Uint8Array };
 
 const bytes = (s: string) => { const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) & 255; return b; };
 const utf8 = (s: string) => bytes(unescape(encodeURIComponent(s)));
@@ -41,15 +42,16 @@ function packPicture(r: Raster): Uint8Array {
   return zlibSync(out, { level: 6 });
 }
 
-function unpackPicture(data: Uint8Array, w: number, h: number): Raster {
-  const raw = unzlibSync(data), row = w * 3 + 1, out = new Uint8ClampedArray(w * h * 4);
-  if (raw.length < row * h) throw new Error('The picture in this PDF is incomplete.');
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = (y * w + x) * 4, k = y * row + 1 + x * 3;
-    for (let c = 0; c < 3; c++) out[i + c] = (raw[k + c] + (y ? out[i - w * 4 + c] : 0)) & 255;
-    out[i + 3] = 255;
+type Packed = { w: number; h: number; data: Uint8Array };
+/** A picture as a PDF wants it. PNG and PDF pack plain colour pictures alike, so those are not even opened. */
+function packed(png?: Uint8Array, raster?: Raster): Packed {
+  if (png) {
+    const p = pngParts(png);
+    if (p.depth === 8 && p.kind === 2 && !p.interlaced) return { w: p.w, h: p.h, data: p.idat };
+    raster = decodePng(png);
   }
-  return { w, h, data: out };
+  if (!raster) throw new Error('This map has no picture.');
+  return { w: raster.w, h: raster.h, data: packPicture(raster) };
 }
 
 /** A round length for a scale bar of at most `max` metres. */
@@ -58,7 +60,7 @@ export function barLength(max: number): number {
   return max >= 5 * p ? 5 * p : max >= 2 * p ? 2 * p : p;
 }
 
-const LONG = 842, FOOT = 46; // points: the long side of A4, and the strip under the map
+const LONG = 842, FOOT = 46, GAP = 14; // points: the long side of A4, the strip under the map, and the space above the legend
 
 export function writePdf(pages: Page[], all: MapDoc[], backup: Omit<Backup, 'pictures'>, credit: (m: MapDoc) => string, title = pages.map((p) => p.map.name).join(', ')): Uint8Array {
   const parts: Uint8Array[] = [], offsets: number[] = [];
@@ -71,8 +73,8 @@ export function writePdf(pages: Page[], all: MapDoc[], backup: Omit<Backup, 'pic
     put('endobj\n');
   };
   put('%PDF-1.7\n%\xE2\xE3\xCF\xD3\n');
-  // 1 catalogue, 2 page tree, 3 font, 4 bold font, 5 info, 6 data file, 7 its description; then three per page.
-  const id = (i: number, k: number) => 8 + i * 3 + k;
+  // 1 catalogue, 2 page tree, 3 font, 4 bold font, 5 info, 6 data file, 7 its description; then four per page.
+  const id = (i: number, k: number) => 8 + i * 4 + k;
   object(1, `<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(mapmaker.json) 7 0 R] >> >> /AF [7 0 R] /ViewerPreferences << /DisplayDocTitle true >> >>`);
   object(2, `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_p, i) => `${id(i, 0)} 0 R`).join(' ')}] >>`);
   object(3, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
@@ -80,8 +82,10 @@ export function writePdf(pages: Page[], all: MapDoc[], backup: Omit<Backup, 'pic
   object(5, `<< /Title ${wide(title.slice(0, 200))} /Creator (Mapmaker) /Producer (Mapmaker) >>`);
   object(6, '<< /Type /EmbeddedFile /MapmakerData true /Subtype /application#2Fjson /Filter /FlateDecode >>', zlibSync(utf8(JSON.stringify(backup))));
   object(7, '<< /Type /Filespec /F (mapmaker.json) /UF (mapmaker.json) /AFRelationship /Data /Desc (Pins and paths, for opening this file in Mapmaker) /EF << /F 6 0 R >> >>');
-  pages.forEach(({ map, raster: r }, i) => {
-    const k = LONG / Math.max(r.w, r.h), w = r.w * k, h = r.h * k, ref = refOf(map, all);
+  pages.forEach(({ map, png, raster, legend }, i) => {
+    const r = packed(png, raster), key = legend ? packed(legend) : null, k = LONG / Math.max(r.w, r.h), w = Math.max(r.w * k, 240), h = r.h * k, ref = refOf(map, all);
+    // The legend goes under the map, at the map's own scale or smaller.
+    const lk = key ? Math.min(k, (w - 24) / key.w, (0.4 * LONG) / key.h) : 0, lh = key ? key.h * lk + GAP : 0, low = FOOT + lh, mw = r.w * k;
     let foot = `BT /F2 12 Tf 12 28 Td ${plain(map.name)} Tj ET\nBT /F1 7 Tf 0.35 g 12 12 Td ${plain(credit(map))} Tj ET\n`;
     let geo = '';
     if (ref) {
@@ -94,13 +98,15 @@ export function writePdf(pages: Page[], all: MapDoc[], backup: Omit<Backup, 'pic
       const P = (f: number, s: number) => `${n2(cx + ux * f - uy * s)} ${n2(cy + uy * f + ux * s)}`;
       foot += `0 g ${P(11, 0)} m ${P(-8, 5)} l ${P(-4, 0)} l ${P(-8, -5)} l f\nBT /F2 7 Tf ${n2(cx - 2.5 + ux * 16)} ${n2(cy - 2.5 + uy * 16)} Td (N) Tj ET\n`;
       const c = [[0, 1], [0, 0], [1, 0], [1, 1]].map(([X, Y]) => pxToGeo(ref, { x: X * map.width, y: Y * map.height }));
-      geo = ` /VP [<< /Type /Viewport /Name (Map) /BBox [0 ${FOOT} ${n2(w)} ${n2(h + FOOT)}] /Measure << /Type /Measure /Subtype /GEO /Bounds [0 0 0 1 1 1 1 0] /LPTS [0 0 0 1 1 1 1 0] /GPTS [${c.map((g) => `${g.lat.toFixed(8)} ${g.lng.toFixed(8)}`).join(' ')}] /GCS << /Type /GEOGCS /EPSG 4326 /WKT (GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]) >> /PDU [/M /SQM /DEG] >> >>]`;
+      geo = ` /VP [<< /Type /Viewport /Name (Map) /BBox [0 ${n2(low)} ${n2(mw)} ${n2(h + low)}] /Measure << /Type /Measure /Subtype /GEO /Bounds [0 0 0 1 1 1 1 0] /LPTS [0 0 0 1 1 1 1 0] /GPTS [${c.map((g) => `${g.lat.toFixed(8)} ${g.lng.toFixed(8)}`).join(' ')}] /GCS << /Type /GEOGCS /EPSG 4326 /WKT (GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]) >> /PDU [/M /SQM /DEG] >> >>]`;
     }
-    object(id(i, 0), `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${n2(w)} ${n2(h + FOOT)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Map ${id(i, 2)} 0 R >> >> /Contents ${id(i, 1)} 0 R${geo} >>`);
-    object(id(i, 1), '<< >>', bytes(`q ${n2(w)} 0 0 ${n2(h)} 0 ${FOOT} cm /Map Do Q\n${foot}`));
-    object(id(i, 2), `<< /Type /XObject /Subtype /Image /MapmakerPicture (${map.id}) /Width ${r.w} /Height ${r.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate true /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns ${r.w} >> >>`, packPicture(r));
+    object(id(i, 0), `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${n2(w)} ${n2(h + low)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Map ${id(i, 2)} 0 R${key ? ` /Key ${id(i, 3)} 0 R` : ''} >> >> /Contents ${id(i, 1)} 0 R${geo} >>`);
+    object(id(i, 1), '<< >>', bytes(`q ${n2(mw)} 0 0 ${n2(h)} 0 ${n2(low)} cm /Map Do Q\n${key ? `q ${n2(key.w * lk)} 0 0 ${n2(key.h * lk)} 12 ${FOOT} cm /Key Do Q\n` : ''}${foot}`));
+    const image = (name: string, p: Packed) => `<< /Type /XObject /Subtype /Image /MapmakerPicture (${name}) /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate true /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns ${p.w} >> >>`;
+    object(id(i, 2), image(map.id, r), r.data);
+    if (key) object(id(i, 3), image(legendOf(map.id), key), key.data); else object(id(i, 3), 'null');
   });
-  const start = at, count = 8 + pages.length * 3;
+  const start = at, count = 8 + pages.length * 4;
   put(`xref\n0 ${count}\n0000000000 65535 f \n`);
   for (let i = 1; i < count; i++) put(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
   put(`trailer\n<< /Size ${count} /Root 1 0 R /Info 5 0 R >>\nstartxref\n${start}\n%%EOF\n`);
@@ -131,15 +137,16 @@ function streamWith(b: Uint8Array, mark: string, from = 0): { dict: string; data
 export const looksLikePdf = (b: Uint8Array) => b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46;
 
 /** The maps in a PDF made by Mapmaker, and their pictures. Throws, in plain words, if it is another kind of PDF. */
-export function readPdf(b: Uint8Array): { backup: Backup; pictures: Map<string, Raster> } {
+export function readPdf(b: Uint8Array): { backup: Backup; pictures: Map<string, { w: number; h: number; png: Uint8Array }> } {
   const info = looksLikePdf(b) ? streamWith(b, '/MapmakerData true') : null;
   if (!info) throw new Error('This PDF was not made by Mapmaker, or another app has re-saved it. To use it as a new map, take a screenshot of the page and add that.');
-  const backup = parseBackup(fromUtf8(unzlibSync(info.data))), pictures = new Map<string, Raster>();
+  const backup = parseBackup(fromUtf8(unzlibSync(info.data))), pictures = new Map<string, { w: number; h: number; png: Uint8Array }>();
   for (let from = 0; ;) {
     const p = streamWith(b, '/MapmakerPicture (', from);
     if (!p) break;
     const num = (k: string) => Number(new RegExp(`/${k} (\\d+)`).exec(p.dict)?.[1]);
-    pictures.set(/\/MapmakerPicture \(([\w-]+)\)/.exec(p.dict)?.[1] ?? '', unpackPicture(p.data, num('Width'), num('Height')));
+    const w = num('Width'), h = num('Height');
+    pictures.set(/\/MapmakerPicture \(([\w~-]+)\)/.exec(p.dict)?.[1] ?? '', { w, h, png: pngFrom(w, h, p.data) });
     from = p.end;
   }
   return { backup, pictures };

@@ -3,7 +3,7 @@ import { File, Paths } from 'expo-file-system';
 import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 
-import { Backup, merge } from './lib/backup';
+import { Backup, merge, legendOf } from './lib/backup';
 import { pxToGeo } from './lib/georef';
 import { refOf } from './lib/levels';
 import { autoFile, Folder, within } from './lib/library';
@@ -99,9 +99,14 @@ export async function restore(backup: Backup, ready = new Map<string, string>())
     else if (pic) image.set(id, await writePicture(id, pic.type, pic.data));
     else if (!state.maps.some((d) => d.id === id)) throw new Error(`The picture of "${doc.name}" is missing from the backup.`);
   }
-  const mine = new Map(state.maps.map((d) => [d.id, d.image]));
+  const mine = new Map(state.maps.map((d) => [d.id, d.image])), keys = new Map<string, string>();
+  for (const id of m.take) {
+    const k = legendOf(id), pic = backup.pictures[k];
+    if (ready.has(k)) keys.set(id, ready.get(k)!); else if (pic) keys.set(id, await writePicture(`${id}-legend`, pic.type, pic.data));
+  }
+  const key = (d: MapDoc): MapDoc['legend'] => { const f = d.legend && (keys.get(d.id) ?? state.maps.find((x) => x.id === d.id)?.legend?.image); return f ? { ...d.legend!, image: f } : undefined; };
   setFolders(m.folders);
-  set(m.maps.map((d) => (m.take.includes(d.id) ? { ...d, image: image.get(d.id) ?? mine.get(d.id)! } : d)));
+  set(m.maps.map((d) => (m.take.includes(d.id) ? { ...d, image: image.get(d.id) ?? mine.get(d.id)!, legend: key(d) } : d)));
   return { added: m.added, updated: m.take.length - m.added };
 }
 
@@ -153,10 +158,11 @@ export function fileAway(id: string): string | undefined {
   return r.into;
 }
 
+const filesOf = (m: MapDoc) => [m.image, m.plain, m.source?.image, m.base?.image, m.legend?.image];
 /** Deletes a picture file, unless some map still uses it. */
 function dropFile(name: string | undefined) {
   if (!name || Platform.OS === 'web' || name.includes(':')) return;
-  if (state.maps.some((m) => m.image === name || m.plain === name || m.source?.image === name)) return;
+  if (state.maps.some((m) => filesOf(m).includes(name))) return;
   try {
     const f = new File(Paths.document, name);
     if (f.exists) f.delete();
@@ -166,11 +172,11 @@ function dropFile(name: string | undefined) {
 }
 
 /** Gives a map a new version of its picture. `change` carries along whatever is measured on it. */
-export function setPicture(id: string, pic: { image: string; width: number; height: number; plain?: string }, change: (m: MapDoc) => MapDoc = (m) => m) {
+export function setPicture(id: string, pic: { image: string; width: number; height: number; plain?: string; legend?: MapDoc['legend'] }, change: (m: MapDoc) => MapDoc = (m) => m) {
   const old = state.maps.find((m) => m.id === id);
-  updateMap(id, (m) => ({ ...change(m), ...pic, plain: pic.plain }));
+  updateMap(id, (m) => ({ ...change(m), ...pic, plain: pic.plain, legend: pic.legend }));
   // Not at once: the screen may still be showing it.
-  if (old) setTimeout(() => { dropFile(old.image); dropFile(old.plain); }, 4000);
+  if (old) setTimeout(() => filesOf(old).forEach(dropFile), 4000);
 }
 
 export function updateMap(id: string, change: (m: MapDoc) => MapDoc) {
@@ -180,7 +186,7 @@ export function updateMap(id: string, change: (m: MapDoc) => MapDoc) {
 export function removeMap(id: string) {
   const doc = state.maps.find((m) => m.id === id);
   set(state.maps.filter((m) => m.id !== id));
-  if (doc) for (const f of [doc.image, doc.plain, doc.source?.image]) dropFile(f);
+  if (doc) for (const f of filesOf(doc)) dropFile(f);
 }
 
 /**
@@ -202,8 +208,19 @@ export function fileUri(name: string): string {
   return new File(Paths.document, name).uri;
 }
 
+/** A picture file as it is. Null if it has gone. */
+export async function readBytes(name: string): Promise<Uint8Array | null> {
+  try {
+    if (Platform.OS === 'web') return new Uint8Array(await (await fetch(name)).arrayBuffer());
+    return await new File(fileUri(name)).bytes();
+  } catch (e) {
+    console.warn('Mapmaker: could not read a picture', e);
+    return null;
+  }
+}
+
 /** A map's picture as text, for a backup. Null if the file has gone. */
-export async function readPicture(doc: MapDoc): Promise<{ type: string; data: string } | null> {
+export async function readPicture(doc: { image: string }): Promise<{ type: string; data: string } | null> {
   try {
     if (Platform.OS === 'web') {
       const blob = await (await fetch(imageUri(doc))).blob();
@@ -211,7 +228,7 @@ export async function readPicture(doc: MapDoc): Promise<{ type: string; data: st
     }
     return { type: (doc.image.match(/\.(\w{3,4})$/)?.[1] ?? 'jpg').toLowerCase(), data: await new File(imageUri(doc)).base64() };
   } catch (e) {
-    console.warn('Mapmaker: could not read picture', doc.name, e);
+    console.warn('Mapmaker: could not read picture', doc.image, e);
     return null;
   }
 }

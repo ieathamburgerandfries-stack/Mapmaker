@@ -3,6 +3,7 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import jpeg from 'jpeg-js';
 import { Platform } from 'react-native';
 
+import type { Reader } from './lib/prepare';
 import type { Raster } from './lib/raster';
 
 /**
@@ -55,19 +56,65 @@ export async function loadPixels(
   return { raster: { w: img.width, h: img.height, data: img.data }, scale: width / img.width };
 }
 
-/** Saves pixels as a JPEG in app storage. Returns what to keep in MapDoc.image. */
-export async function savePixels(r: Raster, id: string, quality = 90): Promise<string> {
+/**
+ * Reads part of a photo at its own sharpness, or at most `most` pixels of it. The phone's own code opens the photo, no
+ * larger than needed; the pixels come over in strips, so that the screen is never frozen for long.
+ */
+export const photoReader = (uri: string, width: number, height: number): Reader => async (box, most, note) => {
+  const x0 = Math.max(0, Math.floor(box.x0)), y0 = Math.max(0, Math.floor(box.y0)), bw = Math.min(width, Math.ceil(box.x1)) - x0, bh = Math.min(height, Math.ceil(box.y1)) - y0;
+  const k = Math.max(1, Math.sqrt((bw * bh) / most)), W = Math.max(1, Math.round(width / k)), H = Math.max(1, Math.round(height / k));
+  const whole = await ImageManipulator.manipulate(uri, k > 1 ? { maxWidth: W, maxHeight: H } : undefined).renderAsync();
+  // What came may be a pixel off what was asked for.
+  const kx = width / whole.width, w = Math.max(1, Math.min(whole.width, Math.round(bw / kx))), h = Math.max(1, Math.min(whole.height, Math.round(bh / kx)));
+  const left = Math.min(whole.width - w, Math.round(x0 / kx)), top = Math.min(whole.height - h, Math.round(y0 / kx)), data = new Uint8ClampedArray(w * h * 4), N = Math.max(64, Math.round(900000 / w));
+  for (let y = 0; y < h; y += N) {
+    const n = Math.min(N, h - y), part = await (await ImageManipulator.manipulate(whole).crop({ originX: left, originY: top + y, width: w, height: n }).renderAsync()).saveAsync({ format: SaveFormat.JPEG, compress: 0.96, base64: true });
+    if (!part.base64) throw new Error('Could not read the picture.');
+    const img = jpeg.decode(fromBase64(part.base64), { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 1024 });
+    data.set(img.data.subarray(0, Math.min(img.data.length, w * n * 4)), y * w * 4);
+    note?.((y + n) / h);
+    await breathe();
+  }
+  return { raster: { w, h, data }, x: left * kx, y: top * kx, k: kx };
+};
+
+/** Pixels as something the screen can show for now. Not kept: the phone clears such files by itself. */
+export async function showPixels(r: Raster, id: string): Promise<string> {
+  const bytes = jpegBytes(r, 90);
+  if (Platform.OS === 'web') return 'data:image/jpeg;base64,' + toBase64(bytes);
+  const file = new File(Paths.cache, `look-${id}.jpg`);
+  if (file.exists) file.delete();
+  file.create();
+  await file.write(bytes);
+  return file.uri;
+}
+
+/** Saves a finished PNG in app storage. Returns what to keep in MapDoc.image. */
+export async function savePng(bytes: Uint8Array, id: string): Promise<string> {
+  if (Platform.OS === 'web') return 'data:image/png;base64,' + toBase64(bytes);
+  const name = `map-${id}.png`, file = new File(Paths.document, name);
+  if (file.exists) file.delete();
+  file.create();
+  await file.write(bytes);
+  return name;
+}
+
+function jpegBytes(r: Raster, quality: number): Uint8Array {
   // jpeg-js's encoder calls Buffer.from, which React Native does not have. Lend it a
   // stand-in for the duration of the call rather than defining a global for good.
   const g = globalThis as { Buffer?: unknown };
   const lent = !g.Buffer;
   if (lent) g.Buffer = { from: (a: ArrayLike<number>) => Uint8Array.from(a) };
-  let bytes: Uint8Array;
   try {
-    bytes = jpeg.encode({ data: r.data as Uint8Array, width: r.w, height: r.h }, quality).data as Uint8Array;
+    return jpeg.encode({ data: r.data as Uint8Array, width: r.w, height: r.h }, quality).data as Uint8Array;
   } finally {
     if (lent) delete g.Buffer;
   }
+}
+
+/** Saves pixels as a JPEG in app storage. Returns what to keep in MapDoc.image. */
+export async function savePixels(r: Raster, id: string, quality = 90): Promise<string> {
+  const bytes = jpegBytes(r, quality);
   if (Platform.OS === 'web') return remember('data:image/jpeg;base64,' + toBase64(bytes), r);
   const name = `map-${id}.jpg`;
   const file = new File(Paths.document, name);

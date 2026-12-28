@@ -15,12 +15,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Circle, G, Line, Path, Polygon, Polyline, Text as SvgText } from 'react-native-svg';
 
 import { BorrowPin } from '../components/BorrowPin';
+import { Legend } from '../components/Legend';
 import { MapCanvas, MapCanvasHandle } from '../components/MapCanvas';
 import { loadPixels, savePixels } from '../imageio';
 import { alignToOsm, Alignment, crossCheck, enoughToAlign } from '../lib/align';
 import { averageFixes, Fix } from '../lib/filter';
 import { Building, Exit, fetchBuilding, findExits, findBuildings, fitOutline, NamedBuilding, OutlineFit, Stretch, stretchToOutline } from '../lib/footprint';
 import { cleanPrint } from '../lib/clean';
+import { officialOutline, ONEMAP_CREDIT } from '../lib/onemap';
 import { applyH, invertH, warp } from '../lib/homography';
 import { floorTitle, isGround } from '../lib/library';
 import { squareByRoads } from '../lib/square';
@@ -101,7 +103,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   const [lengthText, setLengthText] = useState('');
   const [swatches, setSwatches] = useState<RGB[]>([]);
   const [naming, setNaming] = useState<{ text: string; found?: NamedBuilding[] } | null>(null); // searching for a building by name
-  const [bfit, setBfit] = useState<{ fits: OutlineFit[]; at: number; ring: LatLng[]; name?: string; stretch?: Stretch | null }>({ fits: [], at: 0, ring: [] });
+  const [bfit, setBfit] = useState<{ fits: OutlineFit[]; at: number; ring: LatLng[]; name?: string; official?: boolean; stretch?: Stretch | null }>({ fits: [], at: 0, ring: [] });
   const [dashed, setDashed] = useState(false); // the line being detected is dashed or dotted
   // Detected stretches with no real path under them (indices into map.edges), after a cross-check.
   const [doubt, setDoubt] = useState<number[] | null>(null);
@@ -381,19 +383,25 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     if (!b) {
       const at = map.takenAt ?? map.controlPoints[0]?.geo ?? (loc.coords ? { lat: loc.coords.lat, lng: loc.coords.lng } : null);
       if (!at) return setNaming({ text: map.building ?? '' }); // no location to go by: ask for the name instead
-      setBusy('Looking up the building on OpenStreetMap…');
+      setBusy('Looking up the building…');
       try {
-        b = await fetchBuilding(at);
+        b = await fetchBuilding(at).catch(async (e) => { const ring = await officialOutline([at]).catch(() => null); if (ring) return { ring }; throw e; });
+        if (!b) { const ring = await officialOutline([at]).catch(() => null); if (ring) b = { ring }; }
       } catch (e) {
         return setTrouble({ title: 'Could not look up the building', why: String((e as Error)?.message ?? e), again: () => void fitToBuilding(undefined, outline) });
       } finally {
         setBusy(null);
       }
-      if (!b) { setTrouble({ title: 'No building found', why: 'OpenStreetMap has no building outline within 150 m of that spot. Try searching by name.' }); return setNaming({ text: map.building ?? '' }); }
+      if (!b) { setTrouble({ title: 'No building found', why: 'There is no building outline on the map within 150 m of that spot. Try searching by name.' }); return setNaming({ text: map.building ?? '' }); }
     }
     setNaming(null);
     if (b.name && !map.building) edit((m) => ({ ...m, building: b.name }));
-    showFit({ fits: fitOutline(outline, b.ring, map.width, map.height), at: 0, ring: b.ring, name: b.name }, outline);
+    // In Singapore the official map says where the walls stand. The other one still counts if the plan fits it much better.
+    setBusy('Fetching the official outline…');
+    const ring = await officialOutline(b.ring).catch(() => null);
+    setBusy(null);
+    const mine = fitOutline(outline, b.ring, map.width, map.height), theirs = ring ? fitOutline(outline, ring, map.width, map.height) : [], official = !!theirs[0] && theirs[0].match > (mine[0]?.match ?? 0) - 0.06;
+    showFit({ fits: official ? theirs : mine, at: 0, ring: official ? ring! : b.ring, name: b.name, official }, outline);
   }
 
   /** Previews one way of laying the plan on its building. */
@@ -409,7 +417,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     setCandidate({
       alignment: { controlPoints: f.controlPoints, ref: bent || f.ref, match: f.match, meanError: 0 },
       osm: [cur.ring],
-      credit: OSM_CREDIT,
+      credit: cur.official ? ONEMAP_CREDIT : OSM_CREDIT,
     });
   }
 
@@ -483,7 +491,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     // A station's outline on the map is not the shape of its platforms or concourse. Its exits are what the two share.
     if (/\b(mrt|lrt|station|interchange)\b/i.test(map.building ?? '')) return;
     if (!map.building) return void fitToBuilding(undefined, outline);
-    setBusy('Looking up the building on OpenStreetMap…');
+    setBusy('Looking up the building…');
     try {
       const near = map.takenAt ?? (loc.coords ? { lat: loc.coords.lat, lng: loc.coords.lng } : null), found = await findBuildings(map.building, near);
       if (found.length === 1) await fitToBuilding(found[0], outline);
@@ -563,12 +571,12 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     const redraw = (r: Raster) => { const out = warp(r, back, W, H, false); for (let i = 0; i < out.data.length; i += 4) if (!out.data[i + 3]) out.data[i] = out.data[i + 1] = out.data[i + 2] = out.data[i + 3] = 255; return out; };
     const flat = redraw(raster);
     // Never cleaned yet: now that the board is square, it can be.
-    const print = map.plain ? redraw((await loadPixels(imageUri(map), map.width, map.height, 2200)).raster) : cleanPrint(flat);
+    const print = map.plain ? redraw((await loadPixels(imageUri(map), map.width, map.height, 2200)).raster) : cleanPrint(flat, undefined, { pale: !indoor, matte: map.matte });
     const main = { image: await savePixels(print, newId(), 95), width: W, height: H }, plain = await savePixels(flat, newId()), k = W / w;
     const move = (p: Px) => { const q = applyH(h, p); return { x: q.x * k, y: q.y * k }; };
     const moved = pins.map((c) => ({ ...c, px: move(c.px) })), roads = fit.pins.map((c) => ({ ...c, px: { x: c.px.x * k, y: c.px.y * k } }));
     pixels.current = null;
-    setPicture(map.id, { ...main, plain }, (m) => ({ ...m, controlPoints: moved, roads: undefined, north: undefined, metersPerPx: undefined, nodes: m.nodes.map((n) => ({ ...n, ...move(n) })), outline: m.outline?.map(move) }));
+    setPicture(map.id, { ...main, plain, legend: map.legend }, (m) => ({ ...m, controlPoints: moved, roads: undefined, north: undefined, metersPerPx: undefined, nodes: m.nodes.map((n) => ({ ...n, ...move(n) })), outline: m.outline?.map(move) }));
     const ref = roads.length >= 6 ? withTies(roads, fit.reach * k, fit.noise * k) : fitGeoRef(roads);
     if (!ref) throw new Error('The straightened picture could not be placed.');
     setPending(null);
@@ -838,7 +846,8 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             // Roads leave the pins alone: they are what found the roads, and can do so again.
             const roads = candidate.roads && { pins: candidate.roads.pins, reach: candidate.roads.reach, noise: candidate.roads.noise };
             const walls = candidate.osm[0] === bfit.ring && bfit.stretch ? { pins: bfit.stretch.pins, reach: bfit.stretch.reach, noise: bfit.stretch.noise } : undefined;
-            edit((m) => (walls ? { ...m, controlPoints: candidate.alignment.controlPoints, roads: walls, osm: candidate.osm } : roads ? { ...m, roads, osm: candidate.osm } : { ...m, controlPoints: candidate.alignment.controlPoints, roads: undefined, osm: candidate.osm }));
+            const outlineBy = candidate.osm[0] === bfit.ring && bfit.official ? 'onemap' as const : undefined;
+            edit((m) => ({ ...(walls ? { ...m, controlPoints: candidate.alignment.controlPoints, roads: walls, osm: candidate.osm } : roads ? { ...m, roads, osm: candidate.osm } : { ...m, controlPoints: candidate.alignment.controlPoints, roads: undefined, osm: candidate.osm }), outlineBy }));
             setTool(null);
             setCandidate(null);
             onNext?.(); // placed: on to the paths, not back to the start of this step
@@ -1175,6 +1184,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       </View>
 
       <View style={[s.panel, { paddingBottom: insets.bottom + 12 }]}>
+        {map.legend && job === 'use' && <Legend legend={map.legend} most={height * 0.2} />}
         {floors.length > 1 && !candidate && !pending && !tool && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginBottom: 10 }} contentContainerStyle={s.row}>
             {floors.map((f) => <Button key={f.id} label={floorName(f)} kind={f.id === map.id ? 'primary' : 'plain'} onPress={() => toFloor(f)} />)}

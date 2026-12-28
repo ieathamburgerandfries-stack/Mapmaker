@@ -7,6 +7,7 @@ import { onParkConnector } from '../lib/pcn';
 import type { MapDoc } from '../lib/types';
 import { DETAILS, reached, StepBar } from '../steps';
 import { addFolder, imageUri, updateMap, useMaps } from '../store';
+import { jobOf } from '../work';
 import { Button, colors } from '../ui';
 
 const FLOORS = ['B3', 'B2', 'B1', '1', '2', '3', '4', '5', '6'];
@@ -61,7 +62,7 @@ export function DetailsScreen({ map, onStep, onNext, onExit }: { map: MapDoc; on
     <KeyboardAvoidingView style={s.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <StepBar step={DETAILS} reached={reached(map)} onStep={(n) => { commit(); onStep(n); }} onExit={() => { commit(); onExit(); }} title={map.name} />
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24 }} keyboardShouldPersistTaps="handled">
-        <Image source={{ uri: imageUri(map) }} style={s.preview} resizeMode="contain" />
+        <Image source={{ uri: (map.due && jobOf(map.id)?.uri) || imageUri(map) }} style={s.preview} resizeMode="contain" />
         {indoor && (
           <>
             <Text style={s.label}>Building</Text>

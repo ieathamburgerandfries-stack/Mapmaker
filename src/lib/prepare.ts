@@ -1,0 +1,192 @@
+import { cleaner, cleanPrint } from './clean';
+import { applyH, boardShape, H, homography, invertH, rectifiedSize, warp } from './homography';
+import { findBoard, keptBox, legendPieces, Parts, planParts, shows, stackLegend } from './plan';
+import { encodePng, pngWriter } from './png';
+import { isDark, Raster } from './raster';
+import type { Px } from './types';
+import { findUpright, frameOf, moved, straightLines } from './upright';
+
+/**
+ * From a photo to a map, by itself: straighten, find the board, take out reflections and shade, whiten the paper, and
+ * tell the map from its legend. Done twice: first on a small copy, in a second or two, to be looked at and put right; then,
+ * the way it was agreed, on the photo at its full sharpness.
+ */
+type Box = { x0: number; y0: number; x1: number; y1: number };
+/** Part of the photo as pixels: `k` photo pixels to one of these, starting at (x, y) of the photo. */
+export type Piece = { raster: Raster; x: number; y: number; k: number };
+/** Reads a part of the photo, with at most this many pixels in all. */
+export type Reader = (box: Box, most: number, note?: (share: number) => void) => Promise<Piece>;
+
+export type Corners = { quad: Px[]; openBottom?: boolean };
+export type Settings = {
+  width: number; height: number; lens?: number; indoor: boolean;
+  /** Corners placed by hand, in photo pixels. */ corners?: Corners;
+  /** Already square-on: leave its shape alone. */ flat?: boolean;
+  /** Does not shine: reflections are not looked for. */ matte?: boolean;
+};
+export type Look = {
+  settings: Settings;
+  /** Photo pixels to pixels of the small copy. */ h: H;
+  /** The straightened photo before and after cleaning, small. */ plain: Raster; clean: Raster;
+  parts: Parts;
+  dark: boolean;
+  /** How it was straightened: by hand, by its lines, not needing it, or not possible to tell. */ how: 'hand' | 'lines' | 'flat' | 'unsure';
+  /** Degrees it was turned by. */ tilt: number;
+};
+
+const SMALL = 1500, SMALL_AREA = 2.4e6;
+/** What a phone can hold: about the full picture of a 12-megapixel camera. */
+export const MOST = 12.5e6, LONGEST = 4096;
+
+export const times = (a: H, b: H): H => [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]));
+const scaled = (k: number, x = 0, y = 0): H => [k, 0, x, 0, k, y, 0, 0, 1];
+
+/** Paints what lies outside the photo in the board's own colour, and says where that is. */
+function fillBlank(r: Raster): Uint8Array | null {
+  const d = r.data, n = r.w * r.h, blank = new Uint8Array(n);
+  let any = false;
+  for (let p = 0, i = 3; p < n; p++, i += 4) if (!d[i]) { blank[p] = 1; any = true; }
+  if (!any) return null;
+  const mid = [0, 1, 2].map((c) => { const v: number[] = []; for (let i = 0; i < d.length; i += 4 * 97) if (d[i + 3]) v.push(d[i + c]); v.sort((a, b) => a - b); return v[v.length >> 1] ?? 255; });
+  for (let p = 0, i = 0; p < n; p++, i += 4) if (blank[p]) { d[i] = mid[0]; d[i + 1] = mid[1]; d[i + 2] = mid[2]; d[i + 3] = 255; }
+  return blank;
+}
+
+/** The part of the photo a box of the straightened picture comes from. */
+function source(back: H, w: number, h: number, W: number, H_: number): Box {
+  const c = [[0, 0], [w / 2, 0], [w, 0], [w, h / 2], [w, h], [w / 2, h], [0, h], [0, h / 2]].map(([x, y]) => applyH(back, { x, y }));
+  const x0 = Math.max(0, Math.floor(Math.min(...c.map((p) => p.x)) - 3)), y0 = Math.max(0, Math.floor(Math.min(...c.map((p) => p.y)) - 3));
+  return { x0, y0, x1: Math.min(W, Math.ceil(Math.max(...c.map((p) => p.x)) + 3)), y1: Math.min(H_, Math.ceil(Math.max(...c.map((p) => p.y)) + 3)) };
+}
+/** Photo pixels to one pixel of the straightened picture, at its middle. */
+function fineness(back: H, w: number, h: number): number {
+  const a = applyH(back, { x: w / 2, y: h / 2 }), b = applyH(back, { x: w / 2 + 1, y: h / 2 }), c = applyH(back, { x: w / 2, y: h / 2 + 1 });
+  return Math.max(Math.hypot(b.x - a.x, b.y - a.y), Math.hypot(c.x - a.x, c.y - a.y));
+}
+const draw = (p: Piece, back: H, w: number, h: number) => warp(p.raster, times(scaled(1 / p.k, -p.x / p.k, -p.y / p.k), back), w, h, false);
+
+/** The first look: straightened, cleaned, and sorted into map, legend and leftovers. */
+export async function lookAt(read: Reader, s: Settings, pause: () => Promise<void> = async () => {}): Promise<Look> {
+  const { width: W, height: H_, indoor } = s, whole = { x0: 0, y0: 0, x1: W, y1: H_ }, all = await read(whole, SMALL_AREA);
+  await pause();
+  let h: H = [1, 0, 0, 0, 1, 0, 0, 0, 1], box: Box = whole, how: Look['how'] = 'unsure', tilt = 0;
+  if (s.corners) {
+    const b = boardShape(s.corners.quad, W, H_, s.lens, s.corners.openBottom);
+    if (!b) throw new Error('Those corners cannot be straightened. Place them on the four corners of the map, in order.');
+    const w = rectifiedSize(b.quad).w, t = w / b.aspect, m = homography(b.quad, [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: t }, { x: 0, y: t }]);
+    if (!m) throw new Error('Those corners cannot be straightened. Place them on the four corners of the map, in order.');
+    h = m; box = { x0: 0, y0: 0, x1: w, y1: t }; how = 'hand';
+  } else {
+    // In the photo's own pixels, so that the lens fits.
+    const lines = straightLines(all.raster).map((l) => ({ a: { x: l.a.x * all.k, y: l.a.y * all.k }, b: { x: l.b.x * all.k, y: l.b.y * all.k }, len: l.len * all.k }));
+    const u = s.flat ? null : findUpright(lines, W, H_, s.lens);
+    await pause();
+    let seen = all.raster, now = lines, blank: Uint8Array | null = null, k = all.k;
+    // A park sign's roads run every way; only a photo full of the board's own lines can be trusted to say how it was held.
+    if (u && u.sure && (indoor || u.square > 0.62)) {
+      tilt = Math.hypot(u.yaw, u.pitch, u.roll);
+      how = tilt < 0.4 ? 'flat' : 'lines';
+      const f = how === 'lines' ? frameOf(u.h, whole, 1600) : null;
+      if (f) {
+        h = f.h; seen = draw(all, invertH(f.h), f.w, f.h2); blank = fillBlank(seen); now = moved(lines, f.h); k = 1;
+        box = { x0: 0, y0: 0, x1: f.w, y1: f.h2 };
+      }
+    } else if (s.flat || (u && u.square > 0.75 && Math.hypot(u.yaw, u.pitch, u.roll) < 1.5)) how = 'flat';
+    if (indoor && how !== 'unsure') {
+      const b = findBoard(seen, now.map((l) => ({ a: { x: l.a.x / k, y: l.a.y / k }, b: { x: l.b.x / k, y: l.b.y / k } })), blank ? (p) => !!blank![p] : undefined);
+      if (b) { const m = 0.004 * Math.max(b.x1 - b.x0, b.y1 - b.y0); box = { x0: (b.x0 + m) * k, y0: (b.y0 + m) * k, x1: (b.x1 - m) * k, y1: (b.y1 - m) * k }; }
+    }
+  }
+  await pause();
+  // The same view again, only of the board, as sharp as the photo allows up to the size of the small copy.
+  let w = box.x1 - box.x0, t = box.y1 - box.y0;
+  const base = times(invertH(h), scaled(1, box.x0, box.y0)), grow = Math.min(fineness(base, w, t), SMALL / Math.max(w, t));
+  h = times(scaled(grow, -box.x0 * grow, -box.y0 * grow), h); w = Math.max(2, Math.round(w * grow)); t = Math.max(2, Math.round(t * grow));
+  const back = invertH(h), piece = await read(source(back, w, t, W, H_), SMALL_AREA), plain = draw(piece, back, w, t), blank = fillBlank(plain);
+  await pause();
+  const dark = isDark(plain), clean = cleanPrint(plain, dark, { matte: s.matte, pale: !indoor });
+  if (blank) whiten(clean, blank);
+  await pause();
+  const parts = planParts(clean, !indoor);
+  if (!parts.parts.length) throw new Error('Nothing was left after cleaning. The picture may be too dark or blurred.');
+  return { settings: s, h, plain, clean, parts, dark, how, tilt };
+}
+
+/** White wherever the photo did not reach, and a few pixels further, where its edge shows. */
+function whiten(r: Raster, blank: Uint8Array) {
+  const { w, h, data } = r, R = 4;
+  for (let y = 0; y < h; y++) for (let x = 0, p = y * w; x < w; x++, p++) if (blank[p] || blank[y * w + Math.min(w - 1, x + R)] || blank[y * w + Math.max(0, x - R)] || blank[Math.min(h - 1, y + R) * w + x] || blank[Math.max(0, y - R) * w + x]) data[p * 4] = data[p * 4 + 1] = data[p * 4 + 2] = 255;
+}
+
+export type Drawn = { map: { png: Uint8Array; w: number; h: number }; legend: { png: Uint8Array; w: number; h: number } | null; /** The map's part before cleaning, small: roads and signs are easier to find on it. */ plain: Raster };
+
+/** How many times finer than the small copy the photo is, within what the phone can hold. */
+export function finest(l: Look, box: Box): number {
+  const w = box.x1 - box.x0, h = box.y1 - box.y0, back = invertH(l.h), f = fineness(times(back, scaled(1, box.x0, box.y0)), w, h);
+  return Math.max(1, Math.min(f, LONGEST / Math.max(w, h), Math.sqrt(MOST / (w * h))));
+}
+
+/** The straightened photo, or a part of it, `g` times larger than the small copy, cleaned; handed over a strip at a time. */
+async function strips(read: Reader, l: Look, box: Box, g: number, each: (data: Uint8ClampedArray, y: number, rows: number) => void, pause: () => Promise<void>, note: (share: number) => void): Promise<void> {
+  const w = Math.round((box.x1 - box.x0) * g), h = Math.round((box.y1 - box.y0) * g), s = l.settings;
+  const back = times(invertH(l.h), times(scaled(1, box.x0, box.y0), scaled(1 / g))), piece = await read(source(back, w, h, s.width, s.height), MOST, (v) => note(0.35 * v));
+  // Straightened a strip at a time as well, so that the screen stays alive.
+  const flat: Raster = { w, h, data: new Uint8ClampedArray(w * h * 4) }, N = 160;
+  for (let y = 0; y < h; y += N) { const n = Math.min(N, h - y); flat.data.set(draw(piece, times(back, scaled(1, 0, y)), w, n).data, y * w * 4); note(0.35 + (0.25 * (y + n)) / h); await pause(); }
+  piece.raster = { w: 1, h: 1, data: new Uint8ClampedArray(4) }; // let go of the photo
+  const blank = fillBlank(flat), white = (out: Uint8ClampedArray, y0: number, n: number) => { if (blank) for (let p = y0 * w, i = 0; i < n * w * 4; p++, i += 4) if (blank[p]) out[i] = out[i + 1] = out[i + 2] = 255; };
+  await pause();
+  if (l.dark) {
+    const c = cleanPrint(flat, true);
+    await pause();
+    for (let y = 0; y < h; y += N) { const n = Math.min(N, h - y), out = c.data.slice(y * w * 4, (y + n) * w * 4) as Uint8ClampedArray; white(out, y, n); each(out, y, n); note(0.7 + (0.3 * (y + n)) / h); await pause(); }
+    return;
+  }
+  const c = cleaner(flat, { matte: s.matte, pale: !s.indoor });
+  await pause();
+  for (let y = 0; y < h; y += N) { const n = Math.min(N, h - y), out = new Uint8ClampedArray(n * w * 4); c.strip(y, y + n, out, 0); white(out, y, n); each(out, y, n); note(0.65 + (0.35 * (y + n)) / h); await pause(); }
+}
+
+/** The final picture and its legend, as sharp as the photo. */
+export async function drawIt(read: Reader, l: Look, pause: () => Promise<void> = async () => {}, note: (share: number) => void = () => {}): Promise<Drawn> {
+  const box = keptBox(l.parts, l.clean.w, l.clean.h);
+  if (!box) throw new Error('Nothing is marked as the map. Tap at least one part.');
+  // The legend is drawn along with the map, so the area has to hold both.
+  const area = { ...box };
+  for (const p of legendPieces(l.parts)) { area.x0 = Math.min(area.x0, p.x); area.y0 = Math.min(area.y0, p.y); area.x1 = Math.max(area.x1, p.x + p.w); area.y1 = Math.max(area.y1, p.y + p.h); }
+  area.x1 = Math.min(area.x1, l.clean.w); area.y1 = Math.min(area.y1, l.clean.h);
+  const g = finest(l, area), bx = Math.round((box.x0 - area.x0) * g), by = Math.round((box.y0 - area.y0) * g), w = Math.round((box.x1 - box.x0) * g), h = Math.min(Math.round((box.y1 - box.y0) * g), Math.round((area.y1 - area.y0) * g) - by);
+  const png = pngWriter(w, h), W = Math.round((area.x1 - area.x0) * g), ox = Math.round(area.x0 * g), oy = Math.round(area.y0 * g);
+  const key = legendPieces(l.parts, g).map((p) => ({ ...p, r: { w: p.w, h: p.h, data: new Uint8ClampedArray(p.w * p.h * 4).fill(255) } }));
+  await strips(read, l, area, g, (data, y, rows) => {
+    const from = Math.max(y, by), to = Math.min(y + rows, by + h);
+    if (to > from) {
+      const out = new Uint8ClampedArray((to - from) * w * 4).fill(255);
+      for (let Y = from, o = 0; Y < to; Y++) for (let x = 0, i = ((Y - y) * W + bx) * 4; x < w; x++, i += 4, o += 4) {
+        if ((data[i] & data[i + 1] & data[i + 2]) === 255 || !shows(l.parts, x + bx + area.x0 * g, Y + area.y0 * g, g)) continue;
+        out[o] = data[i]; out[o + 1] = data[i + 1]; out[o + 2] = data[i + 2];
+      }
+      png.add(out, to - from);
+    }
+    for (const p of key) for (let Y = Math.max(y, p.y - oy); Y < Math.min(y + rows, p.y - oy + p.h); Y++) for (let x = 0; x < p.w; x++) {
+      const X = p.x - ox + x, i = ((Y - y) * W + X) * 4, o = ((Y - (p.y - oy)) * p.w + x) * 4;
+      if (X < 0 || X >= W || !shows(l.parts, X + ox, Y + oy, g, 'legend')) continue;
+      p.r.data[o] = data[i]; p.r.data[o + 1] = data[i + 1]; p.r.data[o + 2] = data[i + 2];
+    }
+  }, pause, note);
+  const legend = stackLegend(key);
+  return { map: { png: png.done(), w, h }, legend: legend && { png: encodePng(legend), w: legend.w, h: legend.h }, plain: cut(l.plain, box) };
+}
+
+/** The whole sheet as clean pixels, for cutting it into floors. `g` = how much larger than the small copy it came out. */
+export async function drawSheet(read: Reader, l: Look, pause: () => Promise<void> = async () => {}, note: (share: number) => void = () => {}): Promise<{ clean: Raster; g: number }> {
+  const box = { x0: 0, y0: 0, x1: l.clean.w, y1: l.clean.h }, g = finest(l, box), w = Math.round(box.x1 * g), h = Math.round(box.y1 * g), out: Raster = { w, h, data: new Uint8ClampedArray(w * h * 4) };
+  await strips(read, l, box, g, (data, y) => { (out.data as Uint8ClampedArray).set(data, y * w * 4); }, pause, note);
+  return { clean: out, g };
+}
+
+const cut = (r: Raster, b: Box): Raster => {
+  const x0 = Math.floor(b.x0), y0 = Math.floor(b.y0), w = Math.min(r.w, Math.ceil(b.x1)) - x0, h = Math.min(r.h, Math.ceil(b.y1)) - y0, data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) data.set(r.data.subarray(((y0 + y) * r.w + x0) * 4, ((y0 + y) * r.w + x0 + w) * 4), y * w * 4);
+  return { w, h, data };
+};

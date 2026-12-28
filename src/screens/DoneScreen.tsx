@@ -38,13 +38,14 @@ export function DoneScreen(props: {
         {along.map((m) => <Text key={m.id} style={s.where}>{`and ${m.name}`}</Text>)}
         <View style={{ marginTop: 14, gap: 6 }}>
           {line(placed, placed ? 'Placed on the world: it can show where you are' : 'Not placed yet: it works as a picture, without your position')}
+          {map.legend && line(true, 'Its legend is kept apart: under the map, and on the PDF')}
           {line(map.edges.length > 0, map.edges.length ? 'Paths drawn: it can plan routes' : 'No paths: it shows your position but plans no routes')}
         </View>
         {map.kind === 'floorplan' && placed && (
           <Text style={s.note}>
             {isGround(map.floor)
-              ? 'The outline from OpenStreetMap is the building at ground level, which is this floor.'
-              : 'Bear in mind: OpenStreetMap only knows the building’s outline at ground level. If this floor is larger or smaller than that, it may be a few metres off.'}
+              ? `The outline from ${map.outlineBy === 'onemap' ? 'OneMap' : 'OpenStreetMap'} is the building at ground level, which is this floor.`
+              : `Bear in mind: ${map.outlineBy === 'onemap' ? 'OneMap' : 'OpenStreetMap'} only shows the building’s outline at ground level. If this floor is larger or smaller than that, it may be a few metres off.`}
           </Text>
         )}
       </ScrollView>

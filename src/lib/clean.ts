@@ -109,7 +109,7 @@ function shrink(r: Raster, edge: number): { small: Raster; k: number } {
 }
 
 /** The reflection's strength at every pixel of a small copy, and the level the bare paper has there, per channel. */
-function measureLight(r: Raster): { over: Float32Array; paper: Float32Array[] } {
+function measureLight(r: Raster, matte = false): { over: Float32Array; paper: Float32Array[] } {
   const { w, h, data } = r, n = w * h;
   const lum = new Float32Array(n), sat = new Float32Array(n);
   for (let p = 0, i = 0; p < n; p++, i += 4) {
@@ -146,6 +146,8 @@ function measureLight(r: Raster): { over: Float32Array; paper: Float32Array[] } 
   for (let p = 0; p < n; p++) if (neutral[p] && lum[p] > 0.86 * bareAt[p]) isPaper[p] = 1;
   // Bare paper is the darker part of it: the rest has light on top.
   const paper = [0, 1, 2].map((c) => spread(percentileGrid(w, h, 14, 0.25, (p) => (isPaper[p] ? data[p * 4 + c] : -1)), w, h)), [P0, P1, P2] = paper;
+
+  if (matte) return { over: new Float32Array(n), paper };
 
   // Inks: pixels grouped by the differences between their channels, once the paper is made neutral.
   const STEP = 14, SIDE = 40, OFF = SIDE >> 1, bin = new Int16Array(n).fill(-1), level = new Float32Array(n), lamp = new Float32Array(n);
@@ -251,31 +253,134 @@ function dropSpecks(r: Raster): Raster {
   return r;
 }
 
-/** A clean print of a photographed board: reflections and shade removed, paper pure white. Boards in white on black come out as black on white. */
-export function cleanPrint(r: Raster, dark = isDark(r)): Raster {
-  if (dark) return cleanDark(r);
-  const { small, k } = shrink(r, WORK), { over, paper } = measureLight(small), { w, h } = small, src = r.data, W = r.w;
-  const out = new Uint8ClampedArray(src.length), [K0, K1, K2] = paper.map((v) => v.map((q) => 262 / Math.max(40, q)));
-  // Where each column falls in the small copy: between which two pixels, how far along, and which is nearest.
-  const X = new Int32Array(W), A = new Float32Array(W), N = new Int32Array(W);
-  for (let x = 0; x < W; x++) { const f = Math.min(w - 1.001, Math.max(0, (x + 0.5) / k - 0.5)); X[x] = f | 0; A[x] = f - X[x]; N[x] = Math.min(w - 1, Math.round(f)); }
-  for (let y = 0, i = 0; y < r.h; y++) {
-    const sy = Math.min(h - 1.001, Math.max(0, (y + 0.5) / k - 0.5)), y0 = sy | 0, ay = sy - y0, r0 = y0 * w, r1 = Math.min(h - 1, y0 + 1) * w, near = Math.min(h - 1, Math.round(sy)) * w;
-    for (let x = 0; x < W; x++, i += 4) {
-      const a = r0 + X[x], b = r1 + X[x], u = A[x], q = near + N[x];
-      const o0 = over[a], o1 = over[a + 1], o2 = over[b], o3 = over[b + 1], light = o0 || o1 || o2 || o3 ? (o0 + (o1 - o0) * u) * (1 - ay) + (o2 + (o3 - o2) * u) * ay : 0;
-      let v0 = (src[i] - light) * K0[q], v1 = (src[i + 1] - light) * K1[q], v2 = (src[i + 2] - light) * K2[q];
+/** Where the lines are, on a copy small enough to search: how much each needs darkening, and 0 where there is no line. */
+export type Lines = { w: number; h: number; k: number; gain: Float32Array };
+const LINES = 1600;
+
+/**
+ * Finds what is drawn before anything is whitened. A thin wall photographed from a step away is a pale grey thread hardly
+ * darker than the paper, and by its darkness alone it would go the way of shade and smudges. What gives it away is that the
+ * paper on BOTH sides of it is lighter, for a good length. `level` is how light each pixel is once the paper is at 255.
+ */
+function findLines(level: Float32Array, colour: Float32Array, w: number, h: number, k: number, lift: number): Lines {
+  const n = w * h, edge = Math.max(w, h), ridge = new Float32Array(n), M = 7;
+  // The grain of the print or the metal: what neighbouring pixels differ by where nothing is drawn.
+  const grain = spread(percentileGrid(w, h, 14, 0.75, (p) => (p + 3 < n ? Math.min(255, Math.abs(level[p] - level[p + 3]) * 4) : 0)), w, h);
+  for (let y = M; y < h - M; y++) for (let p = y * w + M, end = p + w - 2 * M; p < end; p++) {
+    const v = level[p];
+    if (v > 250) continue;
+    let best = 0;
+    for (let s = 2; s <= 6; s += 2) {
+      const d = s * w;
+      let m = level[p - s] < level[p + s] ? level[p - s] : level[p + s]; if (m - v > best) best = m - v;
+      m = level[p - d] < level[p + d] ? level[p - d] : level[p + d]; if (m - v > best) best = m - v;
+      m = level[p - d - s] < level[p + d + s] ? level[p - d - s] : level[p + d + s]; if (m - v > best) best = m - v;
+      m = level[p - d + s] < level[p + d - s] ? level[p - d + s] : level[p + d - s]; if (m - v > best) best = m - v;
+    }
+    ridge[p] = best;
+  }
+  // Follow each line from where it is plain to where it is faint. Long, or plain: a line. Short and faint: a speck.
+  const seen = new Uint8Array(n), gain = new Float32Array(n), stack: number[] = [], blob: number[] = [], long = Math.max(14, edge * 0.02);
+  for (let s = 0; s < n; s++) {
+    if (seen[s] || ridge[s] < Math.max(8, 1.5 * grain[s])) continue;
+    let x0 = w, x1 = 0, y0 = h, y1 = 0, peak = 0;
+    blob.length = 0; stack.push(s); seen[s] = 1;
+    while (stack.length) {
+      const p = stack.pop()!, x = p % w, y = (p - x) / w;
+      blob.push(p); if (ridge[p] > peak) peak = ridge[p];
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let dy = -w; dy <= w; dy += w) for (let dx = -1; dx <= 1; dx++) { const q = p + dy + dx; if (!seen[q] && ridge[q] > Math.max(5, 0.8 * grain[q])) { seen[q] = 1; stack.push(q); } }
+    }
+    const size = Math.max(x1 - x0, y1 - y0);
+    if (size < long && peak < Math.max(38, 3 * grain[s])) continue;
+    if (size < 2 * long && peak < 3 * grain[s]) continue; // the brushing of metal runs in short streaks
+    for (const p of blob) gain[p] = 1;
+  }
+  // A faint line is brought up to print strength by its darkest part nearby, so that its soft edges stay soft. Beside
+  // something printed boldly, what is faint is its fringe and not a line.
+  const out = new Float32Array(n), dark = new Float32Array(n), FAR = 5;
+  for (let p = 0; p < n; p++) if (gain[p]) dark[p] = 255 - level[p];
+  const near2 = widest(dark, w, h, 2), near5 = widest(dark, w, h, FAR), bold = widest(colour, w, h, 13);
+  for (let y = 1; y < h - 1; y++) for (let p = y * w + 1, end = p + w - 2; p < end; p++) {
+    if (!near2[p] || !(gain[p] || gain[p - 1] || gain[p + 1] || gain[p - w] || gain[p + w])) continue;
+    if (near5[p] > 110 && near2[p] < 0.45 * near5[p]) continue;
+    if (near2[p] > 130 || (bold[p] && near2[p] < 60)) continue; // a photo's compression scatters colour round bold print
+    out[p] = Math.max(1, Math.min(lift, 185 / near2[p]));
+  }
+  return { w, h, k, gain: out };
+}
+
+/** The largest value within a square of side 2R+1. */
+function widest(v: Float32Array, w: number, h: number, R: number): Float32Array {
+  const pass = (src: Float32Array, step: number, len: number, lines: number, hop: number) => {
+    const out = new Float32Array(src.length);
+    for (let j = 0; j < lines; j++) for (let i = 0, p = j * hop; i < len; i++, p += step) {
+      const q = src[p];
+      if (q) for (let d = Math.max(-R, -i), e = Math.min(R, len - 1 - i); d <= e; d++) if (out[p + d * step] < q) out[p + d * step] = q;
+    }
+    return out;
+  };
+  return pass(pass(v, 1, w, h, w), w, h, w, 1);
+}
+
+export type CleanOptions = { /** A white-on-black board. Found by looking, if not said. */ dark?: boolean; /** The board does not shine: leave out the search for reflections. */ matte?: boolean; /** Printed with pale lines on purpose (a park sign's grey roads): keep them, but no darker than they are. */ pale?: boolean };
+
+/**
+ * A clean print of a photographed board, in two halves: everything is measured on small copies first, then the picture itself
+ * is done, all at once or a strip at a time. Lines first; then reflections and shade out; then what is nearly paper, and
+ * is not a line, turns pure white.
+ */
+export function cleaner(r: Raster, opts: CleanOptions = {}): { strip: (y0: number, y1: number, out: Uint8ClampedArray, at: number) => void } {
+  const { small, k } = shrink(r, WORK), { over, paper } = measureLight(small, opts.matte), { w, h } = small, src = r.data, W = r.w;
+  const [K0, K1, K2] = paper.map((v) => v.map((q) => 262 / Math.max(40, q)));
+  const f = Math.max(1, Math.max(r.w, r.h) / LINES), lw = Math.floor(r.w / f), lh = Math.floor(r.h / f), level = new Float32Array(lw * lh), colour = new Float32Array(lw * lh), step = Math.max(1, Math.round(f));
+  for (let y = 0, p = 0; y < lh; y++) {
+    const Y = Math.min(r.h - step, Math.floor(y * f)), sy = Math.min(h - 1, Math.floor((Y + 0.5) / k)) * w;
+    for (let x = 0; x < lw; x++, p++) {
+      const X = Math.min(W - step, Math.floor(x * f)), q = sy + Math.min(w - 1, Math.floor((X + 0.5) / k));
+      let a = 0, b = 0, c = 0;
+      for (let j = 0; j < step; j++) for (let i = 0, o = ((Y + j) * W + X) * 4; i < step; i++, o += 4) { a += src[o]; b += src[o + 1]; c += src[o + 2]; }
+      const m = 1 / (step * step), l = over[q], v0 = (a * m - l) * K0[q], v1 = (b * m - l) * K1[q], v2 = (c * m - l) * K2[q];
       let low = v0 < v1 ? v0 : v1; if (v2 < low) low = v2;
-      // Nearly paper is paper.
-      if (low >= 240) { out[i] = out[i + 1] = out[i + 2] = out[i + 3] = 255; continue; }
-      let high = v0 > v1 ? v0 : v1; if (v2 > high) high = v2;
-      // On a dull background (metal, grey card) a coloured ink can be brighter than the "paper" in its own colour. Cut off
-      // at white it would change hue, red to pink, so the whole colour comes down together.
-      if (high > 255 && low < 200) { const d = 255 / high; v0 *= d; v1 *= d; v2 *= d; }
-      else if (low > 226) { const t = (low - 226) / 14; if (v0 < 255) v0 += (255 - v0) * t; if (v1 < 255) v1 += (255 - v1) * t; if (v2 < 255) v2 += (255 - v2) * t; }
-      out[i] = v0; out[i + 1] = v1; out[i + 2] = v2; out[i + 3] = 255;
+      level[p] = low > 255 ? 255 : low < 0 ? 0 : low;
+      const high = Math.max(v0, v1, v2) - low;
+      if (high > 90) colour[p] = high;
     }
   }
+  const lines = findLines(level, colour, lw, lh, f, opts.pale ? 1 : 4), gain = lines.gain;
+  // Where each column falls in the small copies.
+  const X = new Int32Array(W), A = new Float32Array(W), N = new Int32Array(W), L = new Int32Array(W);
+  for (let x = 0; x < W; x++) { const g = Math.min(w - 1.001, Math.max(0, (x + 0.5) / k - 0.5)); X[x] = g | 0; A[x] = g - X[x]; N[x] = Math.min(w - 1, Math.round(g)); L[x] = Math.min(lw - 1, Math.floor(x / f)); }
+  const strip = (y0: number, y1: number, out: Uint8ClampedArray, at: number) => {
+    for (let y = y0, i = y0 * W * 4, o = at; y < y1; y++) {
+      const sy = Math.min(h - 1.001, Math.max(0, (y + 0.5) / k - 0.5)), t0 = sy | 0, ay = sy - t0, r0 = t0 * w, r1 = Math.min(h - 1, t0 + 1) * w, near = Math.min(h - 1, Math.round(sy)) * w, row = Math.min(lh - 1, Math.floor(y / f)) * lw;
+      for (let x = 0; x < W; x++, i += 4, o += 4) {
+        const a = r0 + X[x], b = r1 + X[x], u = A[x], q = near + N[x];
+        const o0 = over[a], o1 = over[a + 1], o2 = over[b], o3 = over[b + 1], light = o0 || o1 || o2 || o3 ? (o0 + (o1 - o0) * u) * (1 - ay) + (o2 + (o3 - o2) * u) * ay : 0;
+        let v0 = (src[i] - light) * K0[q], v1 = (src[i + 1] - light) * K1[q], v2 = (src[i + 2] - light) * K2[q];
+        let low = v0 < v1 ? v0 : v1; if (v2 < low) low = v2;
+        out[o + 3] = 255;
+        const g = gain[row + L[x]];
+        // Nearly paper is paper, unless it is part of a line.
+        if (low >= (g ? 249 : 240)) { out[o] = out[o + 1] = out[o + 2] = 255; continue; }
+        let high = v0 > v1 ? v0 : v1; if (v2 > high) high = v2;
+        // On a dull background (metal, grey card) a coloured ink can be brighter than the "paper" in its own colour. Cut off
+        // at white it would change hue, red to pink, so the whole colour comes down together.
+        if (high > 255 && low < 200) { const d = 255 / high; v0 *= d; v1 *= d; v2 *= d; }
+        if (g > 1) { v0 = 255 - (255 - v0) * g; v1 = 255 - (255 - v1) * g; v2 = 255 - (255 - v2) * g; }
+        else if (!g && low > 226) { const t = (low - 226) / 14; if (v0 < 255) v0 += (255 - v0) * t; if (v1 < 255) v1 += (255 - v1) * t; if (v2 < 255) v2 += (255 - v2) * t; }
+        out[o] = v0; out[o + 1] = v1; out[o + 2] = v2;
+      }
+    }
+  };
+  return { strip };
+}
+
+/** A clean print of a photographed board: reflections and shade removed, paper pure white. Boards in white on black come out as black on white. */
+export function cleanPrint(r: Raster, dark = isDark(r), opts: CleanOptions = {}): Raster {
+  if (dark) return cleanDark(r);
+  const out = new Uint8ClampedArray(r.data.length);
+  cleaner(r, opts).strip(0, r.h, out, 0);
   return { w: r.w, h: r.h, data: out };
 }
 

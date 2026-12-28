@@ -7,7 +7,9 @@ import { restoreFromFile } from '../keep';
 import { mergeAngles } from '../lib/clean';
 import { nextName, parseFloor } from '../lib/library';
 import { Fingerprint, fingerprint, register, Registration, stitch, trusted } from '../lib/match';
+import { invertH, warp } from '../lib/homography';
 import type { Raster } from '../lib/raster';
+import { findUpright, frameOf, straightLines } from '../lib/upright';
 import type { MapDoc, MapKind } from '../lib/types';
 import { getPictures, Shot } from '../pick';
 import { CLEAN, PICTURE, StepBar } from '../steps';
@@ -31,7 +33,7 @@ export function AddMapScreen(props: {
   folder?: string;
   /** Redoing step 1 of this map. */
   replace?: MapDoc;
-  onReplace?: (shot: { image: string; width: number; height: number; lens?: number }, takenAt: Shot['takenAt'], kind: MapKind) => void;
+  onReplace?: (shot: { image: string; width: number; height: number; lens?: number; base?: MapDoc['base'] }, takenAt: Shot['takenAt'], kind: MapKind) => void;
   onAdded: (firstId: string) => void;
   onCancel: () => void;
   onStep?: (n: number) => void;
@@ -42,22 +44,22 @@ export function AddMapScreen(props: {
   const [busy, setBusy] = useState<string | null>(null);
 
   /** Stores each picture and starts a map for it. */
-  async function begin(shots: Shot[], ready?: { image: string; width: number; height: number }) {
+  async function begin(shots: Shot[], ready?: NonNullable<MapDoc['base']>) {
     if (!shots.length || !kind) return;
     setBusy(shots.length > 1 ? `Adding ${shots.length} pictures…` : 'Adding the picture…');
     try {
       if (props.replace) {
-        const a = shots[0], image = ready?.image ?? (await importImage(a.uri, newId()));
-        return props.onReplace?.({ image, width: ready?.width ?? a.width, height: ready?.height ?? a.height, lens: ready ? undefined : a.lens }, a.takenAt, kind);
+        const a = shots[0], image = await importImage(a.uri, newId());
+        return props.onReplace?.({ image, width: a.width, height: a.height, lens: a.lens, base: ready }, a.takenAt, kind);
       }
       const batch = shots.length > 1 ? newId() : undefined, now = Date.now();
       let first = '';
       for (const [i, a] of shots.entries()) {
-        const id = newId(), image = ready?.image ?? (await importImage(a.uri, id)), width = ready?.width ?? a.width, height = ready?.height ?? a.height;
+        const id = newId(), image = await importImage(a.uri, id), { width, height } = a;
         addMap({
           id, name: nextName(current().maps, kind === 'floorplan' ? 'Floor plan' : 'Park map'), kind, folder: props.folder, image, width, height, takenAt: a.takenAt,
           floor: kind === 'floorplan' && a.fileName ? parseFloor(a.fileName.replace(/\.\w+$/, '')) ?? undefined : undefined,
-          source: { image, width, height, lens: ready ? undefined : a.lens },
+          source: { image, width, height, lens: a.lens }, base: ready,
           controlPoints: [], nodes: [], edges: [], making: CLEAN, batch, createdAt: now - i,
         });
         first ||= id;
@@ -100,8 +102,8 @@ export function AddMapScreen(props: {
     { title: 'Close-ups, each overlapping the last by a third', why: 'Joined on for fine detail and thin lines. Add as many as you like, all at once from your photos or one by one.' },
   ];
   const [guide, setGuide] = useState<{ step: number; log: string[]; left: number } | null>(null);
-  type Guided = { front: Raster | null; print: Fingerprint | null; base: Raster | null; angles: { raster: Raster; reg: Registration }[]; /** Angles matched but not combined yet. */ due: boolean; first: Shot | null; queue: Promise<void> };
-  const blank = (): Guided => ({ front: null, print: null, base: null, angles: [], due: false, first: null, queue: Promise.resolve() });
+  type Guided = { front: Raster | null; print: Fingerprint | null; base: Raster | null; angles: { raster: Raster; reg: Registration }[]; /** Angles matched but not combined yet. */ due: boolean; /** Straightened, because close-ups were joined on. */ flat: boolean; first: Shot | null; queue: Promise<void> };
+  const blank = (): Guided => ({ front: null, print: null, base: null, angles: [], due: false, flat: false, first: null, queue: Promise.resolve() });
   const work = useRef<Guided>(blank());
   /** The angles are combined once, when no more are coming, and not again after each. */
   const combine = async (w: Guided) => { if (!w.due || !w.front) return; w.due = false; await breathe(); w.base = mergeAngles(w.front, w.angles); };
@@ -121,7 +123,11 @@ export function AddMapScreen(props: {
           await breathe();
           const { raster } = await loadPixels(shot.uri, shot.width, shot.height, 1600);
           if (step === 0 || !w.front || !w.base) { w.front = w.base = raster; w.print = fingerprint(raster); w.angles = []; w.due = false; w.first = shot; return say('Base picture ready.'); }
-          if (step === 2) await combine(w);
+          if (step === 2) {
+            await combine(w);
+            // Joined to a slanted photo, the whole could no longer be straightened: so that comes first.
+            if (!w.flat) { const b: Raster = w.base, u = findUpright(straightLines(b), b.w, b.h, w.first?.lens), f = u?.sure ? frameOf(u.h, { x0: 0, y0: 0, x1: b.w, y1: b.h }, 2200) : null; if (f) w.base = warp(b, invertH(f.h), f.w, f.h2); w.flat = true; }
+          }
           const reg = step === 1 ? register(w.front, raster, w.print ?? undefined) : register(w.base, raster);
           if (!trusted(reg)) return say(step === 1 ? `Angle${which} could not be matched: left out.` : `Close-up${which} could not be matched: left out. Overlap it more with what is already covered.`);
           if (step === 1) { w.angles.push({ raster, reg }); w.due = true; say(`Angle${which} matched.`); }
@@ -141,7 +147,7 @@ export function AddMapScreen(props: {
       await w.queue;
       await combine(w);
       if (!w.base || !w.first) return setGuide(null);
-      await begin([w.first], { image: await savePixels(w.base, newId(), 94), width: w.base.w, height: w.base.h });
+      await begin([w.first], { image: await savePixels(w.base, newId(), 95), width: w.base.w, height: w.base.h, ...(w.flat ? { flat: true } : {}) });
     } catch (e) {
       notify('Could not finish', String((e as Error)?.message ?? e));
     } finally {

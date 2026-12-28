@@ -6,14 +6,16 @@ import * as Sharing from 'expo-sharing';
 import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 
-import { loadPixels, savePixels } from './imageio';
-import { Backup, parseBackup, portable } from './lib/backup';
+import { loadPixels, savePng } from './imageio';
+import { Backup, legendOf, parseBackup, portable } from './lib/backup';
 import { floorOrder, pathTo, within } from './lib/library';
 import { OSM_CREDIT, SG_CREDIT } from './lib/osm';
+import { ONEMAP_CREDIT } from './lib/onemap';
 import { looksLikePdf, readPdf, writePdf } from './lib/pdf';
+import { looksLikePng } from './lib/png';
 import type { MapDoc } from './lib/types';
 import { once } from './once';
-import { current, imageUri, newId, onChange, readPicture, restore } from './store';
+import { current, imageUri, newId, onChange, readBytes, readPicture, restore } from './store';
 
 /**
  * Copies of the maps outside the app. Run from the computer (`npx expo start`), every map is copied there by itself
@@ -24,8 +26,9 @@ const LAST = 'mapmaker.lastBackup.v1';
 async function pack(maps: MapDoc[]): Promise<{ backup: Backup; missing: string[] }> {
   const pictures: Backup['pictures'] = {}, missing: string[] = [];
   for (const m of maps) {
-    const p = await readPicture(m);
+    const p = await readPicture(m), k = m.legend && (await readPicture(m.legend));
     if (p) pictures[m.id] = p; else missing.push(m.name);
+    if (k) pictures[legendOf(m.id)] = k;
   }
   const all = current().folders, folders = maps.length === 1 ? pathTo(all, maps[0].folder) : all;
   return { backup: { app: 'mapmaker', version: 1, savedAt: Date.now(), folders, maps: maps.map(portable), pictures }, missing };
@@ -60,16 +63,22 @@ const fileName = (t: string) => t.replace(/[^\p{L}\p{N} ._()-]/gu, ' ').replace(
 /** What must be said under a map: where its placement comes from, and how far that can be trusted. */
 export function creditFor(m: MapDoc): string {
   const said: string[] = [];
-  if (m.osm?.length || m.roads) said.push(OSM_CREDIT);
+  if (m.outlineBy === 'onemap') said.push(ONEMAP_CREDIT);
+  else if (m.osm?.length || m.roads) said.push(OSM_CREDIT);
   if (m.controlPoints.length && m.edges.length && m.osm?.length && m.kind === 'outdoor') said.push(SG_CREDIT);
-  if (m.kind === 'floorplan' && m.osm?.length) said.push('Building outline: ground level only');
+  if (m.kind === 'floorplan' && m.osm?.length && m.outlineBy !== 'onemap') said.push('Building outline: ground level only');
   return said.join('. ');
 }
 
 /** Maps as one PDF, a page each. `title` names the file. */
 export async function savePdf(maps: MapDoc[], title: string): Promise<void> {
   const pages = [];
-  for (const map of maps) pages.push({ map: portable(map), raster: (await loadPixels(imageUri(map), map.width, map.height, 2400, 1)).raster });
+  for (const map of maps) {
+    // Drawn as PNG, the picture goes into the PDF as it is: every pixel of it, and in no time.
+    const legend = map.legend && ((await readBytes(map.legend.image)) ?? undefined), png = await readBytes(map.image);
+    if (png && looksLikePng(png)) pages.push({ map: portable(map), png, legend });
+    else pages.push({ map: portable(map), raster: (await loadPixels(imageUri(map), map.width, map.height, 3200, 1)).raster, legend });
+  }
   const all = current().folders, used = new Set(maps.flatMap((m) => pathTo(all, m.folder).map((f) => f.id)));
   const bytes = writePdf(pages, current().maps, { app: 'mapmaker', version: 1, savedAt: Date.now(), folders: all.filter((f) => used.has(f.id)), maps: maps.map(portable) }, creditFor, title);
   await hand(`${fileName(title)}.pdf`, bytes, 'application/pdf', 'com.adobe.pdf', 'Save the PDF');
@@ -91,7 +100,7 @@ export async function restoreFromFile(): Promise<{ added: number; updated: numbe
   const bytes = Platform.OS === 'web' ? new Uint8Array(await a.file!.arrayBuffer()) : await new File(a.uri).bytes();
   if (!looksLikePdf(bytes)) return restore(parseBackup(Platform.OS === 'web' ? await a.file!.text() : await new File(a.uri).text()));
   const { backup, pictures } = readPdf(bytes), ready = new Map<string, string>();
-  for (const [id, raster] of pictures) ready.set(id, await savePixels(raster, newId(), 96));
+  for (const [id, p] of pictures) ready.set(id, await savePng(p.png, newId()));
   // The page holds the picture at up to a certain size: pins and paths count in the original's pixels, so its size stays as it was.
   return restore(backup, ready);
 }

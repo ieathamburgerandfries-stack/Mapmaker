@@ -35,6 +35,8 @@ export type MapDoc = {
   edges: PathEdge[];
   /** Footpaths from OpenStreetMap near this map, kept for the alignment check overlay. */
   osm?: LatLng[][];
+  /** Who drew the building outline in `osm`, if not OpenStreetMap. */
+  outlineBy?: 'onemap';
   /** Colours of the route types found on this map (red, green, blue 0..255), as picked during detection. */
   routes?: [number, number, number][];
   /** Direction of north on the picture, radians, measured like Math.atan2(dy, dx) with y down. Up is -PI/2. */
@@ -60,8 +62,18 @@ export type MapDoc = {
   batch?: string;
   /** The picture as it came, so that the clean-up can be done again from the start. */
   source?: { image: string; width: number; height: number; lens?: number };
-  /** The map's picture before its paper was made white. Roads are easier to find on it. Same size as `image`. */
+  /** The map's picture before its paper was made white. Roads are easier to find on it. Same view as `image`, but smaller. */
   plain?: string;
+  /** What is printed beside the map: its legend, warnings, a title. Shown under the map, and can be hidden. */
+  legend?: { image: string; width: number; height: number };
+  /** Several photos of the board combined into one: used in place of `source`. `flat`: straightened already. */
+  base?: { image: string; width: number; height: number; flat?: boolean };
+  /** The board does not shine: no reflections are looked for. */
+  matte?: boolean;
+  /** Corners of the board on the photo, if placed by hand. */
+  corners?: { quad: Px[]; openBottom?: boolean };
+  /** Its final picture is still being drawn. */
+  due?: boolean;
   createdAt: number;
   /** Last change, so that a backup never replaces newer work. Missing on maps made before backups existed. */
   changedAt?: number;

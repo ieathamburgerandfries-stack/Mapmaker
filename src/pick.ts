@@ -22,8 +22,8 @@ export async function getPictures(from: 'camera' | 'library', several = false): 
     }
   }
   const res = await once(() => from === 'camera'
-    ? ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.9, exif: true })
-    : ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9, exif: true, allowsMultipleSelection: several, orderedSelection: several, selectionLimit: several ? 0 : 1 }));
+    ? ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1, exif: true })
+    : ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1, exif: true, allowsMultipleSelection: several, orderedSelection: several, selectionLimit: several ? 0 : 1 }));
   if (!res || res.canceled) return [];
   const out: Shot[] = [];
   for (const a of res.assets ?? []) {

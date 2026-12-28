@@ -2,7 +2,12 @@ import { cleanPrint, mergeAngles } from '../clean';
 import { stretchToOutline } from '../footprint';
 import { fitGeoRef, geoToPx, pxToGeo, withTies } from '../georef';
 import { readPdf, writePdf } from '../pdf';
-import { keepParts, partAt, planParts } from '../plan';
+import { traceBuilding } from '../onemap';
+import { findBoard, keepParts, legendPieces, partAt, planParts } from '../plan';
+import { decodePng, encodePng } from '../png';
+import { drawIt, lookAt, Reader } from '../prepare';
+import { findUpright, straightLines } from '../upright';
+import { applyH, homography, invertH, warp } from '../homography';
 import { isDark, type Raster } from '../raster';
 import type { ControlPoint, MapDoc, Px } from '../types';
 
@@ -72,12 +77,109 @@ describe('clean prints', () => {
   });
 });
 
+describe('lines first', () => {
+  // A thin wall, hardly darker than the paper; the same darkness as a broad smudge.
+  const faint = make((x, y) => { const v = 180 + (30 * x) / W, k = (y > 100 && y < 102) || (x > 90 && x < 92 && y > 100) ? 26 : Math.hypot(x - 300, y - 240) < 30 ? 14 : 0; return [v - k, v - k, v - k]; });
+  test('a faint thin wall stays and is made plain; a smudge as faint does not', () => {
+    const c = cleanPrint(faint, false);
+    expect(at(c, 200, 101)[0]).toBeLessThan(150);
+    expect(at(c, 91, 200)[0]).toBeLessThan(150);
+    expect(at(c, 300, 240)).toEqual([255, 255, 255]);
+    expect(at(c, 200, 60)).toEqual([255, 255, 255]);
+  });
+  test('on a park sign a pale road stays as pale as it is', () => {
+    const v = at(cleanPrint(faint, false, { pale: true }), 200, 101)[0];
+    expect(v).toBeGreaterThan(200);
+    expect(v).toBeLessThan(250);
+  });
+  test('matte: colours are left as they are where a reflection was not to be looked for', () => {
+    const p = photo(0);
+    expect(miss(cleanPrint(p, false, { matte: true }))).toBeGreaterThan(miss(cleanPrint(p, false)));
+  });
+});
+
+// A wall with a board on it: a plan, its legend in five lines of "letters", four screws.
+const LW = 900, LH = 1200;
+const board: Paint = (x, y) => {
+  if (x < 90 || x > 810 || y < 90 || y > 1110) return [120, 150, 125];
+  for (const [a, b] of [[115, 115], [785, 115], [115, 1085], [785, 1085]]) if (Math.hypot(x - a, y - b) < 9) return [60, 60, 60];
+  const wall = (a: number, b: number, c: number, d: number) => x >= a && x <= c && y >= b && y <= d && (x < a + 3 || x > c - 3 || y < b + 3 || y > d - 3);
+  if (wall(180, 200, 720, 640) || wall(180, 200, 360, 400) || wall(360, 200, 540, 400) || wall(540, 420, 720, 640) || wall(180, 480, 400, 640) || wall(430, 470, 500, 560) || wall(600, 230, 690, 330)) return [40, 40, 40];
+  if (y > 760 && y < 1000 && (y - 760) % 36 < 18 && x > 190 && x < 520 && (x - 190) % 18 < 11 && ((x - 190) % 18 < 4 || (y - 760) % 36 < 4)) return [30, 30, 30];
+  return [235, 235, 232];
+};
+describe('by itself', () => {
+  const F = (26 * Math.hypot(LW, LH)) / 43.27, D = Math.PI / 180;
+  /** Seen from a slant. */
+  const see = (yaw: number, pitch: number) => (X: number, Y: number) => { const x = X - LW / 2, y = Y - LH / 2, x1 = x * Math.cos(yaw), z1 = x * Math.sin(yaw), y2 = y * Math.cos(pitch) - z1 * Math.sin(pitch), z2 = y * Math.sin(pitch) + z1 * Math.cos(pitch) + F * 1.25; return { x: LW / 2 + (F * x1) / z2, y: LH / 2 + (F * y2) / z2 }; };
+  const corners = [[0, 0], [LW, 0], [LW, LH], [0, LH]], tilted = (yaw: number, pitch: number) => { const to = see(yaw * D, pitch * D), h = homography(corners.map(([x, y]) => ({ x, y })), corners.map(([x, y]) => to(x, y)))!, r = warp(make(board, LW, LH), invertH(h), LW, LH, false); for (let i = 0; i < r.data.length; i += 4) if (!r.data[i + 3]) { r.data[i] = 118; r.data[i + 1] = 148; r.data[i + 2] = 124; r.data[i + 3] = 255; } return { r, h }; };
+  test('the tilt of the camera is read off the walls', () => {
+    for (const [yaw, pitch] of [[18, -9], [-24, 14]]) {
+      const { r, h } = tilted(yaw, pitch), u = findUpright(straightLines(r), LW, LH)!;
+      expect(u.sure).toBe(true);
+      // Square corners are square again, all over the board.
+      const p = [[180, 200], [720, 200], [720, 640], [180, 640]].map(([x, y]) => applyH(u.h, applyH(h, { x, y })));
+      const across = Math.atan2(p[1].y - p[0].y, p[1].x - p[0].x), below = Math.atan2(p[2].y - p[3].y, p[2].x - p[3].x), down = Math.atan2(p[3].y - p[0].y, p[3].x - p[0].x);
+      expect(Math.abs(across - below) / D).toBeLessThan(0.5);
+      expect(Math.abs(down - across - Math.PI / 2) / D).toBeLessThan(0.5);
+      expect(Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y) / Math.hypot(p[3].x - p[0].x, p[3].y - p[0].y)).toBeCloseTo(540 / 440, 1);
+    }
+  });
+  test('the board is found on the wall', () => {
+    const r = make(board, LW, LH), b = findBoard(r, straightLines(r))!;
+    expect(Math.abs(b.x0 - 90) + Math.abs(b.y0 - 90) + Math.abs(b.x1 - 810) + Math.abs(b.y1 - 1110)).toBeLessThan(40);
+  });
+  test('from slanted photo to a map and its legend, at the photo\'s own sharpness', async () => {
+    const { r } = tilted(18, -9);
+    const read: Reader = async (b, most) => {
+      const w = Math.floor(b.x1 - b.x0), h = Math.floor(b.y1 - b.y0), data = new Uint8ClampedArray(w * h * 4);
+      expect(w * h).toBeLessThanOrEqual(most);
+      for (let y = 0; y < h; y++) data.set(r.data.subarray(((b.y0 + y) * LW + b.x0) * 4, ((b.y0 + y) * LW + b.x0 + w) * 4), y * w * 4);
+      return { raster: { w, h, data }, x: b.x0, y: b.y0, k: 1 };
+    };
+    const l = await lookAt(read, { width: LW, height: LH, indoor: true });
+    expect(l.how).toBe('lines');
+    expect(l.parts.parts.map((p) => p.role).filter((x) => x === 'map')).toHaveLength(1);
+    expect(l.parts.parts.map((p) => p.role).filter((x) => x === 'legend')).toHaveLength(1);
+    expect(legendPieces(l.parts)[0].rows).toBe(7);
+    const d = await drawIt(read, l), m = decodePng(d.map.png), k = decodePng(d.legend!.png);
+    expect(m.w / m.h).toBeCloseTo(540 / 440, 1);
+    expect(k.w / k.h).toBeGreaterThan(1.2);
+    let ink = 0, grey = 0;
+    for (let i = 0; i < m.data.length; i += 4) if (m.data[i] < 120) ink++; else if (m.data[i] < 255) grey++;
+    expect(ink / (m.w * m.h)).toBeGreaterThan(0.02);
+    expect(grey / (m.w * m.h)).toBeLessThan(0.06);
+    expect(at(m, 3, 3)).toEqual([255, 255, 255]);
+  });
+});
+
+test('PNG: what is written can be read, a strip at a time', () => {
+  const r = make((x, y) => [x % 256, y % 256, (x * y) % 256], 90, 600), q = decodePng(encodePng(r));
+  expect([q.w, q.h]).toEqual([90, 600]);
+  expect(Buffer.from(q.data).equals(Buffer.from(r.data))).toBe(true);
+});
+
+test('a building is followed on the official map, past its name, up to its neighbour', () => {
+  // Two buildings that touch, a thin line between and around the parts of each, a name across the first one's edge.
+  const m = make((x, y) => {
+    if (x > 60 && x < 100 && y > 90 && y < 100 && x % 6 < 4) return [90, 90, 90];
+    if (x >= 70 && x <= 250 && y >= 50 && y <= 200) return x === 70 || x === 250 || y === 50 || y === 200 || x === 160 ? [214, 197, 178] : [230, 223, 215];
+    if (x > 250 && x < 380 && y >= 50 && y <= 200) return [224, 222, 235];
+    return [252, 248, 242];
+  }, 420, 260);
+  const e = traceBuilding(m, [{ x: 78, y: 60 }, { x: 240, y: 60 }, { x: 240, y: 190 }, { x: 78, y: 190 }])!;
+  const [x0, x1, y0, y1] = [Math.min(...e.map((p) => p.x)), Math.max(...e.map((p) => p.x)), Math.min(...e.map((p) => p.y)), Math.max(...e.map((p) => p.y))];
+  for (const [got, want] of [[x0, 70], [x1, 251], [y0, 50], [y1, 201]]) expect(Math.abs(got - want)).toBeLessThanOrEqual(2);
+  expect(e.length).toBeLessThan(12);
+  expect(traceBuilding(m, [{ x: 5, y: 5 }, { x: 40, y: 5 }, { x: 40, y: 40 }, { x: 5, y: 40 }])).toBeNull(); // open ground
+});
+
 describe('leaving out what is not the plan', () => {
   const box = (x: number, y: number, a: number, b: number, c: number, d: number) => (x >= a && x <= c && y >= b && y <= d) && (x < a + 3 || x > c - 3 || y < b + 3 || y > d - 3);
   const sheet = make((x, y) => (box(x, y, 40, 60, 330, 280) || box(x, y, 150, 150, 170, 170) || box(x, y, 60, 15, 160, 32) || box(x, y, 370, 100, 410, 200) || y > H - 4 ? [0, 0, 0] : [255, 255, 255]));
   test('the plan is kept with what is inside it; title, legend and frame turn white', () => {
     const p = planParts(sheet), out = keepParts(sheet, p);
-    expect(p.parts.filter((q) => q.keep)).toHaveLength(1);
+    expect(p.parts.filter((q) => q.role === 'map')).toHaveLength(1);
     expect(p.parts.length).toBeGreaterThanOrEqual(3);
     expect(out.w).toBeLessThan(320);
     expect(out.h).toBeLessThan(250);
@@ -89,8 +191,8 @@ describe('leaving out what is not the plan', () => {
   });
   test('a tap brings a part back', () => {
     const p = planParts(sheet), i = partAt(p, 390, 150);
-    expect(p.parts[i].keep).toBe(false);
-    p.parts[i].keep = true;
+    expect(p.parts[i].role).toBe('out');
+    p.parts[i].role = 'map';
     expect(keepParts(sheet, p).w).toBeGreaterThan(360);
   });
 });
@@ -101,12 +203,17 @@ describe('PDF', () => {
   const raster = make((x, y) => { const c = print(x, y); return c[0] === 255 ? [252, 250, 253] : c; });
   const pdf = writePdf([{ map: doc, raster }], [doc], { app: 'mapmaker', version: 1, savedAt: 9, folders: [{ id: 'f', name: 'Funan' }], maps: [doc] }, () => 'Credit (here)');
   test('comes back whole, with paper pure white', () => {
-    const r = readPdf(pdf), q = r.pictures.get('a1')!;
+    const r = readPdf(pdf), q = decodePng(r.pictures.get('a1')!.png);
     expect(r.backup.maps[0]).toEqual(doc);
     expect(r.backup.folders).toEqual([{ id: 'f', name: 'Funan' }]);
     expect([q.w, q.h]).toEqual([W, H]);
     expect(at(q, 300, 20)).toEqual([255, 255, 255]);
     expect(at(q, 100, 100)).toEqual([120, 170, 50]);
+  });
+  test('the legend goes along, and PNG pictures go in untouched', () => {
+    const png = encodePng(make(print)), key = encodePng(make(() => [200, 30, 40], 60, 40)), r = readPdf(writePdf([{ map: doc, png, legend: key }], [doc], { app: 'mapmaker', version: 1, savedAt: 9, folders: [], maps: [doc] }, () => ''));
+    expect(Buffer.from(r.pictures.get('a1')!.png).equals(Buffer.from(png))).toBe(true);
+    expect(at(decodePng(r.pictures.get('a1~legend')!.png), 30, 20)).toEqual([200, 30, 40]);
   });
   test('is well formed: every object is where the index says', () => {
     const text = Buffer.from(pdf).toString('latin1'), xref = Number(/startxref\n(\d+)/.exec(text)![1]);

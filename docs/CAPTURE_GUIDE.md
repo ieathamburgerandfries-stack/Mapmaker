@@ -6,6 +6,7 @@ order **Guided capture** asks for it, and why each picture is wanted.
 ## Before you start
 
 - Wipe the glass or board if it is dirty or wet.
+- Use the best camera and full resolution. The app keeps up to about 12 megapixels of the map itself.
 - Turn off the flash. It puts a white spot in the middle of the map.
 - Hold the phone upright (portrait) or sideways to match the map's shape. Do not zoom; step
   closer or further instead.
@@ -20,8 +21,8 @@ order **Guided capture** asks for it, and why each picture is wanted.
 | 2 | **The whole map again, one step to the side** (optional, up to three) | Same distance, move about half a metre left or right, turn to face the map. | Reflections. One picture is cleaned by itself; more help where the glare hides the print. Reflections shift between pictures; the print does not. |
 | 3 | **Close-ups** (optional, as many as needed) | Move in until a quarter of the map fills the frame. Sweep across in rows; each picture should overlap the one before by about a third. | Fine detail: thin trails, small lettering. Each is joined on automatically. |
 
-All can be taken first and chosen together from the photo library. Then follow the numbered steps in the app. If the photo was taken at an angle and you may rely on
-the roads to straighten it, leave it uncropped.
+All can be taken first and chosen together from the photo library. Then follow the numbered steps in the app. Do not crop
+the photo first: straightening needs to know where the middle of the lens was.
 
 ## What to look for on the map
 
@@ -30,7 +31,7 @@ The app will ask you to point these out; make sure they are sharp in at least on
 - the **north arrow**;
 - the **scale bar**, with its numbers readable;
 - the **"You are here"** marker;
-- the **legend**, if routes are colour-coded.
+- the **legend**. Stand close enough for its small print; the app shows it under the map.
 
 ## What makes a picture hard to use
 
@@ -38,7 +39,7 @@ The app will ask you to point these out; make sure they are sharp in at least on
 | --- | --- |
 | Reflections of trees, sky or buildings in the glass | Stand so that something dark and plain (your own shadow, a wall) is reflected instead. Take picture 2. |
 | Sun directly on the map | Shade it with your body or wait for cloud. |
-| Photo taken from below or from the side | Raise the phone to the map's mid-height. If you cannot, include all four corners of the frame so it can be straightened. |
+| Photo taken from below or from the side | Fine for floor plans, which are straightened by themselves. For park signs, include all four corners of the frame. |
 | Map cut off at the edges | Step back. Cropped maps cannot be calibrated near the cut. |
 | Blur | Hold still for a second after pressing the shutter; brace against a post in low light. |
 | Dirt, moss, stickers | Photograph anyway. Gaps in paths are bridged, but lettering under dirt is lost. |

@@ -31,7 +31,9 @@ module.exports = function keepMaps(root) {
     const dir = dirOf(id), kept = dir && read(dir);
     if (!kept) return null;
     const pic = fs.readdirSync(path.join(root, dir)).find((f) => f.startsWith('picture.') && TYPES.includes(f.slice(8)));
+    const key = fs.readdirSync(path.join(root, dir)).find((f) => /^legend\.\w+$/.test(f));
     const pictures = pic ? { [id]: { type: pic.slice(8), data: fs.readFileSync(path.join(root, dir, pic)).toString('base64') } } : {};
+    if (key) pictures[`${id}~legend`] = { type: key.slice(7), data: fs.readFileSync(path.join(root, dir, key)).toString('base64') };
     return { app: 'mapmaker', version: 1, savedAt: kept.savedAt, folders: kept.folders || (kept.folder ? [kept.folder] : []), maps: [kept.map], pictures };
   }
   function keep(id, b) {
@@ -41,10 +43,10 @@ module.exports = function keepMaps(root) {
     const old = dirOf(id), dir = path.join(root, name);
     if (old && old !== name) fs.renameSync(path.join(root, old), dir);
     fs.mkdirSync(dir, { recursive: true });
-    const pic = b.pictures && b.pictures[id];
-    if (pic && TYPES.includes(pic.type) && typeof pic.data === 'string') {
-      for (const f of fs.readdirSync(dir)) if (f.startsWith('picture.') && f !== `picture.${pic.type}`) fs.rmSync(path.join(dir, f));
-      write(path.join(dir, `picture.${pic.type}`), Buffer.from(pic.data, 'base64'));
+    for (const [as, pic] of [['picture', b.pictures && b.pictures[id]], ['legend', b.pictures && b.pictures[`${id}~legend`]]]) {
+      if (!pic || !TYPES.includes(pic.type) || typeof pic.data !== 'string') continue;
+      for (const f of fs.readdirSync(dir)) if (f.startsWith(`${as}.`) && f !== `${as}.${pic.type}`) fs.rmSync(path.join(dir, f));
+      write(path.join(dir, `${as}.${pic.type}`), Buffer.from(pic.data, 'base64'));
     }
     const file = path.join(dir, 'map.json');
     if (fs.existsSync(file)) fs.copyFileSync(file, path.join(dir, 'map.previous.json'));
