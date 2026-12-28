@@ -45,7 +45,8 @@ How to take them is in [CAPTURE_GUIDE.md](CAPTURE_GUIDE.md). In rough order of u
 5. **A sign with a bold circular border photographed at a steep angle**, with the frame's four
    corners also in shot. Tests circle correction against corner correction.
 6. **A floor plan photographed where it hangs, with location on, and the building's name.**
-   The name matters most. Funan (the mall plan already sent) is done; the hotel's name would help.
+   The name matters most. Funan (the mall plan already sent) is done. The hotel is
+   Sofitel, Tanjong Pagar: two named spots on it are still needed (see the floor-plan test case).
 7. **A short video sweep across a sign** (5-10 s), for when video capture is built.
 8. **Station plans: where the exits are.** For Bishan and Marina Bay, note which mark on the plan is which exit, and stand at
    two of them with the app. For Marina Bay this is the only way to place it.
@@ -251,6 +252,11 @@ this floor really differs from the outline (a recess on the west side, a longer 
 stretch and skew is now allowed, since plans are rarely photographed dead square. Whether the dot is
 right inside the building still needs someone standing there. "Funan Mall" finds nothing on
 OpenStreetMap, so a search that fails is retried without "mall", "centre" and the like.
+
+Second building (28 Dec 2026): the hotel plan is **Sofitel Singapore City Centre**, inside Guoco Tower. OpenStreetMap has the hotel
+only as a point, so searching its name gives no outline; "Guoco Tower" gives two. The plan fits the long shopping podium
+(91%), not the office tower (57%). But the podium is nearly a plain rectangle, so the plan fits almost equally well turned end for end
+(90%), and the slanted end of the plan is not in the outline. Two spots marked on site would settle it.
 
 Lighting on dark boards (27 Dec 2026): correcting the negative and turning it back works in
 principle and is built, with a prompt. On the mall photo it darkens the board overall (block
