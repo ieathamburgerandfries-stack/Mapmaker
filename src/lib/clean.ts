@@ -109,7 +109,7 @@ function shrink(r: Raster, edge: number): { small: Raster; k: number } {
 }
 
 /** The reflection's strength at every pixel of a small copy, and the level the bare paper has there, per channel. */
-function measureLight(r: Raster, matte = false): { over: Float32Array; paper: Float32Array[] } {
+function measureLight(r: Raster, matte = false, pale = false): { over: Float32Array; paper: Float32Array[] } {
   const { w, h, data } = r, n = w * h;
   const lum = new Float32Array(n), sat = new Float32Array(n);
   for (let p = 0, i = 0; p < n; p++, i += 4) {
@@ -146,6 +146,8 @@ function measureLight(r: Raster, matte = false): { over: Float32Array; paper: Fl
   for (let p = 0; p < n; p++) if (neutral[p] && lum[p] > 0.86 * bareAt[p]) isPaper[p] = 1;
   // Bare paper is the darker part of it: the rest has light on top.
   const paper = [0, 1, 2].map((c) => spread(percentileGrid(w, h, 14, 0.25, (p) => (isPaper[p] ? data[p * 4 + c] : -1)), w, h)), [P0, P1, P2] = paper;
+  // A pale wash that fills a whole cell is not the paper there: paper has the same tint all over the board, give or take the light.
+  if (pale) for (let p = 0; p < n; p++) { const a = P1[p] * tint[0], b = P1[p] * tint[1]; P0[p] = Math.min(1.04 * a, Math.max(0.96 * a, P0[p])); P2[p] = Math.min(1.04 * b, Math.max(0.96 * b, P2[p])); }
 
   if (matte) return { over: new Float32Array(n), paper };
 
@@ -331,9 +333,9 @@ export type CleanOptions = { /** A white-on-black board. Found by looking, if no
  * is not a line, turns pure white.
  */
 export function cleaner(r: Raster, opts: CleanOptions = {}): { strip: (y0: number, y1: number, out: Uint8ClampedArray, at: number) => void } {
-  const { small, k } = shrink(r, WORK), { over, paper } = measureLight(small, opts.matte), { w, h } = small, src = r.data, W = r.w;
+  const { small, k } = shrink(r, WORK), { over, paper } = measureLight(small, opts.matte, opts.pale), { w, h } = small, src = r.data, W = r.w;
   const [K0, K1, K2] = paper.map((v) => v.map((q) => 262 / Math.max(40, q)));
-  const f = Math.max(1, Math.max(r.w, r.h) / LINES), lw = Math.floor(r.w / f), lh = Math.floor(r.h / f), level = new Float32Array(lw * lh), colour = new Float32Array(lw * lh), step = Math.max(1, Math.round(f));
+  const f = Math.max(1, Math.max(r.w, r.h) / LINES), lw = Math.floor(r.w / f), lh = Math.floor(r.h / f), level = new Float32Array(lw * lh), colour = new Float32Array(lw * lh), dark = opts.pale ? [0, 1, 2, 3].map(() => new Float32Array(lw * lh)) : null, step = Math.max(1, Math.round(f));
   for (let y = 0, p = 0; y < lh; y++) {
     const Y = Math.min(r.h - step, Math.floor(y * f)), sy = Math.min(h - 1, Math.floor((Y + 0.5) / k)) * w;
     for (let x = 0; x < lw; x++, p++) {
@@ -345,7 +347,14 @@ export function cleaner(r: Raster, opts: CleanOptions = {}): { strip: (y0: numbe
       level[p] = low > 255 ? 255 : low < 0 ? 0 : low;
       const high = Math.max(v0, v1, v2) - low;
       if (high > 90) colour[p] = high;
+      if (dark && high + low < 125) { dark[0][p] = 1; dark[1][p] = v0; dark[2][p] = v1; dark[3][p] = v2; }
     }
+  }
+  // Black or a dark green? One pixel cannot say, a photo's colours being so noisy; the dark ones around it together can.
+  const black = dark && new Uint8Array(lw * lh);
+  if (dark && black) {
+    const [n, a, b, c] = dark.map((v) => blur(v, lw, lh, 5));
+    for (let p = 0; p < black.length; p++) if (n[p] > 0.01) { const m = 1 / n[p], hi = Math.max(a[p], b[p], c[p]) * m; if (hi - Math.min(a[p], b[p], c[p]) * m < 5 + 0.1 * hi) black[p] = 1; }
   }
   const lines = findLines(level, colour, lw, lh, f, opts.pale ? 1 : 4), gain = lines.gain;
   // Where each column falls in the small copies.
@@ -361,14 +370,18 @@ export function cleaner(r: Raster, opts: CleanOptions = {}): { strip: (y0: numbe
         let low = v0 < v1 ? v0 : v1; if (v2 < low) low = v2;
         out[o + 3] = 255;
         const g = gain[row + L[x]];
-        // Nearly paper is paper, unless it is part of a line.
-        if (low >= (g ? 249 : 240)) { out[o] = out[o + 1] = out[o + 2] = 255; continue; }
         let high = v0 > v1 ? v0 : v1; if (v2 > high) high = v2;
+        // On a map in colours, a pale wash (a beach, a neighbouring park) means something: only what has no colour is paper.
+        const wash = opts.pale && high - low > 13;
+        // Nearly paper is paper, unless it is part of a line.
+        if (low >= (g || wash ? 249 : 240)) { out[o] = out[o + 1] = out[o + 2] = 255; continue; }
+        // And only what is black already is printed black; browns, dark greens and greys stay what they are.
+        if (black && high < 125 && high - low < 40 && black[row + L[x]]) { const d = high <= 85 ? 0 : (high - 85) / 40; out[o] = v0 * d; out[o + 1] = v1 * d; out[o + 2] = v2 * d; continue; }
         // On a dull background (metal, grey card) a coloured ink can be brighter than the "paper" in its own colour. Cut off
         // at white it would change hue, red to pink, so the whole colour comes down together.
         if (high > 255 && low < 200) { const d = 255 / high; v0 *= d; v1 *= d; v2 *= d; }
         if (g > 1) { v0 = 255 - (255 - v0) * g; v1 = 255 - (255 - v1) * g; v2 = 255 - (255 - v2) * g; }
-        else if (!g && low > 226) { const t = (low - 226) / 14; if (v0 < 255) v0 += (255 - v0) * t; if (v1 < 255) v1 += (255 - v1) * t; if (v2 < 255) v2 += (255 - v2) * t; }
+        else if (!g && !wash && low > 226) { const t = (low - 226) / 14; if (v0 < 255) v0 += (255 - v0) * t; if (v1 < 255) v1 += (255 - v1) * t; if (v2 < 255) v2 += (255 - v2) * t; }
         out[o] = v0; out[o + 1] = v1; out[o + 2] = v2;
       }
     }

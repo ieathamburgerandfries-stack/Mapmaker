@@ -70,6 +70,10 @@ export type MapDoc = {
   base?: { image: string; width: number; height: number; flat?: boolean };
   /** The board does not shine: no reflections are looked for. */
   matte?: boolean;
+  /** A floor plan kept with everything printed on it; otherwise it is drawn anew, walls and lettering in black on white. */
+  full?: boolean;
+  /** Where "You are here" pointed on the plan, in picture pixels. */
+  here?: Px;
   /** Corners of the board on the photo, if placed by hand. */
   corners?: { quad: Px[]; openBottom?: boolean };
   /** Its final picture is still being drawn. */

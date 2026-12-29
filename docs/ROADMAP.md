@@ -5,11 +5,11 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (136 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (142 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: six numbered steps, any of which can be redone from a dropdown, ending in a Finish screen. Using a map is separate.
-  Outdoor or Indoor is asked first. Outdoor finds the roads and lines them up with real ones; Indoor finds walls and fits the plan to
+  Outdoor or Indoor is asked first. Outdoor slides the drawn roads over real ones; Indoor finds walls and fits the plan to
   its building. Paths are optional. Many pictures can be added at once. See "Making a map in steps" below.
 - **Pictures**: guided capture, floor plans straightened by themselves, signs by the board's corners (placed under a magnifying glass,
   with slow movement geared down; the bottom may be cut off), reflections out and paper to pure white from one photo or several,
@@ -17,7 +17,7 @@ with simulated GPS:
 - **PDF** out and back in.
 - **Placing**: "You are here" finder, pins, north + scale + one pin, automatic alignment
   (OpenStreetMap or NParks), building fit by location or name, cross-check against real paths.
-- **Roads as free pins** and **stations with several floors**: see the two sections below.
+- **Placing by roads, with no pin**, and **stations with several floors**: see the two sections below.
 - **Levels of detail**: maps of one place find each other. See "Maps inside maps" below.
 - **Zooming**: double tap, pinch, +/-, and Fit; finished maps keep up to 4096 px.
 - **Using**: smoothed position, snap to paths, facing direction, routing and progress.
@@ -175,7 +175,34 @@ from the signs measured so far, and pin errors per axis of 3.3 m (open sky), 7 m
 
 These are errors in placing the map. The phone's own position error comes on top.
 
-## Roads as free pins
+## Placing a sign by its roads alone
+
+Built 29 Dec 2026 (`roadslide.ts`), the outdoor twin of the shape search for buildings. A sign leaves many streets out, so what is *drawn* is the kernel: at 30 sizes
+and 108 turns it is slid over the real streets round the phone, and scored by how many drawn roads have a real one under them running the same way. The
+best five are then let tilt, as a photo at an angle does, and each part of the sign may shift a little by itself.
+
+| Test (every OpenStreetMap street within 4.5 km) | Result |
+| --- | --- |
+| Three photos of the Ang Mo Kio Ave 5 sign: straightened, cropped at a slant, and as taken with trees above it. Position right or 100-200 m off | All 15 runs placed |
+| Against 39 junctions read off the straightened one | typically 15-17 m off, about 65 m at worst (south-east corner) |
+| Six pictures of five signs at 87 random places 3.5 km or more away | none placed |
+| Lower Seletar (weathered), MacRitchie (trails, few roads), Central Urban Loop (parks and a few expressways) | turned down: a pin is still needed |
+
+Accepted when 72% of the drawn roads lie on real ones and no other place comes close. Right placings reached 75-87%, wrong ones 67% at most. **All right
+ones are of one sign**, so the limit needs more signs to be trusted. One wrong place did pass at first, by squeezing the whole sign onto a single road; that is now ruled out.
+
+**Correction.** The results in the next two sections were measured against about 40 streets picked by hand, not every street. With all streets the
+junction matching from one pin found nothing on this same sign. It is kept as a second try, after the sliding, and for two pins or more. *Straighten by the
+roads* rests on it and has not been tested again with all streets: expect less of it than the table says.
+
+If the main OpenStreetMap server does not answer, a second public one is asked. Time in the phone's JavaScript engine on a computer: about 50 s, in the background.
+
+Next:
+- More signs with streets on them, to test the limit.
+- Trails, park connectors and water as well as roads, for signs like MacRitchie.
+- The last 65 m in the corner of a hand-drawn sign.
+
+## Roads from a pin
 
 Built 28 Dec 2026 (`junctions.ts`). From one rough pin, usually "You are here", the app fetches the real roads, tries every
 direction and scale, matches road junctions one by one, throws out those that disagree, and corrects the
@@ -255,7 +282,7 @@ Built 28 Dec 2026, after the cleaning turned out too strong in use: thin walls a
 plan is whitened by where it is, not by how pale it is. On park signs, lines are kept but not darkened, since roads there are pale on purpose.
 The error against the official MacRitchie print is unchanged (13.4), and a residential plan whose walls had vanished has them all back.
 
-**One switch.** Shade, colour and straightening always run. *Background is matte* skips the search for reflections.
+**Two switches.** *Walls and lettering only* is described below. Shade, colour and straightening always run. *Background is matte* skips the search for reflections.
 
 **Legend.** Recognised by its rows of letters, set apart, shown under the map and in the PDF. Right on every floor plan tried that has one, but on a photo of Junction 8 from
 further away the list stays on the map and has to be marked by hand. Screws beside a legend can come along with it.
@@ -279,6 +306,29 @@ Joined close-ups stop at 3200 px, several photos combined at 2.6 megapixels.
 Next:
 - Join and combine at full resolution.
 - Try the timings on a phone. In the phone's JavaScript engine on a computer: 8 s to look, 11 s to draw, for 12 megapixels.
+
+## Floor plans in pure black and white
+
+Built 29 Dec 2026 (`walls.ts`). The picture is no longer whitened but redrawn: walls are found, straightened and drawn as solid strokes, the outer wall is closed all
+round, lettering is drawn in pure black whatever its colour, and everything else is pure white. The legend keeps its colours. In the finished picture and in the PDF there are exactly two colours.
+
+| Plan | Long lines of the photo kept | Then placed by its shape |
+| --- | --- | --- |
+| Residential plan | 99% | 97% agreement, 12 of 12 varied runs right |
+| Sofitel | 89% | 90%, 10 of 12, never said to be sure |
+| Junction 8 | 81% | 98%, 12 of 12 |
+| Funan | 73% | 96%, 12 of 12 |
+| Marina Bay concourse | 56% | not placed by outline |
+
+What is dropped is nearly all stairs, escalators, lifts and symbols. The switch *Walls and lettering only* brings them back.
+
+Known limits:
+- Crowded corners (toilets, service rooms) are approximate: short walls can be lost or joined.
+- Very small print on a low-resolution photo stays smeared: it is blacker, not sharper.
+- Stairs and lifts are gone from the picture, so tapping a lift to join floors is easier with the switch off.
+
+**Park maps** are not redrawn. Only what is uncoloured and nearly white becomes white, and only what is uncoloured and nearly black becomes black. Pale washes, which used to be
+whitened, now stay. The error against the official MacRitchie print is unchanged (13.5).
 
 ## OneMap for Singapore
 
@@ -322,8 +372,8 @@ What still needs a person:
 - **Underground stations** are not placed by outline.
 - Other floors are laid on the walls of the floor that is placed. Tried only with two photos of the same plan.
 
-Outdoors, "You are here" on the sign and the phone's position now make the first pin without a tap; if the roads then disagree, the pin is dropped and it asks. The label is
-found on 25 of 41 signs. For the rest, sliding a sign over the roads without any pin is the next step; it is much slower, as signs cover kilometres.
+Outdoors, signs are placed by their roads (see "Placing a sign by its roads alone"). Where that finds nothing, "You are here" on the sign and the phone's position make the first
+pin; the label is found on 25 of 41 signs.
 
 Time in the phone's JavaScript engine on a computer: about 14 s, in the background. Not tried on a phone.
 

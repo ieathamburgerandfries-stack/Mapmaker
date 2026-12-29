@@ -1,6 +1,6 @@
 import { fromLocal, haversine, toLocal } from './geo';
 import { fitGeoRef, geoToPx, GeoRef, pxToGeo } from './georef';
-import { APP_NAME, OVERPASS_URL } from './osm';
+import { APP_NAME, overpass } from './osm';
 import type { ControlPoint, LatLng, Px } from './types';
 
 /**
@@ -46,13 +46,7 @@ export function pickBuilding(list: Building[], at: LatLng): Building | null {
 
 /** Everything built around a spot. */
 export async function fetchBuildings(at: LatLng, radius = 150): Promise<Building[]> {
-  const res = await fetch(OVERPASS_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'User-Agent': APP_NAME },
-    body: 'data=' + encodeURIComponent(overpassBuildings(at, radius)),
-  });
-  if (!res.ok) throw new Error(`OpenStreetMap server replied ${res.status}. Try again in a minute.`);
-  return parseBuildings(await res.json());
+  return parseBuildings(await overpass(overpassBuildings(at, radius)));
 }
 export const fetchBuilding = async (at: LatLng): Promise<Building | null> => pickBuilding(await fetchBuildings(at), at);
 

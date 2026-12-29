@@ -3,8 +3,10 @@ import { useSyncExternalStore } from 'react';
 import { breathe, loadPixels, photoReader, savePixels, savePng, showPixels } from './imageio';
 import { fetchBuildings } from './lib/footprint';
 import type { Parts } from './lib/plan';
-import { drawIt, Look, lookAt, Settings } from './lib/prepare';
+import { drawIt, Look, lookAt, preview, Settings } from './lib/prepare';
 import { buildingOutline, findYouAreHere, lightLines } from './lib/raster';
+import { fetchRoads } from './lib/osm';
+import { OnStreets, placeByStreets } from './lib/roadslide';
 import { Placement, placeByShape } from './lib/slide';
 import type { LatLng, MapDoc, Px } from './lib/types';
 import { current, fileUri, imageUri, newId, setPicture, updateMap } from './store';
@@ -15,6 +17,7 @@ import { current, fileUri, imageUri, newId, setPicture, updateMap } from './stor
  */
 export type Job = {
   phase: 'looking' | 'ready' | 'drawing' | 'done' | 'failed';
+  /** The picture shown is being drawn anew in black and white. */ painting?: boolean;
   /** 0..1, while busy. */ share: number;
   look?: Look; /** The first look, to show. */ uri?: string;
   error?: string;
@@ -35,12 +38,12 @@ export const useJob = (id: string) => useSyncExternalStore((l) => (listeners.add
 
 const mapOf = (id: string) => current().maps.find((m) => m.id === id);
 /** Everything measured on the old picture means nothing on a new one. */
-export const fresh = (m: MapDoc): MapDoc => ({ ...m, controlPoints: [], roads: undefined, outline: undefined, nodes: [], edges: [], routes: undefined, north: undefined, metersPerPx: undefined, osm: undefined, outlineBy: undefined, sheet: undefined });
+export const fresh = (m: MapDoc): MapDoc => ({ ...m, controlPoints: [], roads: undefined, outline: undefined, nodes: [], edges: [], routes: undefined, north: undefined, metersPerPx: undefined, osm: undefined, outlineBy: undefined, sheet: undefined, here: undefined });
 
 /** The photo a map is made from. */
 export const photoOf = (m: MapDoc) => m.base ?? m.source ?? { image: m.image, width: m.width, height: m.height };
 export const readerOf = (m: MapDoc) => { const p = photoOf(m); return photoReader(fileUri(p.image), p.width, p.height); };
-const settingsOf = (m: MapDoc): Settings => { const p = photoOf(m); return { width: p.width, height: p.height, lens: m.source?.lens, indoor: m.kind === 'floorplan', corners: m.corners, flat: m.base?.flat, matte: m.matte }; };
+const settingsOf = (m: MapDoc): Settings => { const p = photoOf(m); return { width: p.width, height: p.height, lens: m.source?.lens, indoor: m.kind === 'floorplan', corners: m.corners, flat: m.base?.flat, matte: m.matte, full: m.full }; };
 
 async function next() {
   if (running) return;
@@ -73,6 +76,7 @@ export function look(id: string, first = true) {
       const l = await lookAt(readerOf(m), settingsOf(m), breathe), uri = await showPixels(l.clean, newId());
       if (turn.get(id) !== me) return; // asked again meanwhile, with other settings
       say(id, { phase: 'ready', look: l, uri });
+      paint(id);
       if (jobs.get(id)?.go) draw(id);
     } catch (e) {
       if (turn.get(id) === me) say(id, { phase: 'failed', at: 'look', error: String((e as Error)?.message ?? e) });
@@ -83,7 +87,25 @@ export function look(id: string, first = true) {
 /** What belongs to the map, to the legend, or to neither, as changed by the user. */
 export function setParts(id: string, parts: Parts) {
   const l = jobs.get(id)?.look;
-  if (l) say(id, { look: { ...l, parts }, phase: 'ready' });
+  if (l) { say(id, { look: { ...l, parts }, phase: 'ready' }); paint(id); }
+}
+
+/** Everything that is printed on a floor plan, or its walls and lettering only. */
+export function setFull(id: string, full: boolean) {
+  updateMap(id, (m) => ({ ...m, full: full || undefined }));
+  const l = jobs.get(id)?.look;
+  if (l) { say(id, { look: { ...l, settings: { ...l.settings, full } }, phase: 'ready' }); paint(id); }
+}
+
+/** Shows the first look the way the final picture will be. */
+function paint(id: string) {
+  const l = jobs.get(id)?.look;
+  if (!l?.settings.indoor || jobs.get(id)?.go) return;
+  say(id, { painting: true });
+  add(id, async () => {
+    if (jobs.get(id)?.look !== l) return; // changed again meanwhile
+    try { const uri = await showPixels(preview(l), newId()); if (jobs.get(id)?.look === l) say(id, { uri, painting: false }); } catch { say(id, { painting: false }); }
+  }, true);
 }
 
 /** Agreed: draws the final picture. If the first look is not there yet, as soon as it is. */
@@ -100,11 +122,12 @@ export function draw(id: string) {
       const d = await drawIt(readerOf(m), l, breathe, (share) => say(id, { share })), image = await savePng(d.map.png, newId()), plain = await savePixels(d.plain, newId(), 90);
       const legend = d.legend ? { image: await savePng(d.legend.png, newId()), width: d.legend.w, height: d.legend.h } : undefined;
       if (!mapOf(id) || turn.get(id) !== me) return;
-      setPicture(id, { image, width: d.map.w, height: d.map.h, plain, legend }, (x) => ({ ...fresh(x), due: undefined }));
+      setPicture(id, { image, width: d.map.w, height: d.map.h, plain, legend }, (x) => ({ ...fresh(x), due: undefined, here: d.here }));
       say(id, { phase: 'done', share: 1 });
       const now = mapOf(id);
       // Where it belongs can be looked up while the name is being typed.
       if (now?.kind === 'floorplan' && now.takenAt) void seek(now, now.takenAt, PHOTO_REACH).catch(() => {});
+      else if (now?.takenAt) void seekRoads(now, now.takenAt).catch(() => {});
     } catch (e) {
       if (turn.get(id) === me) say(id, { phase: 'failed', at: 'draw', error: String((e as Error)?.message ?? e) });
     }
@@ -133,10 +156,30 @@ export function seek(m: MapDoc, at: LatLng, reach: number): Promise<Sought> {
     await breathe();
     const found = buildingOutline(lightLines(raster));
     if (!found) return { outline: null, places: [] };
-    const outline = found.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale })), mark = m.takenAt ? findYouAreHere(raster) : null;
-    return { outline, places: await placeByShape(outline, m.width, m.height, at, reach, { here: mark ? { x: mark.tip.x * scale, y: mark.tip.y * scale } : undefined, pause: breathe, buildings: fetchBuildings }) };
+    const outline = found.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale })), mark = m.takenAt && !m.here ? findYouAreHere(raster) : null;
+    return { outline, places: await placeByShape(outline, m.width, m.height, at, reach, { here: (m.takenAt && m.here) || (mark ? { x: mark.tip.x * scale, y: mark.tip.y * scale } : undefined), pause: breathe, buildings: fetchBuildings }) };
   })();
   sought = { key, done };
   done.catch(() => { if (sought?.key === key) sought = null; });
+  return done;
+}
+
+export type OnRoads = { /** Null: the drawn roads lie nowhere beyond doubt. */ fit: OnStreets | null; lines: LatLng[][] };
+let sign: { key: string; done: Promise<OnRoads>; heard: Set<(share: number) => void> } | null = null;
+
+/** Slides a park sign's roads over the real ones round a position on it. Asked twice for the same, it is worked out once. */
+export function seekRoads(m: MapDoc, at: LatLng, note?: (share: number) => void): Promise<OnRoads> {
+  // A step to the side makes no difference to a sign several kilometres across.
+  const key = [m.id, m.image, at.lat.toFixed(3), at.lng.toFixed(3), m.north?.toFixed(2)].join();
+  if (sign?.key === key) { if (note) sign.heard.add(note); return sign.done; }
+  const heard = new Set<(share: number) => void>(note ? [note] : []);
+  const done = (async (): Promise<OnRoads> => {
+    // Roads show best before the paper was made white.
+    const [{ raster, scale }, lines] = await Promise.all([loadPixels(fileUri(m.plain ?? m.image), m.width, m.height, 1000), fetchRoads(at, 4500)]);
+    await breathe();
+    return { lines, fit: await placeByStreets(raster, scale, lines, at, { north: m.north === undefined ? undefined : m.north + Math.PI / 2, pause: breathe, note: (v) => heard.forEach((h) => h(v)) }) };
+  })();
+  sign = { key, done, heard };
+  done.catch(() => { if (sign?.key === key) sign = null; });
   return done;
 }

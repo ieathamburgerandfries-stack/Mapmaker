@@ -40,7 +40,7 @@ import { findRoute, Route, snapToNetwork } from '../lib/routing';
 import type { ControlPoint, LatLng, MapDoc, Px } from '../lib/types';
 import { fileUri, imageUri, newId, setPicture, updateMap, useMaps } from '../store';
 import { Button, colors, confirm, notify } from '../ui';
-import { PHOTO_REACH, seek } from '../work';
+import { PHOTO_REACH, seek, seekRoads } from '../work';
 
 type Mode = 'navigate' | 'calibrate' | 'paths';
 
@@ -505,10 +505,26 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     }
   }
 
-  /** A new sign: its "You are here" gives a pin for free, and from that one pin the roads do the rest. */
+  /** Where the sign's own roads put it, going only by roughly where it stands. Shows the placement, if one is beyond doubt. */
+  async function onStreets(at: LatLng, pins: ControlPoint[]): Promise<boolean> {
+    const say = (v: number) => setBusy(`Sliding its roads over the real ones… ${Math.round(v * 100)}%`);
+    setBusy('Fetching roads from OpenStreetMap…');
+    try {
+      const { fit, lines } = await seekRoads(map, at, say);
+      // Pins put down by hand know better.
+      if (!fit || pins.some((p) => { const q = geoToPx(fit.ref, p.geo); return Math.hypot(q.x - p.px.x, q.y - p.px.y) > 0.12 * diag; })) return false;
+      setPending(null);
+      setCandidate({ alignment: { controlPoints: pins, ref: fit.ref, match: fit.match, meanError: 0 }, osm: lines, credit: OSM_CREDIT, roads: { ...fit, ties: [] } });
+      return true;
+    } catch { return false; /* no connection: said by whatever is tried next */ } finally { setBusy(null); }
+  }
+
+  /** A new sign: its roads are slid over the real ones round the phone. Failing that, its "You are here" gives a pin to go by. */
   async function placeNew() {
     setTrouble(null);
-    if (!map.takenAt) { setBusy('Waiting for GPS…'); await position(); }
+    if (!map.takenAt) setBusy('Waiting for GPS…');
+    const here = await position();
+    if (here && (await onStreets(here.at, map.controlPoints))) return;
     const pin = await findMarker(true);
     if (!pin || (await alignRoads([pin])) || map.takenAt) return;
     // Only a guess that the photo was taken here just now, and the roads say otherwise: ask.
@@ -584,6 +600,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   async function alignRoads(pins = map.controlPoints, harder = false) {
     if (!pins.length) return;
     setTrouble(null);
+    if (!harder && (await onStreets(pins[0].geo, pins))) return true;
     setBusy('Fetching roads from OpenStreetMap…');
     try {
       const known = savedRef ?? fitGeoRef(pins, hints);
@@ -887,7 +904,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         {candidate.osm[0] === bfit.ring
           ? `${bfit.found === 'sure' && !bfit.at ? 'Placed by itself' : bfit.name ?? (bfit.found ? 'Is it this one?' : 'This building')} · outlines agree ${Math.round(candidate.alignment.match * 100)}%`
           : candidate.roads
-            ? candidate.roads.ties.length ? `Placed by ${candidate.roads.ties.length} road junctions` : 'Placed by its roads'
+            ? candidate.roads.ties.length ? `Placed by ${candidate.roads.ties.length} road junctions` : `Placed by its roads · ${Math.round(candidate.roads.match * 100)}% lie on real ones`
             : `Proposed alignment · ${Math.round(candidate.alignment.match * 100)}% of walkways match`}
       </Text>
       <Text style={s.hint}>
@@ -1061,7 +1078,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             : floors.length > 1
             ? 'For a station, tap two exits on this plan and pick them by name: far apart is best. The other floors follow. For an ordinary building, fit the plan to its outline instead.'
             : 'It is placed by its shape, from where the photo was taken or where you are now. If that finds nothing, search for the building by name, or tap two spots on the plan you can find in real life and stand on each.'
-          : 'On a sign, start with the "You are here" marker. Otherwise tap a spot you can find in real life. Two pins far apart are enough; four or more, spread out, correct a distorted drawing.'}
+          : 'A sign is placed by its roads, from where the photo was taken or where you are now. If that finds nothing, start with the "You are here" marker, or tap a spot you can find in real life. Two pins far apart are enough; four or more, spread out, correct a distorted drawing.'}
         {georef && map.controlPoints.length > 1 && spread < 50 ? ` Your pins are only ${Math.round(spread)} m apart: spread them out for a steadier fit.` : ''}
       </Text>
       {!byHand && !!georef && !busy && <Button label="Improve it, or place it again" style={{ marginTop: 8 }} onPress={() => setByHand(true)} />}
@@ -1078,7 +1095,10 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
           )}
         </>
       ) : (
-        <Button label={'Find "You are here"'} kind={georef ? 'plain' : 'primary'} style={{ marginTop: 8 }} disabled={!!busy} onPress={() => findMarker()} />
+        <View style={[s.grow, { marginTop: 8 }]}>
+          {!map.controlPoints.length && <Button label="Match its roads here" kind={georef ? 'plain' : 'primary'} style={s.wide} disabled={!!busy} onPress={() => void placeNew()} />}
+          <Button label={'Find "You are here"'} style={s.wide} disabled={!!busy} onPress={() => findMarker()} />
+        </View>
       )}
       {map.controlPoints.length > 0 && (
         <View style={[s.row, { flexWrap: 'wrap', marginTop: 8 }]}>
@@ -1102,7 +1122,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       {!indoor && map.roads && (
         <View style={[s.row, { marginTop: 8 }]}>
           <Pressable style={s.chip} onPress={() => edit((m) => ({ ...m, roads: undefined }))}>
-            <Text style={s.chipText}>{map.roads.pins.length >= 6 ? `${map.roads.pins.length} road junctions` : 'Placed by roads'}  ✕</Text>
+            <Text style={s.chipText}>Placed by its roads  ✕</Text>
           </Pressable>
         </View>
       )}

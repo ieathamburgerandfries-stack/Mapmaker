@@ -1,0 +1,299 @@
+import { fitGeoRef, GeoRef, withTies } from './georef';
+import { applyH, H, homography, isConvexQuad } from './homography';
+import type { Raster } from './raster';
+import type { ControlPoint, LatLng, Px } from './types';
+
+/**
+ * Placing a park sign by its roads, with nothing pinned. What is DRAWN is the kernel, slid over the real network: at every
+ * turn and size, with the phone's own spot anywhere on the sign. A sign leaves many streets out, so "is every real street
+ * drawn here?" is the wrong question; "is there a real street under every drawn one, running the same way?" is the right one.
+ */
+export type Stroke = { x: number; y: number; /** Which way it runs, 0..pi. */ a: number };
+
+/**
+ * Spots along the drawn roads, evenly spread, with the way the road runs there: any band darker than what lies on both sides
+ * of it, grey or in a route's colour, but not blue (water), not lettering. Blots (trees, icons) run no way at all and drop
+ * out, and so do the sign's own frame and a circle drawn round the map.
+ */
+export function strokesOf(r: Raster, most = 520): Stroke[] {
+  const { w, h, data } = r, n = w * h, side = Math.max(w, h), lum = new Float32Array(n), band = new Uint8Array(n), W2 = Math.max(4, Math.round(side * 0.011));
+  for (let p = 0, i = 0; p < n; p++, i += 4) lum[p] = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+  for (let y = W2; y < h - W2; y++) for (let x = W2; x < w - W2; x++) {
+    const p = y * w + x, i = p * 4, v = lum[p], a = data[i], b = data[i + 1], c = data[i + 2];
+    if (v > 238 || v < 45 || (c > a + 14 && c > b - 6)) continue;
+    // Lighter on both sides, in some direction, within the width of a road.
+    for (const [dx, dy] of [[1, 0], [0, 1], [0.7, 0.7], [0.7, -0.7]]) {
+      const q = Math.round(dy * W2) * w + Math.round(dx * W2), m = Math.min(lum[p - q], lum[p + q]);
+      if (m - v > 13) { band[p] = 1; break; }
+    }
+  }
+  const R = Math.max(6, Math.round(side * 0.012)), gap = Math.max(3, Math.round(side * 0.006)), gw = Math.ceil(w / gap), taken = new Uint8Array(gw * Math.ceil(h / gap)), out: Stroke[] = [], rim = 0.03 * side;
+  for (let y = R; y < h - R; y++) for (let x = R; x < w - R; x++) {
+    if (!band[y * w + x] || x < rim || y < rim || x > w - rim || y > h - rim) continue;
+    const c = Math.floor(y / gap) * gw + Math.floor(x / gap);
+    if (taken[c]) continue;
+    let m = 0, mx = 0, my = 0, xx = 0, xy = 0, yy = 0;
+    for (let v = -R; v <= R; v++) for (let u = -R; u <= R; u++) if (u * u + v * v <= R * R && band[(y + v) * w + x + u]) { m++; mx += u; my += v; xx += u * u; xy += u * v; yy += v * v; }
+    if (m < 1.6 * R) continue;
+    mx /= m; my /= m; xx = xx / m - mx * mx; xy = xy / m - mx * my; yy = yy / m - my * my;
+    const mid = (xx + yy) / 2, e = Math.sqrt(((xx - yy) / 2) ** 2 + xy * xy);
+    if (Math.hypot(mx, my) > 0.3 * R || e < 0.7 * mid || mid + e < 0.2 * R * R) continue;
+    taken[c] = 1;
+    const a = 0.5 * Math.atan2(2 * xy, xx - yy);
+    out.push({ x: x + mx, y: y + my, a: a < 0 ? a + Math.PI : a });
+  }
+  const mixed = out.map((p, i) => ({ p, o: (i * 0.61803398875) % 1 })).sort((p, q) => p.o - q.o).map((v) => v.p);
+  return withoutCircle(mixed, side).slice(0, most);
+}
+
+/** A circle drawn round the map is not a road: found from pairs of strokes, whose square lines meet in its middle. */
+function withoutCircle(s: Stroke[], side: number): Stroke[] {
+  let best: { x: number; y: number; r: number; n: number } | null = null;
+  const on = (c: { x: number; y: number; r: number }, p: Stroke) => { const d = Math.hypot(p.x - c.x, p.y - c.y); return Math.abs(d - c.r) < 0.012 * side && Math.abs(Math.cos(Math.atan2(p.y - c.y, p.x - c.x) - p.a)) < 0.2; };
+  for (let i = 0; i < Math.min(140, s.length); i++) for (let j = i + 1; j < Math.min(140, s.length); j++) {
+    const p = s[i], q = s[j], a = { x: -Math.sin(p.a), y: Math.cos(p.a) }, b = { x: -Math.sin(q.a), y: Math.cos(q.a) }, det = a.x * b.y - a.y * b.x;
+    if (Math.abs(det) < 0.35) continue;
+    const t = ((q.x - p.x) * b.y - (q.y - p.y) * b.x) / det, c = { x: p.x + t * a.x, y: p.y + t * a.y, r: Math.abs(t) };
+    if (c.r < 0.25 * side || c.r > 0.75 * side || Math.abs(Math.hypot(q.x - c.x, q.y - c.y) - c.r) > 0.02 * side) continue;
+    let n = 0;
+    for (let k = 0; k < s.length; k += 2) if (on(c, s[k])) n++;
+    if (!best || n > best.n) best = { ...c, n };
+  }
+  if (!best || best.n * 2 < Math.max(24, 0.07 * s.length)) return s;
+  const c = best;
+  // Inside it is the map; outside, the board.
+  return s.filter((p) => !on(c, p) && Math.hypot(p.x - c.x, p.y - c.y) < c.r * 1.01);
+}
+
+const WAYS = 12;
+const wayOf = (a: number) => ((Math.round((a / Math.PI) * WAYS) % WAYS) + WAYS) % WAYS;
+type Net = { size: number; /** Column and row of the phone; not the grid's own middle, if that was put elsewhere. */ px: number; py: number; m: Uint16Array; /** How often a spot thrown down anywhere has a road running that way. */ chance: Float64Array };
+
+/** The real roads round a spot (the phone, unless said), north up, as a grid: per cell, which ways a road runs within `R` cells. `cell` in metres. */
+function netOf(roads: Px[][], reach: number, cell: number, R: number, known: number, spot: Px = { x: 0, y: 0 }): Net {
+  const mid = Math.ceil(reach / cell) + 2, px = mid - Math.round(spot.x / cell), py = mid - Math.round(spot.y / cell), size = 2 * mid + 1, m = new Uint16Array(size * size), line = new Uint16Array(size * size);
+  for (const l of roads) for (let i = 1; i < l.length; i++) {
+    const a = l[i - 1], b = l[i], ax = a.x / cell + px, ay = a.y / cell + py, bx = b.x / cell + px, by = b.y / cell + py;
+    if (Math.max(ax, bx) < -R || Math.max(ay, by) < -R || Math.min(ax, bx) > size + R || Math.min(ay, by) > size + R) continue;
+    let t = Math.atan2(by - ay, bx - ax); if (t < 0) t += Math.PI;
+    const w = wayOf(t), bits = (1 << w) | (1 << (w + 1) % WAYS) | (1 << (w + WAYS - 1) % WAYS), n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay)));
+    for (let s = 0; s <= n; s++) { const x = Math.round(ax + ((bx - ax) * s) / n), y = Math.round(ay + ((by - ay) * s) / n); if (x >= 0 && y >= 0 && x < size && y < size) line[y * size + x] |= bits; }
+  }
+  // Wider by R on all sides: along the rows, then down the columns.
+  const tmp = new Uint16Array(line.length);
+  for (let p = 0; p < line.length; p++) { const b = line[p]; if (b) { const x = p % size, a = p - Math.min(R, x), z = p + Math.min(R, size - 1 - x); for (let q = a; q <= z; q++) tmp[q] |= b; } }
+  for (let p = 0; p < tmp.length; p++) { const b = tmp[p]; if (b) for (let q = Math.max(p % size, p - R * size); q <= p + R * size && q < m.length; q += size) m[q] |= b; }
+  const chance = new Float64Array(WAYS);
+  let n = 0;
+  // Judged where roads are known: past that the grid is empty only because nobody asked.
+  for (let p = 0; p < m.length; p += 5) { const x = p % size - px, y = (p - (p % size)) / size - py; if (Math.hypot(x, y) * cell > known) continue; n++; const b = m[p]; if (b) for (let k = 0; k < WAYS; k++) if (b & (1 << k)) chance[k]++; }
+  for (let k = 0; k < WAYS; k++) chance[k] = Math.min(0.9, chance[k] / n);
+  return { size, px, py, m, chance };
+}
+
+export type Guess = { /** Where the phone is on the sign, in field pixels. */ x: number; y: number; /** Turn from north-up to the picture. */ turn: number; /** Metres per field pixel. */ m: number; /** How far beyond chance, in standard deviations. */ z: number; /** Share of the drawn roads with a real one under them. */ share: number };
+
+/** The best few ways the drawn roads lie on the real ones. `phone` must be on the sign; `range`: metres across the sign's longer side. */
+export async function slideRoads(f: { w: number; h: number }, strokes: Stroke[], phone: LatLng, lines: LatLng[][], range: [number, number], { north, pause = async () => {}, note = () => {} }: { north?: number; pause?: () => Promise<void>; note?: (share: number) => void } = {}): Promise<Guess[]> {
+  const side = Math.max(f.w, f.h), K = side / 250, kx = 111320 * Math.cos((phone.lat * Math.PI) / 180), roads = lines.map((l) => l.map((g) => ({ x: (g.lng - phone.lng) * kx, y: -(g.lat - phone.lat) * 111320 })));
+  const known = 0.9 * Math.max(1, ...roads.map((l) => Math.min(Math.hypot(l[0].x, l[0].y), Math.hypot(l[l.length - 1].x, l[l.length - 1].y))));
+  const pts = strokes.slice(0, 180), n = pts.length, FIRST = 40, TURNS = 108, RATIO = 1.07, diag = Math.hypot(f.w, f.h);
+  if (n < 60) return [];
+  const all: Guess[] = [], steps = Math.ceil(Math.log(range[1] / range[0]) / Math.log(RATIO)), off = new Int32Array(n), bit = new Uint16Array(n), STEP = 3, gw = Math.floor(f.w / K), gh = Math.floor(f.h / K);
+  for (let q = 0; q <= steps; q++) {
+    note(q / steps); await pause();
+    const m = (range[0] * RATIO ** q) / side, net = netOf(roads, diag * m, K * m, 2, known), { size, px: mid, m: G, chance } = net;
+    for (let r = 0; r < TURNS; r++) {
+      const turn = (r * 2 * Math.PI) / TURNS;
+      if (north !== undefined && Math.cos(turn - north) < 0.97) continue;
+      if (r % 5 === 4) await pause();
+      // From the picture back to north-up.
+      const c = Math.cos(-turn), s = Math.sin(-turn);
+      let e = 0, v = 0, e1 = 0, v1 = 0;
+      for (let i = 0; i < n; i++) {
+        const p = pts[i], X = p.x / K, Y = p.y / K, w = wayOf(((p.a - turn) % Math.PI + Math.PI) % Math.PI);
+        off[i] = Math.round(s * X + c * Y) * size + Math.round(c * X - s * Y); bit[i] = 1 << w;
+        e += chance[w]; v += chance[w] * (1 - chance[w]);
+        if (i === FIRST - 1) { e1 = e; v1 = v; }
+      }
+      const need1 = Math.max(0.3 * FIRST, e1 + 2 * Math.sqrt(v1)), sd = Math.sqrt(v) || 1;
+      let a: Guess | null = null, b: Guess | null = null;
+      for (let y = 1; y < gh; y += STEP) for (let x = 1; x < gw; x += STEP) {
+        const at = (mid - Math.round(s * x + c * y)) * size + mid - Math.round(c * x - s * y);
+        let t = 0, i = 0;
+        for (; i < FIRST; i++) if (G[at + off[i]] & bit[i]) t++;
+        if (t < need1) continue;
+        for (; i < n; i++) if (G[at + off[i]] & bit[i]) t++;
+        const z = (t - e) / sd;
+        if (b && z <= b.z) continue;
+        const g = { x: x * K, y: y * K, turn, m, z, share: t / n };
+        if (!a || Math.hypot(a.x - g.x, a.y - g.y) < 0.08 * side) { if (!a || z > a.z) a = g; } else if (z > a.z) { b = a; a = g; } else b = g;
+      }
+      if (a) all.push(a);
+      if (b) all.push(b);
+    }
+  }
+  all.sort((p, q) => q.z - p.z);
+  const picked: Guess[] = [];
+  for (const g of all) { if (picked.length >= 12) break; if (!picked.some((o) => alike(o, g, side, 1))) picked.push(g); }
+  // Finer: with all strokes, and the closer the better.
+  const out: Guess[] = [], some = strokes.slice(0, 260);
+  for (const g of picked) {
+    await pause();
+    const cell = (K / 2) * g.m, middle = applyH(asH(g), { x: f.w / 2, y: f.h / 2 }), nets = [1, 3, 6].map((R) => netOf(roads, 0.6 * diag * g.m, cell, R, known, middle));
+    const value = (o: Guess, tell = false) => {
+      const c = Math.cos(-o.turn), s = Math.sin(-o.turn), k = o.m / cell;
+      let z = 0, share = 0;
+      nets.forEach((net, j) => {
+        let t = 0, e = 0, v = 0;
+        for (const p of some) { const w = wayOf(((p.a - o.turn) % Math.PI + Math.PI) % Math.PI), X = (p.x - o.x) * k, Y = (p.y - o.y) * k, u = net.px + Math.round(c * X - s * Y), y = net.py + Math.round(s * X + c * Y); if (u >= 0 && y >= 0 && u < net.size && y < net.size && net.m[y * net.size + u] & (1 << w)) t++; e += net.chance[w]; v += net.chance[w] * (1 - net.chance[w]); }
+        z += (t - e) / Math.sqrt(v || 1) / 3;
+        if (j === 1) share = t / some.length;
+      });
+      if (tell) o.share = share;
+      return z;
+    };
+    const b = { ...g }; b.z = value(b);
+    for (let q = 1; q > 0.1;) {
+      let better = false;
+      await pause();
+      for (const u of [{ turn: b.turn + 0.03 * q }, { turn: b.turn - 0.03 * q }, { m: b.m * (1 + 0.03 * q) }, { m: b.m / (1 + 0.03 * q) }, { x: b.x + 0.012 * side * q }, { x: b.x - 0.012 * side * q }, { y: b.y + 0.012 * side * q }, { y: b.y - 0.012 * side * q }]) { const o = { ...b, ...u }; o.z = value(o); if (o.z > b.z + 1e-6) { Object.assign(b, o); better = true; } }
+      if (!better) q /= 2;
+    }
+    value(b, true);
+    const i = out.findIndex((o) => alike(o, b, side, 1));
+    if (i < 0) out.push(b); else if (b.z > out[i].z) out[i] = b;
+  }
+  return out.sort((p, q) => q.z - p.z);
+}
+const alike = (a: Guess, b: Guess, side: number, k: number) => Math.abs(Math.log(a.m / b.m)) < 0.07 * k && Math.cos(a.turn - b.turn) > 0.99 && Math.hypot(a.x - b.x, a.y - b.y) < 0.05 * side * k;
+
+/** Three pins that say the same as a guess. */
+export function pinsOf(g: Guess, phone: LatLng, w: number, h: number, scale: number): ControlPoint[] {
+  return [[0.1, 0.1], [0.9, 0.15], [0.5, 0.9]].map(([u, v], i) => ({ id: `auto${i}`, px: { x: u * w * scale, y: v * h * scale }, geo: onGround(asH(g), phone, u * w, v * h) }));
+}
+/** Picture to metres east and south of the phone. */
+const asH = (g: Guess): H => { const c = g.m * Math.cos(-g.turn), s = g.m * Math.sin(-g.turn); return [c, -s, -c * g.x + s * g.y, s, c, -s * g.x - c * g.y, 0, 0, 1]; };
+const onGround = (H_: H, phone: LatLng, x: number, y: number): LatLng => { const q = applyH(H_, { x, y }); return { lat: phone.lat - q.y / 111320, lng: phone.lng + q.x / (111320 * Math.cos((phone.lat * Math.PI) / 180)) }; };
+
+/** The view that takes many points to many others as nearly as possible. */
+function fitMany(t: { from: Px; to: Px }[]): H | null {
+  const k = 1 / Math.max(1, ...t.map((v) => Math.hypot(v.to.x, v.to.y))), f = 1 / Math.max(1, ...t.map((v) => Math.hypot(v.from.x, v.from.y))), A = Array.from({ length: 8 }, () => new Float64Array(9));
+  for (const { from, to } of t) {
+    const x = from.x * f, y = from.y * f, u = to.x * k, v = to.y * k;
+    for (const [row, r] of [[[x, y, 1, 0, 0, 0, -x * u, -y * u], u], [[0, 0, 0, x, y, 1, -x * v, -y * v], v]] as [number[], number][]) for (let i = 0; i < 8; i++) { for (let j = 0; j < 8; j++) A[i][j] += row[i] * row[j]; A[i][8] += row[i] * r; }
+  }
+  for (let i = 6; i < 8; i++) A[i][i] += 0.002 * t.length; // no wilder a tilt than the points ask for
+  for (let c = 0; c < 8; c++) {
+    let p = c; for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    if (Math.abs(A[p][c]) < 1e-12) return null;
+    [A[c], A[p]] = [A[p], A[c]];
+    for (let r = 0; r < 8; r++) if (r !== c) { const q = A[r][c] / A[c][c]; for (let j = c; j < 9; j++) A[r][j] -= q * A[c][j]; }
+  }
+  const m = A.map((r, i) => r[8] / r[i]);
+  return [(m[0] * f) / k, (m[1] * f) / k, m[2] / k, (m[3] * f) / k, (m[4] * f) / k, m[5] / k, m[6] * f, m[7] * f, 1];
+}
+
+export type Laid = { /** Pins all over the sign, for a placement that bends with it. */ pins: ControlPoint[]; /** Share of the drawn roads with a real one close under them, running the same way. */ share: number };
+
+/**
+ * From a guess to the exact placement: first the sign is let tilt, as a photo taken at an angle does; then each part of it
+ * is let shift a little by itself, since signs are drawings and not surveys.
+ */
+export async function layDown(r: { w: number; h: number }, strokes: Stroke[], phone: LatLng, lines: LatLng[][], g: Guess, scale: number, pause: () => Promise<void> = async () => {}): Promise<Laid> {
+  const { w, h } = r, side = Math.max(w, h), kx = 111320 * Math.cos((phone.lat * Math.PI) / 180), roads = lines.map((l) => l.map((q) => ({ x: (q.lng - phone.lng) * kx, y: -(q.lat - phone.lat) * 111320 })));
+  const cell = (side / 500) * g.m, reach = 0.65 * Math.hypot(w, h) * g.m, middle = applyH(asH(g), { x: w / 2, y: h / 2 }), known = 0.9 * Math.max(1, ...roads.map((l) => Math.hypot(l[0].x, l[0].y))), nets = [1, 2, 4, 7, 11].map((R) => netOf(roads, reach, cell, R, known, middle));
+  // Moves as corners of the picture on the ground: eight numbers, all metres.
+  const box = [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }], base = asH(g), corners = box.map((p) => applyH(base, p));
+  const hits = (H_: H, list: Stroke[], dx = 0, dy = 0, only?: number) => {
+    let z = 0;
+    const [a, b, c, d, e, f, g_, h_] = H_, { px, py, size } = nets[0];
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i], q = 1 / (g_ * p.x + h_ * p.y + 1), x = (a * p.x + b * p.y + c) * q, y = (d * p.x + e * p.y + f) * q;
+      const u = px + Math.round((x + dx) / cell), v = py + Math.round((y + dy) / cell);
+      if (u < 0 || v < 0 || u >= size || v >= size) continue;
+      // Which way the stroke runs once it is on the ground.
+      const C = Math.cos(p.a), S = Math.sin(p.a), k = g_ * C + h_ * S;
+      let t = Math.atan2(d * C + e * S - y * k, a * C + b * S - x * k); if (t < 0) t += Math.PI;
+      const bit = 1 << wayOf(t % Math.PI), at = v * size + u;
+      if (only !== undefined) { if (nets[only].m[at] & bit) z++; } else for (let j = 0; j < nets.length; j++) if (nets[j].m[at] & bit) { z += nets.length - j; break; }
+    }
+    return z / list.length;
+  };
+  // A tilt, not a collapse: squeezed onto one road, everything fits.
+  const sane = (M: H | null): M is H => {
+    if (!M) return false;
+    const c = box.map((p) => applyH(M, p)), k = (i: number, j: number) => Math.hypot(c[i].x - c[j].x, c[i].y - c[j].y) / (Math.hypot(box[i].x - box[j].x, box[i].y - box[j].y) * g.m), l = [k(0, 1), k(1, 2), k(2, 3), k(3, 0), k(0, 2), k(1, 3)];
+    return isConvexQuad(c) && Math.min(...l) > 0.6 && Math.max(...l) < 1.7 && box.every((p) => M[6] * p.x + M[7] * p.y + 1 > 0.4);
+  };
+  const some = strokes.slice(0, 260);
+  let H_ = base, best = hits(base, some);
+  for (const from of [2, 1]) for (let q = from; q > 0.06;) {
+    let better = false;
+    await pause();
+    const d = 0.03 * side * g.m * q;
+    // Single corners, and pairs: a tilt moves two together.
+    for (const set of [[0], [1], [2], [3], [0, 1], [1, 2], [2, 3], [3, 0], [0, 2], [1, 3], [0, 1, 2, 3]]) for (const [x, y] of [[d, 0], [-d, 0], [0, d], [0, -d]]) {
+      const c = corners.map((p, i) => (set.includes(i) ? { x: p.x + x, y: p.y + y } : p)), H2 = homography(box, c);
+      if (!sane(H2)) continue;
+      const v = hits(H2, some);
+      if (v > best + 1e-6) { best = v; H_ = H2; c.forEach((p, i) => { corners[i] = p; }); better = true; }
+    }
+    // Wider, narrower, longer, shorter, and turned.
+    for (const [k, l, t] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [1, 1, 0], [-1, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      const mx = corners.reduce((a, p) => a + p.x, 0) / 4, my = corners.reduce((a, p) => a + p.y, 0) / 4, e = 0.05 * q, u = { x: corners[1].x - corners[0].x, y: corners[1].y - corners[0].y }, L = Math.hypot(u.x, u.y) || 1, ux = u.x / L, uy = u.y / L;
+      const c = corners.map((p) => { const a = (p.x - mx) * ux + (p.y - my) * uy, b = (p.y - my) * ux - (p.x - mx) * uy, A = a * (1 + k * e) - t * e * b, B = b * (1 + l * e) + t * e * a; return { x: mx + A * ux - B * uy, y: my + A * uy + B * ux }; }), H2 = homography(box, c);
+      if (!sane(H2)) continue;
+      const v = hits(H2, some);
+      if (v > best + 1e-6) { best = v; H_ = H2; c.forEach((p, i) => { corners[i] = p; }); better = true; }
+    }
+    if (!better) q /= 2;
+  }
+  // Each part of the sign is asked where IT would rather be, first from afar, and the tilt is then worked out from all their answers.
+  const N = 6, R = 0.13 * side, parts = Array.from({ length: N * N }, (_, i) => { const x = (((i % N) + 0.5) / N) * w, y = ((Math.floor(i / N) + 0.5) / N) * h, near = strokes.filter((p) => Math.hypot(p.x - x, p.y - y) < R); return { x, y, near, both: new Set(near.map((p) => Math.round((p.a / Math.PI) * 4) % 4)).size > 1 }; }).filter((p) => p.near.length >= 14);
+  best = hits(H_, strokes);
+  const wish = (M: H, far: number) => parts.map((p) => {
+    let b = { v: hits(M, p.near), dx: 0, dy: 0 };
+    const v0 = b.v;
+    if (p.both) for (let v = -5; v <= 5; v++) for (let u = -5; u <= 5; u++) { const dx = (u / 5) * far, dy = (v / 5) * far, z = hits(M, p.near, dx, dy) - 0.12 * Math.hypot(u, v) / 5; if (z > b.v + 0.03) b = { v: z, dx, dy }; }
+    const q = applyH(M, p);
+    return { from: { x: p.x, y: p.y }, to: { x: q.x + b.dx, y: q.y + b.dy }, sure: p.both && b.v > 0.5 * nets.length, gain: b.v - v0 };
+  });
+  for (const far of [0.05, 0.03, 0.02, 0.02]) {
+    await pause();
+    const t = wish(H_, far * side * g.m).filter((v) => v.sure);
+    if (t.length < 7) break;
+    // Those that disagree with the rest are left out, one at a time.
+    for (let M = fitMany(t); M; M = fitMany(t)) {
+      const off = t.map((v) => { const q = applyH(M!, v.from); return Math.hypot(q.x - v.to.x, q.y - v.to.y); }), worst = off.indexOf(Math.max(...off));
+      if (off[worst] > 0.015 * side * g.m && t.length > 7) { t.splice(worst, 1); continue; }
+      const v = sane(M) ? hits(M, strokes) : 0;
+      if (v > best) { best = v; H_ = M; }
+      break;
+    }
+  }
+  const share = hits(H_, strokes, 0, 0, 2), pins: ControlPoint[] = wish(H_, 0.015 * side * g.m).map((v, i) => ({ id: `road${i}`, px: { x: v.from.x * scale, y: v.from.y * scale }, geo: { lat: phone.lat - v.to.y / 111320, lng: phone.lng + v.to.x / kx } }));
+  return { pins, share };
+}
+
+/** Tried on right and wrong places over a full street map: right ones lay down at 0.76 and up, wrong ones at 0.67 and below. */
+export const SURE_ROADS = 0.72;
+export type OnStreets = { ref: GeoRef; /** What rebuilds `ref`: see MapDoc.roads. */ pins: ControlPoint[]; reach: number; noise: number; /** Share of the drawn roads with a real one close under them. */ match: number };
+
+/** The placement of a sign by its roads alone, or null where nothing fits beyond doubt. `scale`: map pixels per raster pixel. */
+export async function placeByStreets(r: Raster, scale: number, lines: LatLng[][], phone: LatLng, { range = [600, 4500], north, pause = async () => {}, note = () => {} }: { range?: [number, number]; north?: number; pause?: () => Promise<void>; note?: (share: number) => void } = {}): Promise<OnStreets | null> {
+  const strokes = strokesOf(r), side = Math.max(r.w, r.h), laid: Laid[] = [];
+  if (strokes.length < 60 || !lines.length) return null;
+  await pause();
+  const found = (await slideRoads(r, strokes, phone, lines, range, { north, pause, note: (v) => note(v * 0.8) })).slice(0, 5);
+  for (const g of found) { laid.push(await layDown(r, strokes, phone, lines, g, scale, pause)); note(0.8 + (0.2 * laid.length) / found.length); }
+  laid.sort((a, b) => b.share - a.share);
+  const best = laid[0];
+  if (!best || best.share < SURE_ROADS) return null;
+  // Another place that fits nearly as well means that neither can be believed.
+  const kx = Math.cos((phone.lat * Math.PI) / 180), apart = (o: Laid) => { const d = best.pins.map((p, i) => Math.hypot((p.geo.lng - o.pins[i].geo.lng) * kx, p.geo.lat - o.pins[i].geo.lat) * 111320).sort((a, b) => a - b); return d[d.length >> 1]; };
+  const across = Math.hypot((best.pins[0].geo.lng - best.pins[best.pins.length - 1].geo.lng) * kx, best.pins[0].geo.lat - best.pins[best.pins.length - 1].geo.lat) * 111320;
+  if (laid.some((o) => o.share > best.share - 0.06 && apart(o) > 0.15 * across)) return null;
+  const reach = 0.15 * side * scale, noise = 0.003 * side * scale, ref = best.pins.length >= 6 ? withTies(best.pins, reach, noise) : fitGeoRef(best.pins);
+  return ref && { ref, pins: best.pins, reach, noise, match: best.share };
+}

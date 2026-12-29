@@ -18,7 +18,7 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Keeping maps | The home page lists them: search by name, folders inside folders. Floors of one building go into a folder with its name, as "Floor 1", "Floor 2"; park connector signs go into *PCN*. *Choose myself* overrides both. |
 | Many pictures at once | Choose any number together: one map each, floors of one building, or the same sign from several angles and close up. |
 | PDF | Any map or folder saves as a PDF on pure white, with its scale bar, north arrow and position. The same PDF opens in Mapmaker again with nothing lost. |
-| Outdoor or indoor | Asked when adding. *Outdoor* finds the roads and lines them up with real ones; *Indoor* finds the walls and fits the plan to its building. |
+| Outdoor or indoor | Asked when adding. *Outdoor* slides the drawn roads over the real ones until they fit; *Indoor* finds the walls and fits the plan to its building. |
 | Angled photos | Floor plans are straightened by themselves, from their own right angles. Park signs have none, so for those drag four handles onto the board's corners; a magnifying glass shows the spot under your finger. If the bottom is cut off, the top and two sides are enough. |
 | Overview and detail | Maps of the same place find each other. The overview outlines the detailed one; *Closer* and *Wider* switch between them, keeping your position and destination. |
 | Glare and reflections | Cleaning starts by itself and goes on while you fill in the name. It finds the walls and lines first and protects them, then takes reflections out of a single photo: they add light but leave the ink's colour, so the print can be told from them. More photos from other angles improve it, since reflections move and the print does not. |
@@ -26,9 +26,11 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Legend | Found and set apart: shown under the map, where it can be hidden, and under the map in the PDF. |
 | Sharp photos | The finished map is drawn from the original photo, up to 4096 px on its long side (about 12 megapixels), and goes into the PDF pixel for pixel. |
 | Big maps from close-ups | *More*, *Add close-ups*: overlapping photos are matched and joined on. |
-| Shade, dim light, metal, dark boards | The background becomes white, the ink keeps its colour, and white-on-black boards become black on white. |
+| Shade, dim light, metal, dark boards | The background becomes white and white-on-black boards become black on white. |
+| Floor plans in pure black and white | Walls are redrawn as solid black lines round a closed outer wall, lettering is pure black, all else is pure white. Only the legend keeps its colours. *Walls and lettering only* switches it off. |
+| Park maps in colour | Only what is black or white already is made so. Greens, water, routes, grey roads and pale washes stay as printed. |
 | Live position and facing direction | **Calibrate** ties the picture to the world: by pins, by the map's own north arrow + scale bar + one pin, or automatically against real path data. |
-| Roads as free pins | From one rough pin, road junctions on the picture are matched to real ones, which gives direction, scale and local corrections. If the match is not convincing, the app says so. |
+| Signs place themselves by their roads | From the photo's location or the phone's, the drawn roads are slid, turned and scaled over the real ones, then tilted and bent to fit. No pin needed. It takes a sign with a good many streets on it; if nothing fits beyond doubt, the app says so and asks for a pin. |
 | Several floors, stations | Box each floor on the sheet and tap a lift they share. Place one floor by two named exits and the others follow. |
 | "You are here" | The photo's location (from its EXIF tag, or the phone's position when taken in-app) can be dropped on the marker as a pin in one tap. *Find "You are here"* looks for the red label and its pointer. |
 | Walkway detection | **Paths → Detect from picture**: tap a walkway, roughly. Thin coloured trails are followed by how they differ from the ground on both sides, so shade and print changes along the way do not break them. Swatches of the picture's main colours work too. |
@@ -116,8 +118,8 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
    *Several floors here*. *Background is matte* skips the search for reflections.
 3. **Name and folder.** For a building, its name and the floor; the rest is filled in. *Choose myself* to override.
 4. **Place it on the world.**
-   - Outdoors: at the sign, "You are here" and GPS make the first pin and the roads are matched by themselves; check the purple
-     lines, *Use this*. If the marker is not found, put one pin where you are standing.
+   - Outdoors: it places itself by its roads, from where the photo was taken or where you are now. Check that the purple lines lie
+     on the drawn roads, then *Use this*. If nothing fits, "You are here" or a spot you tap makes the first pin.
      If the photo was at an angle and no match is found, *Straighten by the roads*.
    - By hand: two or more pins, far apart. Stand on each spot or paste its coordinates
      (long-press the spot in a maps app to copy them).
@@ -150,9 +152,9 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
 - **Alignment needs OpenStreetMap coverage** and an internet connection, and looks up to 6 km around
   your pins.
 - **Picture processing runs in JavaScript.** Cleaning a 12-megapixel photo took about 8 s to show and 11 s more to finish behind, and combining three photos about 24 s, in the phone's
-  JavaScript engine on a computer, and longer when served by `npx expo start`; a phone may be slower or faster. Straightening by the roads takes minutes.
+  JavaScript engine on a computer, and longer when served by `npx expo start`; a phone may be slower or faster. Placing a sign by its roads took about 50 s there, behind the other steps. Straightening by the roads takes minutes.
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (136 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (142 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
@@ -168,7 +170,8 @@ src/lib/                     pure logic, no React (unit-tested)
   raster.ts                  lighting, colours, palette, walkway detection, gap bridging
   homography.ts              perspective correction, cut-off boards, cropping
   match.ts                   lining up two photos (ORB-style features + RANSAC), glare removal, stitching
-  junctions.ts               placing a map by its road junctions
+  junctions.ts               placing a map by its road junctions, from a pin
+  roadslide.ts               placing a sign by all its roads, from the GPS position alone
   align.ts                   automatic alignment against OpenStreetMap footpaths
   osm.ts                     reference paths: OpenStreetMap (Overpass), NParks (data.gov.sg); photo location
   filter.ts                  GPS smoothing, facing direction, pin averaging
@@ -180,6 +183,7 @@ src/lib/                     pure logic, no React (unit-tested)
   prepare.ts                 photo to finished map: a small look first, then the full picture in strips
   upright.ts                 straightening by the plan's own right angles
   clean.ts, plan.ts          lines first, then reflections out and paper to white; plan, legend and the rest
+  walls.ts                   a floor plan's walls and lettering redrawn in pure black on white
   onemap.ts                  building outlines traced from OneMap (Singapore)
   slide.ts                   placing a floor plan by its shape, from the GPS position alone
   png.ts                     PNG files, written strip by strip

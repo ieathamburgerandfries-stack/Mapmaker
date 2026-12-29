@@ -8,6 +8,26 @@ import type { LatLng } from './types';
 /** OpenStreetMap's services ask every app to say who it is. */
 export const APP_NAME = 'Mapmaker/1.0 (https://github.com/ieathamburgerandfries-stack/Mapmaker)';
 export const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
+/** The same data, on a server of someone else's: asked when the first one is down or busy, which happens daily. */
+export const OVERPASS_SPARE = 'https://overpass.kumi.systems/api/interpreter';
+
+/** Asks OpenStreetMap, and if that server does not answer, the spare one. */
+export async function overpass(query: string): Promise<unknown> {
+  let why: Error | undefined;
+  for (const url of [OVERPASS_URL, OVERPASS_SPARE]) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'User-Agent': APP_NAME },
+        body: 'data=' + encodeURIComponent(query),
+      });
+      if (res.ok) return await res.json();
+      why ??= new Error(`OpenStreetMap server replied ${res.status}. Try again in a minute.`);
+      if (res.status < 429) break; // the question is at fault, not the server
+    } catch (e) { why ??= e as Error; }
+  }
+  throw why;
+}
 export const OSM_CREDIT = '© OpenStreetMap contributors';
 
 /** Everything a visitor can walk along within `radius` metres of `centre`; with `roads`, streets too. */
@@ -30,13 +50,7 @@ export function roadsQuery(centre: LatLng, radius: number): string {
 }
 
 export async function fetchRoads(centre: LatLng, radius: number): Promise<LatLng[][]> {
-  const res = await fetch(OVERPASS_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'User-Agent': APP_NAME },
-    body: 'data=' + encodeURIComponent(roadsQuery(centre, radius)),
-  });
-  if (!res.ok) throw new Error(`OpenStreetMap server replied ${res.status}. Try again in a minute.`);
-  return parseOverpass(await res.json());
+  return parseOverpass(await overpass(roadsQuery(centre, radius)));
 }
 
 /** Overpass JSON -> one list of points per path. */
@@ -48,13 +62,7 @@ export function parseOverpass(json: unknown): LatLng[][] {
 }
 
 export async function fetchFootpaths(centre: LatLng, radius: number, roads = false): Promise<LatLng[][]> {
-  const res = await fetch(OVERPASS_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'User-Agent': APP_NAME },
-    body: 'data=' + encodeURIComponent(overpassQuery(centre, radius, roads)),
-  });
-  if (!res.ok) throw new Error(`OpenStreetMap server replied ${res.status}. Try again in a minute.`);
-  return parseOverpass(await res.json());
+  return parseOverpass(await overpass(overpassQuery(centre, radius, roads)));
 }
 
 // ---- Singapore: NParks open data ----------------------------------------------

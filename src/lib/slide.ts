@@ -275,6 +275,11 @@ export async function placeByShape(outline: Px[], width: number, height: number,
     const a = g.toPx(pxToGeo(best.ref, K.c)), b = g.toPx(pxToGeo(best.ref, { x: K.c.x + K.size, y: K.c.y }));
     for (const s of twins(g, K, { c: a, k: Math.hypot(b.x - a.x, b.y - a.y) / K.size, r: Math.atan2(b.y - a.y, b.x - a.x) }, g.toPx(at), reach / g.metersPerPx)) await attempt(s);
   }
+  // A red label is easily taken for "You are here". If it is nowhere near the phone in any place that fits well, it is not that.
+  if (here && out.length) {
+    const top = Math.max(...out.map((o) => o.match));
+    if (!out.some((o) => o.match > top - 0.08 && o.off < 35)) for (const o of out) o.off = outside(outline.map((p) => pxToGeo(o.ref, p)), at);
+  }
   out.sort((a, b) => rank(b) - rank(a));
   // The outline was followed from a rough position. Followed again from the settled one, it takes in what belongs to it.
   for (let n = 0; sg && n < Math.min(3, out.length); n++) for (let round = 0; round < 2 && out[n].match > 0.75; round++) {

@@ -2,6 +2,7 @@ import { parseExits } from '../footprint';
 import { fitGeoRef, geoToPx, pxToGeo, withTies } from '../georef';
 import { explained, placeByRoads, roadField } from '../junctions';
 import { applyH, invertH, warp } from '../homography';
+import { placeByStreets } from '../roadslide';
 import { betweenFloors, floorsOf, refOf, toOtherFloor } from '../levels';
 import { squareByRoads, untilt } from '../square';
 import type { ControlPoint, LatLng, MapDoc, Px } from '../types';
@@ -116,4 +117,19 @@ test('station exits are read by letter, once each', () => {
   const row = (name: string, type = 'subway_entrance') => ({ name, type, lat: '1.35', lon: '103.84' });
   expect(parseExits([row('Bishan Exit B'), row('Bishan Exit A'), row('Bishan Exit A'), row('Bishan', 'station')]).map((e) => e.name)).toEqual(['Exit A', 'Exit B']);
   expect(parseExits(null)).toEqual([]);
+});
+
+describe('placing a sign by sliding its roads, with nothing pinned', () => {
+  // The sign leaves out a third of the streets, as signs do; the map has them all.
+  const sign = draw(here.filter((_, i) => i % 3 !== 1)), off = (ref: NonNullable<typeof truth>) => Math.max(...[[80, 90], [560, 100], [320, 330], [100, 540], [540, 560]].map(([x, y]) => { const p = geoToPx(ref, pxToGeo(truth, { x, y })); return Math.hypot(p.x - x, p.y - y); }));
+
+  test('from a position that is 60 m off', async () => {
+    const got = await placeByStreets(sign, 1, here, geo(45, -40), { range: [1500, 3400] });
+    expect(got!.match).toBeGreaterThan(0.8);
+    expect(off(got!.ref)).toBeLessThan(6);
+  }, 120000);
+
+  test('refused in another town', async () => {
+    expect(await placeByStreets(sign, 1, world(town(23)), geo(0, 0), { range: [1500, 3400] })).toBeNull();
+  }, 120000);
 });

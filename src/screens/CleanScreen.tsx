@@ -11,14 +11,14 @@ import { parseFloor } from '../lib/library';
 import { fingerprint, register, stitch, trusted } from '../lib/match';
 import { legendPieces, markLegend, partAt, Role, stackLegend } from '../lib/plan';
 import { encodePng } from '../lib/png';
-import { drawSheet } from '../lib/prepare';
+import { drawSheet, inBlack } from '../lib/prepare';
 import type { Raster } from '../lib/raster';
 import type { MapDoc, Px } from '../lib/types';
 import { getPictures } from '../pick';
 import { CLEAN, DETAILS, reached, StepBar } from '../steps';
 import { addMap, fileUri, imageUri, newId, removeMap, updateMap } from '../store';
 import { Button, colors, confirm, notify } from '../ui';
-import { draw, forget, fresh, look, photoOf, readerOf, setParts, useJob } from '../work';
+import { draw, forget, fresh, look, photoOf, readerOf, setFull, setParts, useJob } from '../work';
 import { CornersScreen } from './CornersScreen';
 import { Floor, FloorsScreen } from './FloorsScreen';
 
@@ -94,11 +94,11 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
       const legend = key ? { image: await savePng(encodePng(key), newId()), width: key.w, height: key.h } : undefined;
       let first = '';
       for (const [order, f] of floors.entries()) {
-        const id = newId(), part = crop(clean, f.a.x * g, f.a.y * g, f.b.x * g, f.b.y * g);
+        const id = newId(), part = crop(clean, f.a.x * g, f.a.y * g, f.b.x * g, f.b.y * g), done = map.full ? { png: encodePng(part), w: part.w, h: part.h, s: 1 } : await inBlack(part, breathe), k = g * done.s;
         addMap({
-          ...fresh(map), id, name: f.name, floor: parseFloor(f.name) ?? f.name, image: await savePng(encodePng(part), id), width: part.w, height: part.h, source: undefined, base: undefined, corners: undefined, due: undefined, legend,
+          ...fresh(map), id, name: f.name, floor: parseFloor(f.name) ?? f.name, image: await savePng(done.png, id), width: done.w, height: done.h, source: undefined, base: undefined, corners: undefined, due: undefined, legend,
           plain: await savePixels(crop(l.plain, f.a.x, f.a.y, f.b.x, f.b.y), newId()), making: DETAILS, batch: undefined, createdAt: Date.now() + floors.length - order,
-          sheet: { id: sheet, order, spots: f.spots.map((p) => ({ x: (p.x - f.a.x) * g, y: (p.y - f.a.y) * g })) },
+          sheet: { id: sheet, order, spots: f.spots.map((p) => ({ x: (p.x - f.a.x) * k, y: (p.y - f.a.y) * k })) },
         });
         first ||= id;
         await breathe();
@@ -137,12 +137,21 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
 
   const parts = l?.parts.parts ?? [], has = (r: Role) => parts.some((p) => p.role === r), size = (b: { x0: number; y0: number; x1: number; y1: number }) => (b.x1 - b.x0) * (b.y1 - b.y0);
   const second = indoor && parts.length > 0 && parts.slice(1).some((p) => p.role === 'out' && size(p.box) > 0.15 * size(parts[0].box) && p.box.x1 - p.box.x0 > 0.5 * (parts[0].box.x1 - parts[0].box.x0) && p.box.y0 > 0.02 * l!.clean.h && p.box.y1 < 0.98 * l!.clean.h);
-  const working = busy ?? (job?.phase === 'looking' ? 'Straightening and cleaning…' : null), failed = trouble ?? (job?.phase === 'failed' ? job.error ?? 'Something went wrong.' : null);
+  const working = busy ?? (job?.phase === 'looking' ? 'Straightening and cleaning…' : null), note = working ?? (job?.painting && job.phase === 'ready' ? 'Drawing the walls…' : null), failed = trouble ?? (job?.phase === 'failed' ? job.error ?? 'Something went wrong.' : null);
   const how = !l ? '' : { hand: 'Straightened by your corners.', lines: `Straightened by itself (it was ${Math.max(1, Math.round(l.tilt))}° off).`, flat: 'It was straight already.', unsure: indoor ? 'Could not tell if it was taken at an angle. If it looks slanted, place the corners.' : 'Winding roads give nothing to straighten by, so show where the corners of the sign are. Taken square-on? Then just use it.' }[l.how];
   const byHand = !indoor && l?.how === 'unsure'; // most signs in a park
 
   const extras = (
     <>
+      {indoor && (
+        <View style={s.switch}>
+          <View style={{ flex: 1 }}>
+            <Text style={s.switchText}>Walls and lettering only</Text>
+            <Text style={s.small}>In pure black on white. Stairs, symbols and routes go.</Text>
+          </View>
+          <Switch accessibilityLabel="Walls and lettering only" value={!map.full} disabled={!!busy || !l} onValueChange={(v) => setFull(map.id, !v)} />
+        </View>
+      )}
       <View style={s.switch}>
         <View style={{ flex: 1 }}>
           <Text style={s.switchText}>Background is matte</Text>
@@ -166,7 +175,7 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
     <View style={s.screen}>
       <StepBar step={CLEAN} reached={reached(map)} onStep={onStep} onExit={onExit} title={map.name} />
       <View style={{ flex: 1 }}>
-        <MapCanvas key={view.uri} {...view} onTap={tap}>
+        <MapCanvas key={l ? `${l.clean.w}x${l.clean.h}` : view.uri} {...view} onTap={tap}>
           {(k) => l ? (
             <G>
               {parts.map((p, i) => (p.role === 'map' ? null : (
@@ -182,7 +191,7 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
             </G>
           ) : null}
         </MapCanvas>
-        {working && <View style={s.busy}><ActivityIndicator color="#fff" /><Text style={s.busyText}>{working}</Text></View>}
+        {note && <View style={s.busy}><ActivityIndicator color="#fff" /><Text style={s.busyText}>{note}</Text></View>}
       </View>
 
       <View style={[s.panel, { paddingBottom: insets.bottom + 12 }]}>
