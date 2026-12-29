@@ -27,7 +27,7 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Sharp photos | The finished map is drawn from the original photo, up to 4096 px on its long side (about 12 megapixels), and goes into the PDF pixel for pixel. |
 | Big maps from close-ups | *More*, *Add close-ups*: overlapping photos are matched and joined on. |
 | Shade, dim light, metal, dark boards | The background becomes white and white-on-black boards become black on white. |
-| Floor plans in pure black and white | Walls are redrawn as solid black lines round a closed outer wall, lettering is pure black, all else is pure white. Only the legend keeps its colours. *Walls and lettering only* switches it off. |
+| Floor plans with true black and white | What is nearly white becomes exactly white, what is nearly black exactly black, and walls that are recognised are solid black. Everything else stays: coloured icons and routes, grey areas, and the close lines of stairs and escalators. |
 | Park maps in colour | Only what is black or white already is made so. Greens, water, routes, grey roads and pale washes stay as printed. |
 | Live position and facing direction | **Calibrate** ties the picture to the world: by pins, by the map's own north arrow + scale bar + one pin, or automatically against real path data. |
 | Signs place themselves by their roads | From the photo's location or the phone's, the drawn roads are slid, turned and scaled over the real ones, then tilted and bent to fit. No pin needed. It takes a sign with a good many streets on it; if nothing fits beyond doubt, the app says so and asks for a pin. |
@@ -154,7 +154,7 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
 - **Picture processing runs in JavaScript.** Cleaning a 12-megapixel photo took about 8 s to show and 11 s more to finish behind, and combining three photos about 24 s, in the phone's
   JavaScript engine on a computer, and longer when served by `npx expo start`; a phone may be slower or faster. Placing a sign by its roads took about 50 s there, behind the other steps. Straightening by the roads takes minutes.
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (142 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (146 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
@@ -183,7 +183,8 @@ src/lib/                     pure logic, no React (unit-tested)
   prepare.ts                 photo to finished map: a small look first, then the full picture in strips
   upright.ts                 straightening by the plan's own right angles
   clean.ts, plan.ts          lines first, then reflections out and paper to white; plan, legend and the rest
-  walls.ts                   a floor plan's walls and lettering redrawn in pure black on white
+  tones.ts                   a floor plan's last touch: only near-white and near-black are forced
+  walls.ts                   a floor plan's walls alone, for finding its building by shape
   onemap.ts                  building outlines traced from OneMap (Singapore)
   slide.ts                   placing a floor plan by its shape, from the GPS position alone
   png.ts                     PNG files, written strip by strip

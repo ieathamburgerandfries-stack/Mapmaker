@@ -209,17 +209,30 @@ function cleanDark(r: Raster): Raster {
   // How bright a line is above the board; where there are none, the usual.
   const spans = Array.from(lift.v, (v, i) => v - base.v[i]).filter((v) => v > 25).sort((a, b) => a - b), usual = spans[spans.length >> 1] ?? 80;
   const out = new Uint8ClampedArray(r.data.length);
+  // A photo keeps colour far coarser than light, so round small coloured print the two do not match: read pixel by pixel, a
+  // red letter comes out red in places and grey in others. Which colour a mark has is asked of all the light close by.
+  const f = Math.max(1, Math.max(r.w, r.h) / LINES), tw = Math.floor(r.w / f), th = Math.floor(r.h / f), hop = Math.max(1, Math.round(f)), tint = [0, 1, 2].map(() => new Float32Array(tw * th));
+  for (let y = 0, p = 0; y < th; y++) for (let x = 0; x < tw; x++, p++) {
+    let a = 0, b = 0, c = 0;
+    const X = Math.min(r.w - hop, Math.floor(x * f)), Y = Math.min(r.h - hop, Math.floor(y * f)), q = Math.min(h - 1, Math.floor(Y / k)) * w + Math.min(w - 1, Math.floor(X / k)), F = floor.map((g) => g.v[Math.min(g.gh - 1, Math.floor(q / w / g.size)) * g.gw + Math.min(g.gw - 1, Math.floor((q % w) / g.size))]);
+    for (let j = 0; j < hop; j++) for (let i = 0, o = ((Y + j) * r.w + X) * 4; i < hop; i++, o += 4) { a += r.data[o] - F[0]; b += r.data[o + 1] - F[1]; c += r.data[o + 2] - F[2]; }
+    const m = 1 / (hop * hop), hi = Math.max(a, b, c) * m;
+    if (hi < 12) continue;
+    tint[0][p] = Math.max(0, a * m) * hi; tint[1][p] = Math.max(0, b * m) * hi; tint[2][p] = Math.max(0, c * m) * hi;
+  }
+  const [T0, T1, T2] = tint.map((v) => blur(v, tw, th, Math.max(1, Math.round(1.5 / Math.sqrt(f)))));
   for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
     const i = (y * r.w + x) * 4, sx = x / k, sy = y / k;
     const span = Math.max(0.7 * usual, Math.min(1.6 * usual, read(lift, sx, sy) - read(base, sx, sy)));
     const a = r.data[i] - read(floor[0], sx, sy), b = r.data[i + 1] - read(floor[1], sx, sy), c = r.data[i + 2] - read(floor[2], sx, sy);
     const L = 0.299 * a + 0.587 * b + 0.114 * c, g = 255 / span;
     // Printed as ink on paper: light turned over, colours kept.
-    const t = Math.max(0, L * g - 40) * (255 / 215), hi = Math.max(a, b, c), colour = hi * g > 60 && hi - Math.min(a, b, c) > 0.45 * hi ? 1 : 0;
+    const t = Math.max(0, L * g - 40) * (255 / 215), hi = Math.max(a, b, c), n = Math.min(th - 1, Math.floor(y / f)) * tw + Math.min(tw - 1, Math.floor(x / f)), H = Math.max(T0[n], T1[n], T2[n]), tone = H > 0 ? 1 - Math.min(T0[n], T1[n], T2[n]) / H : 0, colour = tone > 0.33;
     if (colour) {
-      const s = Math.min(1, (hi * g - 60) / 90); // a coloured mark: full strength, its own hue, on white
-      const m = 200 / hi;
-      out[i] = 255 * (1 - s) + Math.max(0, a * m) * s; out[i + 1] = 255 * (1 - s) + Math.max(0, b * m) * s; out[i + 2] = 255 * (1 - s) + Math.max(0, c * m) * s;
+      // Its own hue on white, as strong as the mark is bright, so that small letters stay letters. What is whiter than its surroundings is a white figure on a coloured sign.
+      const own = hi > 0 ? 1 - Math.max(0, Math.min(a, b, c)) / hi : 0, figure = hi * g > 110 ? Math.max(0, Math.min(1, (1 - own / tone - 0.2) * 2.2)) : 0;
+      const s = Math.max(0, Math.min(1, (hi * g - 45) / 140)) * (1 - figure), m = 205 / H;
+      out[i] = 255 * (1 - s) + T0[n] * m * s; out[i + 1] = 255 * (1 - s) + T1[n] * m * s; out[i + 2] = 255 * (1 - s) + T2[n] * m * s;
     } else out[i] = out[i + 1] = out[i + 2] = 255 - Math.min(225, t);
     out[i + 3] = 255;
   }
@@ -357,6 +370,9 @@ export function cleaner(r: Raster, opts: CleanOptions = {}): { strip: (y0: numbe
     for (let p = 0; p < black.length; p++) if (n[p] > 0.01) { const m = 1 / n[p], hi = Math.max(a[p], b[p], c[p]) * m; if (hi - Math.min(a[p], b[p], c[p]) * m < 5 + 0.1 * hi) black[p] = 1; }
   }
   const lines = findLines(level, colour, lw, lh, f, opts.pale ? 1 : 4), gain = lines.gain;
+  // Close lines (stairs, an escalator) look like light shade on a small or soft photo. A patch that is grey all over is something, not paper.
+  const grey = new Float32Array(lw * lh);
+  if (!opts.pale) { for (let p = 0; p < grey.length; p++) grey[p] = level[p] < 232 ? 1 : 0; grey.set(blur(grey, lw, lh, Math.max(3, Math.round(0.004 * Math.max(lw, lh))))); }
   // Where each column falls in the small copies.
   const X = new Int32Array(W), A = new Float32Array(W), N = new Int32Array(W), L = new Int32Array(W);
   for (let x = 0; x < W; x++) { const g = Math.min(w - 1.001, Math.max(0, (x + 0.5) / k - 0.5)); X[x] = g | 0; A[x] = g - X[x]; N[x] = Math.min(w - 1, Math.round(g)); L[x] = Math.min(lw - 1, Math.floor(x / f)); }
@@ -372,7 +388,7 @@ export function cleaner(r: Raster, opts: CleanOptions = {}): { strip: (y0: numbe
         const g = gain[row + L[x]];
         let high = v0 > v1 ? v0 : v1; if (v2 > high) high = v2;
         // On a map in colours, a pale wash (a beach, a neighbouring park) means something: only what has no colour is paper.
-        const wash = opts.pale && high - low > 13;
+        const wash = opts.pale ? high - low > 13 : grey[row + L[x]] > 0.6;
         // Nearly paper is paper, unless it is part of a line.
         if (low >= (g || wash ? 249 : 240)) { out[o] = out[o + 1] = out[o + 2] = 255; continue; }
         // And only what is black already is printed black; browns, dark greens and greys stay what they are.
@@ -380,7 +396,8 @@ export function cleaner(r: Raster, opts: CleanOptions = {}): { strip: (y0: numbe
         // On a dull background (metal, grey card) a coloured ink can be brighter than the "paper" in its own colour. Cut off
         // at white it would change hue, red to pink, so the whole colour comes down together.
         if (high > 255 && low < 200) { const d = 255 / high; v0 *= d; v1 *= d; v2 *= d; }
-        if (g > 1) { v0 = 255 - (255 - v0) * g; v1 = 255 - (255 - v1) * g; v2 = 255 - (255 - v2) * g; }
+        // No further than its strongest ink goes: past that a thin red line would turn black.
+        if (g > 1) { const e = Math.max(1, Math.min(g, 235 / (255 - low))); v0 = 255 - (255 - v0) * e; v1 = 255 - (255 - v1) * e; v2 = 255 - (255 - v2) * e; }
         else if (!g && !wash && low > 226) { const t = (low - 226) / 14; if (v0 < 255) v0 += (255 - v0) * t; if (v1 < 255) v1 += (255 - v1) * t; if (v2 < 255) v2 += (255 - v2) * t; }
         out[o] = v0; out[o + 1] = v1; out[o + 2] = v2;
       }

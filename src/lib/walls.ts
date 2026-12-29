@@ -422,12 +422,9 @@ function isWall(b: Blob, label: Int32Array, id: number, ink: Uint8Array, { w, h 
   return straight > 0.8 * b.n && b.n / long < 2.6 * thick;
 }
 
-/** How much larger the drawing is made, so that hard edges look smooth: small photos gain, large ones have enough. */
-export const drawnLarger = (w: number, h: number) => Math.max(1, Math.min(3, Math.floor(2600 / Math.max(w, h))));
-
 /** The drawing, `s` times the picture's size, a strip at a time: rows y0 to y1 of it. */
 export function inkStrip(r: Raster, f: Walls, s: number, y0: number, y1: number): Uint8ClampedArray {
-  const W = r.w * s, out = new Uint8ClampedArray(W * (y1 - y0) * 4).fill(255), d = r.data;
+  const W = Math.round(r.w * s), out = new Uint8ClampedArray(W * (y1 - y0) * 4).fill(255), d = r.data;
   const lum = (x: number, y: number) => { const i = (y * r.w + x) * 4; return depth(d[i], d[i + 1], d[i + 2]); };
   for (let y = y0; y < y1; y++) {
     const py = (y + 0.5) / s - 0.5, wy = Math.min(f.h - 1.001, Math.max(0, (py + 0.5) / f.k - 0.5)), b = wy | 0, t = wy - b, Y = Math.min(r.h - 2, Math.max(0, Math.floor(py))), v = Math.min(1, Math.max(0, py - Y));

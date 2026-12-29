@@ -38,12 +38,12 @@ export const useJob = (id: string) => useSyncExternalStore((l) => (listeners.add
 
 const mapOf = (id: string) => current().maps.find((m) => m.id === id);
 /** Everything measured on the old picture means nothing on a new one. */
-export const fresh = (m: MapDoc): MapDoc => ({ ...m, controlPoints: [], roads: undefined, outline: undefined, nodes: [], edges: [], routes: undefined, north: undefined, metersPerPx: undefined, osm: undefined, outlineBy: undefined, sheet: undefined, here: undefined });
+export const fresh = (m: MapDoc): MapDoc => ({ ...m, controlPoints: [], roads: undefined, outline: undefined, nodes: [], edges: [], routes: undefined, north: undefined, metersPerPx: undefined, osm: undefined, outlineBy: undefined, sheet: undefined, here: undefined, walls: undefined });
 
 /** The photo a map is made from. */
 export const photoOf = (m: MapDoc) => m.base ?? m.source ?? { image: m.image, width: m.width, height: m.height };
 export const readerOf = (m: MapDoc) => { const p = photoOf(m); return photoReader(fileUri(p.image), p.width, p.height); };
-const settingsOf = (m: MapDoc): Settings => { const p = photoOf(m); return { width: p.width, height: p.height, lens: m.source?.lens, indoor: m.kind === 'floorplan', corners: m.corners, flat: m.base?.flat, matte: m.matte, full: m.full }; };
+const settingsOf = (m: MapDoc): Settings => { const p = photoOf(m); return { width: p.width, height: p.height, lens: m.source?.lens, indoor: m.kind === 'floorplan', corners: m.corners, flat: m.base?.flat, matte: m.matte }; };
 
 async function next() {
   if (running) return;
@@ -90,13 +90,6 @@ export function setParts(id: string, parts: Parts) {
   if (l) { say(id, { look: { ...l, parts }, phase: 'ready' }); paint(id); }
 }
 
-/** Everything that is printed on a floor plan, or its walls and lettering only. */
-export function setFull(id: string, full: boolean) {
-  updateMap(id, (m) => ({ ...m, full: full || undefined }));
-  const l = jobs.get(id)?.look;
-  if (l) { say(id, { look: { ...l, settings: { ...l.settings, full } }, phase: 'ready' }); paint(id); }
-}
-
 /** Shows the first look the way the final picture will be. */
 function paint(id: string) {
   const l = jobs.get(id)?.look;
@@ -122,7 +115,7 @@ export function draw(id: string) {
       const d = await drawIt(readerOf(m), l, breathe, (share) => say(id, { share })), image = await savePng(d.map.png, newId()), plain = await savePixels(d.plain, newId(), 90);
       const legend = d.legend ? { image: await savePng(d.legend.png, newId()), width: d.legend.w, height: d.legend.h } : undefined;
       if (!mapOf(id) || turn.get(id) !== me) return;
-      setPicture(id, { image, width: d.map.w, height: d.map.h, plain, legend }, (x) => ({ ...fresh(x), due: undefined, here: d.here }));
+      setPicture(id, { image, width: d.map.w, height: d.map.h, plain, legend }, (x) => ({ ...fresh(x), due: undefined, here: d.here, walls: d.outline }));
       say(id, { phase: 'done', share: 1 });
       const now = mapOf(id);
       // Where it belongs can be looked up while the name is being typed.
@@ -154,9 +147,9 @@ export function seek(m: MapDoc, at: LatLng, reach: number): Promise<Sought> {
   const done = (async (): Promise<Sought> => {
     const { raster, scale } = await loadPixels(imageUri(m), m.width, m.height, 1000);
     await breathe();
-    const found = buildingOutline(lightLines(raster));
-    if (!found) return { outline: null, places: [] };
-    const outline = found.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale })), mark = m.takenAt && !m.here ? findYouAreHere(raster) : null;
+    const outline = m.walls ?? buildingOutline(lightLines(raster))?.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale }));
+    if (!outline) return { outline: null, places: [] };
+    const mark = m.takenAt && !m.here ? findYouAreHere(raster) : null;
     return { outline, places: await placeByShape(outline, m.width, m.height, at, reach, { here: (m.takenAt && m.here) || (mark ? { x: mark.tip.x * scale, y: mark.tip.y * scale } : undefined), pause: breathe, buildings: fetchBuildings }) };
   })();
   sought = { key, done };

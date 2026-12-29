@@ -1,6 +1,7 @@
 import { cleanPrint } from '../clean';
 import type { Raster } from '../raster';
-import { drawnLarger, findWalls, inkStrip } from '../walls';
+import { settle } from '../tones';
+import { findWalls, inkStrip } from '../walls';
 
 const W = 900, H = 700;
 type Ink = [number, number, number];
@@ -21,8 +22,8 @@ function plan() {
   return r;
 }
 
-describe('a floor plan redrawn in ink', () => {
-  const r = plan(), f = findWalls(r)!, s = drawnLarger(W, H), out = inkStrip(r, f, s, 0, H * s), at = (x: number, y: number) => out[(Math.round((y + 0.5) * s) * W * s + Math.round((x + 0.5) * s)) * 4];
+describe('the walls alone, for finding the building by its shape', () => {
+  const r = plan(), f = findWalls(r)!, s = 2, out = inkStrip(r, f, s, 0, H * s), at = (x: number, y: number) => out[(Math.round((y + 0.5) * s) * W * s + Math.round((x + 0.5) * s)) * 4];
   /** Is there ink within a few pixels? */
   const ink = (x: number, y: number, R = 4) => { for (let v = -R; v <= R; v++) for (let u = -R; u <= R; u++) if (at(x + u, y + v) === 0) return true; return false; };
 
@@ -52,4 +53,37 @@ test('a park map keeps its colours: only what is black or white already is made 
   expect(Array.from(c.data.slice(0, 3))).toEqual([255, 255, 255]);
   expect([0, 1, 3, 4].map((i) => [inks[i][0], hue(px(i)) > 12, px(i)])).toEqual([0, 1, 3, 4].map((i) => [inks[i][0], true, px(i)]));
   expect(px(2)[0]).toBeGreaterThan(150); expect(px(2)[0]).toBeLessThan(230);
+});
+
+describe('the last touch on a floor plan', () => {
+  // The same plan with stairs (lines 4 px apart), a grey shaft and a photo's unevenness in paper and ink.
+  const r = plan(), d = r.data as Uint8ClampedArray, put = (x: number, y: number, v: number) => { d[(y * W + x) * 4] = d[(y * W + x) * 4 + 1] = d[(y * W + x) * 4 + 2] = v; };
+  for (let y = 460; y < 520; y++) for (let x = 200; x < 280; x++) put(x, y, x % 4 < 2 ? 120 : 190);
+  for (let y = 460; y < 520; y++) for (let x = 560; x < 620; x++) put(x, y, 165);
+  for (let i = 0, n = 7; i < d.length; i += 4) { n = (n * 16807) % 2147483647; const v = (n % 9) - 4; if (d[i] === 250) d[i] = d[i + 1] = d[i + 2] = 247 + v; }
+  const t = settle(r), out = t.strip(0, t.h), at = (x: number, y: number) => { const i = (Math.round((y + 0.5) * t.s) * t.w + Math.round((x + 0.5) * t.s)) * 4; return Array.from(out.slice(i, i + 3)); };
+
+  test('paper is exactly white and walls are exactly black', () => {
+    for (const [x, y] of [[300, 300], [700, 300], [40, 40], [500, 560]]) expect(at(x, y)).toEqual([255, 255, 255]);
+    for (const [x, y] of [[300, 104], [600, 596], [104, 350], [403, 250], [600, 417]]) expect(at(x, y)).toEqual([0, 0, 0]);
+  });
+
+  test('colours stay: a green sign, red lettering', () => {
+    const [a, b, c] = at(210, 220);
+    expect([Math.abs(a - 40) < 12, Math.abs(b - 160) < 12, Math.abs(c - 90) < 12]).toEqual([true, true, true]);
+    const red = at(501, 208);
+    expect(red[0] - red[1]).toBeGreaterThan(60);
+  });
+
+  test('the lines of stairs stay apart, and a grey area stays grey', () => {
+    const row = Array.from({ length: 40 }, (_, i) => at(215 + i, 490)[0]), turns = row.filter((v, i) => i && v > 128 !== row[i - 1] > 128).length;
+    expect(Math.max(...row) - Math.min(...row)).toBeGreaterThan(120);
+    expect(turns).toBeGreaterThan(15);
+    expect(at(590, 490)[0]).toBeGreaterThan(140); expect(at(590, 490)[0]).toBeLessThan(190);
+  });
+
+  test('knows the outer wall', () => {
+    const xs = t.outline!.map((p) => p.x), ys = t.outline!.map((p) => p.y);
+    for (const [v, w] of [[Math.min(...xs), 100], [Math.max(...xs), 800], [Math.min(...ys), 100], [Math.max(...ys), 600]]) expect(Math.abs(v - w)).toBeLessThan(6);
+  });
 });

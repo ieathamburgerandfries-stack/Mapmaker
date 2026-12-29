@@ -5,7 +5,7 @@ import { encodePng, pngWriter } from './png';
 import { findYouAreHere, isDark, Raster } from './raster';
 import type { Px } from './types';
 import { findUpright, frameOf, moved, straightLines } from './upright';
-import { drawnLarger, findWalls, inkStrip } from './walls';
+import { settle } from './tones';
 
 /**
  * From a photo to a map, by itself: straighten, find the board, take out reflections and shade, whiten the paper, and
@@ -24,7 +24,7 @@ export type Settings = {
   /** Corners placed by hand, in photo pixels. */ corners?: Corners;
   /** Already square-on: leave its shape alone. */ flat?: boolean;
   /** Does not shine: reflections are not looked for. */ matte?: boolean;
-  /** A floor plan as it is printed, with its symbols and colours, instead of walls and lettering in black. */ full?: boolean;
+ 
 };
 export type Look = {
   settings: Settings;
@@ -120,7 +120,7 @@ function whiten(r: Raster, blank: Uint8Array) {
   for (let y = 0; y < h; y++) for (let x = 0, p = y * w; x < w; x++, p++) if (blank[p] || blank[y * w + Math.min(w - 1, x + R)] || blank[y * w + Math.max(0, x - R)] || blank[Math.min(h - 1, y + R) * w + x] || blank[Math.max(0, y - R) * w + x]) data[p * 4] = data[p * 4 + 1] = data[p * 4 + 2] = 255;
 }
 
-export type Drawn = { map: { png: Uint8Array; w: number; h: number }; legend: { png: Uint8Array; w: number; h: number } | null; /** Where "You are here" points, on a floor plan: its colour goes when only black and white stay. */ here?: Px; /** The map's part before cleaning, small: roads and signs are easier to find on it. */ plain: Raster };
+export type Drawn = { map: { png: Uint8Array; w: number; h: number }; legend: { png: Uint8Array; w: number; h: number } | null; /** A floor plan's outer wall, on `map`. */ outline?: Px[]; /** Where "You are here" points on it. */ here?: Px; /** The map's part before cleaning, small: roads and signs are easier to find on it. */ plain: Raster };
 
 /** How many times finer than the small copy the photo is, within what the phone can hold. */
 export function finest(l: Look, box: Box): number {
@@ -158,7 +158,7 @@ export async function drawIt(read: Reader, l: Look, pause: () => Promise<void> =
   for (const p of legendPieces(l.parts)) { area.x0 = Math.min(area.x0, p.x); area.y0 = Math.min(area.y0, p.y); area.x1 = Math.max(area.x1, p.x + p.w); area.y1 = Math.max(area.y1, p.y + p.h); }
   area.x1 = Math.min(area.x1, l.clean.w); area.y1 = Math.min(area.y1, l.clean.h);
   const g = finest(l, area), bx = Math.round((box.x0 - area.x0) * g), by = Math.round((box.y0 - area.y0) * g), w = Math.round((box.x1 - box.x0) * g), h = Math.min(Math.round((box.y1 - box.y0) * g), Math.round((area.y1 - area.y0) * g) - by);
-  const ink = l.settings.indoor && !l.settings.full, png = ink ? null : pngWriter(w, h), whole: Raster | null = ink ? { w, h, data: new Uint8ClampedArray(w * h * 4) } : null, W = Math.round((area.x1 - area.x0) * g), ox = Math.round(area.x0 * g), oy = Math.round(area.y0 * g);
+  const ink = l.settings.indoor, png = ink ? null : pngWriter(w, h), whole: Raster | null = ink ? { w, h, data: new Uint8ClampedArray(w * h * 4) } : null, W = Math.round((area.x1 - area.x0) * g), ox = Math.round(area.x0 * g), oy = Math.round(area.y0 * g);
   const key = legendPieces(l.parts, g).map((p) => ({ ...p, r: { w: p.w, h: p.h, data: new Uint8ClampedArray(p.w * p.h * 4).fill(255) } }));
   await strips(read, l, area, g, (data, y, rows) => {
     const from = Math.max(y, by), to = Math.min(y + rows, by + h);
@@ -176,33 +176,28 @@ export async function drawIt(read: Reader, l: Look, pause: () => Promise<void> =
       p.r.data[o] = data[i]; p.r.data[o + 1] = data[i + 1]; p.r.data[o + 2] = data[i + 2];
     }
   }, pause, (v) => note(ink ? 0.75 * v : v));
-  const legend = stackLegend(key), map = whole ? await inBlack(whole, pause, (v) => note(0.75 + 0.25 * v)) : { png: png!.done(), w, h, s: 1 };
+  const legend = stackLegend(key), map = whole ? await finish(whole, pause, (v) => note(0.75 + 0.25 * v)) : { png: png!.done(), w, h, s: 1, outline: undefined };
   let here: Px | undefined;
   if (whole) { const m = findYouAreHere(cut(l.clean, box)); if (m) here = { x: m.tip.x * g * map.s, y: m.tip.y * g * map.s }; }
-  return { map, here, legend: legend && { png: encodePng(legend), w: legend.w, h: legend.h }, plain: cut(l.plain, box) };
+  return { map, outline: map.outline, here, legend: legend && { png: encodePng(legend), w: legend.w, h: legend.h }, plain: cut(l.plain, box) };
 }
 
-/** A cleaned floor plan drawn anew in black and white, `s` times as large; as it is, if no walls can be made out. */
-export async function inBlack(r: Raster, pause: () => Promise<void> = async () => {}, note: (share: number) => void = () => {}): Promise<{ png: Uint8Array; w: number; h: number; s: number }> {
+/** The last touch on a cleaned floor plan (see tones.ts), `s` times as large; and its outer wall. */
+export async function finish(r: Raster, pause: () => Promise<void> = async () => {}, note: (share: number) => void = () => {}): Promise<{ png: Uint8Array; w: number; h: number; s: number; outline?: Px[] }> {
   await pause();
-  const f = findWalls(r);
-  if (!f) return { png: encodePng(r), w: r.w, h: r.h, s: 1 };
-  const s = drawnLarger(r.w, r.h), h = r.h * s, png = pngWriter(r.w * s, h);
-  for (let y = 0; y < h; y += 200) { note(0.4 + (0.6 * y) / h); await pause(); const n = Math.min(200, h - y); png.add(inkStrip(r, f, s, y, y + n), n); }
-  return { png: png.done(), w: r.w * s, h, s };
+  const t = settle(r), png = pngWriter(t.w, t.h);
+  for (let y = 0; y < t.h; y += 200) { note(0.4 + (0.6 * y) / t.h); await pause(); const n = Math.min(200, t.h - y); png.add(t.strip(y, y + n), n); }
+  return { png: png.done(), w: t.w, h: t.h, s: t.s, outline: t.outline?.map((p) => ({ x: p.x * t.s, y: p.y * t.s })) };
 }
 
-/** The small copy the way the final picture will look: the map redrawn, the legend and what is left out as they are. */
+/** The small copy the way the final picture will look: the map with its last touch, the legend and what is left out as they are. */
 export function preview(l: Look): Raster {
-  const box = l.settings.indoor && !l.settings.full ? keptBox(l.parts, l.clean.w, l.clean.h) : null;
+  const box = l.settings.indoor ? keptBox(l.parts, l.clean.w, l.clean.h) : null;
   if (!box) return l.clean;
-  const r = cut(l.clean, box), out: Raster = { w: l.clean.w, h: l.clean.h, data: l.clean.data.slice() as Uint8ClampedArray }, x0 = Math.floor(box.x0), y0 = Math.floor(box.y0), at = (x: number, y: number) => ((y + y0) * out.w + x + x0) * 4, mine = new Uint8Array(r.w * r.h), d = r.data as Uint8ClampedArray, to = out.data as Uint8ClampedArray;
+  const r = cut(l.clean, box), out: Raster = { w: l.clean.w, h: l.clean.h, data: l.clean.data.slice() as Uint8ClampedArray }, x0 = Math.floor(box.x0), y0 = Math.floor(box.y0), mine = new Uint8Array(r.w * r.h), d = r.data as Uint8ClampedArray;
   for (let y = 0, p = 0; y < r.h; y++) for (let x = 0; x < r.w; x++, p++) if (shows(l.parts, x + x0, y + y0)) mine[p] = 1; else d[p * 4] = d[p * 4 + 1] = d[p * 4 + 2] = 255;
-  const f = findWalls(r);
-  if (!f) return l.clean;
-  const ink = inkStrip(r, f, 1, 0, r.h);
-  // The outer wall may bridge a gap that belongs to no part.
-  for (let y = 0, p = 0; y < r.h; y++) for (let x = 0; x < r.w; x++, p++) if (mine[p] || !ink[p * 4]) { const o = at(x, y); to[o] = to[o + 1] = to[o + 2] = ink[p * 4]; }
+  const t = settle(r, 1).strip(0, r.h);
+  for (let y = 0, p = 0; y < r.h; y++) for (let x = 0; x < r.w; x++, p++) if (mine[p]) (out.data as Uint8ClampedArray).set(t.subarray(p * 4, p * 4 + 3), ((y + y0) * out.w + x + x0) * 4);
   return out;
 }
 

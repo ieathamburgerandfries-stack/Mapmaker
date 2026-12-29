@@ -362,9 +362,8 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     try {
       pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
       const { raster, scale } = pixels.current;
-      const outline = buildingOutline(lightLines(raster));
-      if (!outline) return void setTrouble({ title: 'No walls found', why: 'No connected wall lines stood out on this picture. Cleaning it up again (step 2) or a sharper photo may help. You can also place it by hand.', again: () => void placeIndoor() });
-      const found = outline.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale }));
+      const found = map.walls ?? buildingOutline(lightLines(raster))?.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale }));
+      if (!found) return void setTrouble({ title: 'No walls found', why: 'No connected wall lines stood out on this picture. Cleaning it up again (step 2) or a sharper photo may help. You can also place it by hand.', again: () => void placeIndoor() });
       edit((m) => ({ ...m, outline: found }));
       return found;
     } catch (e) {
@@ -544,7 +543,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         const here = await position(), got = here && (await seek(map, here.at, here.reach));
         if (got?.outline) edit((m) => ({ ...m, outline: got.outline! }));
         // From where the phone is now, only a match beyond doubt counts: the photo may be from somewhere else.
-        if (got?.outline && got.places[0]?.match >= (map.takenAt ? 0.8 : 0.86) && (map.takenAt || certain(got.places) || !map.building)) return offer(got.places, got.outline, map.building);
+        if (got?.outline && got.places[0]?.match >= (map.takenAt ? 0.8 : 0.89) && (map.takenAt || certain(got.places) || !map.building)) return offer(got.places, got.outline, map.building);
         // Nothing there has this shape, and there is no name to go by: ask for it, instead of trying the nearest building.
         if (got?.outline && !map.building) return setNaming({ text: '', why: `No building ${map.takenAt ? 'where the photo was taken' : 'around you'} clearly has this shape. ${map.takenAt ? '' : 'If the photo is from somewhere else, that is why. '}Its name will find it.` });
       } catch { /* no connection to that map: by name, below */ } finally { setBusy(null); }

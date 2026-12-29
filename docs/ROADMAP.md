@@ -5,7 +5,7 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (142 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (146 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: six numbered steps, any of which can be redone from a dropdown, ending in a Finish screen. Using a map is separate.
@@ -282,7 +282,7 @@ Built 28 Dec 2026, after the cleaning turned out too strong in use: thin walls a
 plan is whitened by where it is, not by how pale it is. On park signs, lines are kept but not darkened, since roads there are pale on purpose.
 The error against the official MacRitchie print is unchanged (13.4), and a residential plan whose walls had vanished has them all back.
 
-**Two switches.** *Walls and lettering only* is described below. Shade, colour and straightening always run. *Background is matte* skips the search for reflections.
+**One switch.** Shade, colour and straightening always run. *Background is matte* skips the search for reflections.
 
 **Legend.** Recognised by its rows of letters, set apart, shown under the map and in the PDF. Right on every floor plan tried that has one, but on a photo of Junction 8 from
 further away the list stays on the map and has to be marked by hand. Screws beside a legend can come along with it.
@@ -307,27 +307,31 @@ Next:
 - Join and combine at full resolution.
 - Try the timings on a phone. In the phone's JavaScript engine on a computer: 8 s to look, 11 s to draw, for 12 megapixels.
 
-## Floor plans in pure black and white
+## Floor plans: true black, true white, the rest untouched
 
-Built 29 Dec 2026 (`walls.ts`). The picture is no longer whitened but redrawn: walls are found, straightened and drawn as solid strokes, the outer wall is closed all
-round, lettering is drawn in pure black whatever its colour, and everything else is pure white. The legend keeps its colours. In the finished picture and in the PDF there are exactly two colours.
+Built 29 Dec 2026 (`tones.ts`). A first version that morning redrew the plan as walls and lettering only. In use it lost too much: coloured icons, some lettering, and
+stairs and escalators, whose close lines look like shade. Now only what is white or black already, give or take a little, is forced:
 
-| Plan | Long lines of the photo kept | Then placed by its shape |
+- **White and black.** Uncoloured and nearly white becomes 255, uncoloured and nearly black becomes 0. Greys in between stay.
+- **Walls** that are recognised are made solid black, but only where the photo has a line. Nothing is added.
+- **Colour** is judged over a few pixels, since a photo scatters false colour round black print. Icons, routes and red lettering keep theirs. On black boards small coloured letters
+  no longer get grey fringes, and white figures on coloured signs are lighter than the sign again.
+- **Close lines** (over half of a small area is ink) are never whitened. Where a soft photo runs them into one grey or one black, the difference that is left is brought out.
+
+The walls-only drawing is still made, unseen, to find the building by its shape. Placing is as good as before:
+
+| Plan | Agreement by shape | 12 varied runs |
 | --- | --- | --- |
-| Residential plan | 99% | 97% agreement, 12 of 12 varied runs right |
-| Sofitel | 89% | 90%, 10 of 12, never said to be sure |
-| Junction 8 | 81% | 98%, 12 of 12 |
-| Funan | 73% | 96%, 12 of 12 |
-| Marina Bay concourse | 56% | not placed by outline |
-
-What is dropped is nearly all stairs, escalators, lifts and symbols. The switch *Walls and lettering only* brings them back.
+| Junction 8 | 98% | 12 right |
+| Residential plan | 97% | 12 right |
+| Funan | 96% | 12 right |
+| Sofitel | 91% | 10 right, never said to be sure |
 
 Known limits:
-- Crowded corners (toilets, service rooms) are approximate: short walls can be lost or joined.
-- Very small print on a low-resolution photo stays smeared: it is blacker, not sharper.
-- Stairs and lifts are gone from the picture, so tapping a lift to join floors is easier with the switch off.
+- What the photo does not resolve cannot be brought back: on low-resolution copies tiny print stays blurred, stairs may show fewer lines than are printed, and a hair-thin red line can come out grey.
+- On brushed metal some faint bluish flecks stay between close lines.
 
-**Park maps** are not redrawn. Only what is uncoloured and nearly white becomes white, and only what is uncoloured and nearly black becomes black. Pale washes, which used to be
+**Park maps** follow the same rule, more carefully still: only what is uncoloured and nearly white becomes white, and only what is uncoloured and nearly black becomes black. Pale washes, which used to be
 whitened, now stay. The error against the official MacRitchie print is unchanged (13.5).
 
 ## OneMap for Singapore
