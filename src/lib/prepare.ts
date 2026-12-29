@@ -26,6 +26,8 @@ export type Settings = {
   /** Already square-on: leave its shape alone. */ flat?: boolean;
   /** Does not shine: reflections are not looked for. */ matte?: boolean;
   /** Leave a park map in the photo's own colours. */ asPhoto?: boolean;
+  /** A picture joined from several photos: their outlines on it, if they leave parts of it bare. */ cover?: Px[][];
+  /** Most pixels of the final picture. */ most?: number;
  
 };
 export type Look = {
@@ -39,8 +41,10 @@ export type Look = {
 };
 
 const SMALL = 1500, SMALL_AREA = 2.4e6;
-/** What a phone can hold: about the full picture of a 12-megapixel camera. */
-export const MOST = 12.5e6, LONGEST = 4096;
+/** What the app's own engine can hold and still be done within a minute or so: the full picture of a 12-megapixel camera. The phone's browser engine takes twice that (see engine/). */
+export const MOST = 12.5e6;
+/** Longest side: pictures over 100 MB in memory are refused by Android. */
+const LONGEST = 6000;
 
 export const times = (a: H, b: H): H => [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]));
 const scaled = (k: number, x = 0, y = 0): H => [k, 0, x, 0, k, y, 0, 0, 1];
@@ -54,6 +58,23 @@ function fillBlank(r: Raster): Uint8Array | null {
   const mid = [0, 1, 2].map((c) => { const v: number[] = []; for (let i = 0; i < d.length; i += 4 * 97) if (d[i + 3]) v.push(d[i + c]); v.sort((a, b) => a - b); return v[v.length >> 1] ?? 255; });
   for (let p = 0, i = 0; p < n; p++, i += 4) if (blank[p]) { d[i] = mid[0]; d[i + 1] = mid[1]; d[i + 2] = mid[2]; d[i + 3] = 255; }
   return blank;
+}
+
+/** Marks as empty what none of the joined photos shows, and the last few pixels along their rims. `on`: from the joined picture to this one. */
+function bareOut(r: Raster, on: H, cover?: Px[][]): Raster {
+  if (!cover) return r;
+  const { w, h, data } = r, seen = new Uint8Array(w * h);
+  for (const quad of cover) {
+    const q = quad.map((p) => applyH(on, p)), mx = q.reduce((t, p) => t + p.x, 0) / 4, my = q.reduce((t, p) => t + p.y, 0) / 4;
+    const c = q.map((p) => { const d = Math.hypot(p.x - mx, p.y - my) || 1, t = Math.max(0, 1 - 4 / d); return { x: mx + (p.x - mx) * t, y: my + (p.y - my) * t }; });
+    for (let y = Math.max(0, Math.floor(Math.min(...c.map((p) => p.y)))); y < Math.min(h, Math.max(...c.map((p) => p.y))); y++) {
+      const xs: number[] = [];
+      for (let i = 0; i < 4; i++) { const a = c[i], b = c[(i + 1) % 4], Y = y + 0.5; if (a.y > Y !== b.y > Y) xs.push(a.x + ((Y - a.y) / (b.y - a.y)) * (b.x - a.x)); }
+      if (xs.length > 1) seen.fill(1, y * w + Math.max(0, Math.min(w, Math.ceil(Math.min(...xs) - 0.5))), y * w + Math.max(0, Math.min(w, Math.floor(Math.max(...xs) + 0.5))));
+    }
+  }
+  for (let p = 0; p < seen.length; p++) if (!seen[p]) data[p * 4 + 3] = 0;
+  return r;
 }
 
 /** The part of the photo a box of the straightened picture comes from. */
@@ -82,7 +103,7 @@ export async function lookAt(read: Reader, s: Settings, pause: () => Promise<voi
     h = m; box = { x0: 0, y0: 0, x1: w, y1: t }; how = 'hand';
   } else {
     // In the photo's own pixels, so that the lens fits.
-    const lines = straightLines(all.raster).map((l) => ({ a: { x: l.a.x * all.k, y: l.a.y * all.k }, b: { x: l.b.x * all.k, y: l.b.y * all.k }, len: l.len * all.k }));
+    const lines = straightLines(all.raster).filter((l) => !alongRim(l, all.k, s.cover)).map((l) => ({ a: { x: l.a.x * all.k, y: l.a.y * all.k }, b: { x: l.b.x * all.k, y: l.b.y * all.k }, len: l.len * all.k }));
     const u = s.flat ? null : findUpright(lines, W, H_, s.lens);
     await pause();
     let seen = all.raster, now = lines, blank: Uint8Array | null = null, k = all.k;
@@ -92,7 +113,7 @@ export async function lookAt(read: Reader, s: Settings, pause: () => Promise<voi
       how = tilt < 0.4 ? 'flat' : 'lines';
       const f = how === 'lines' ? frameOf(u.h, whole, 1600) : null;
       if (f) {
-        h = f.h; seen = draw(all, invertH(f.h), f.w, f.h2); blank = fillBlank(seen); now = moved(lines, f.h); k = 1;
+        h = f.h; seen = bareOut(draw(all, invertH(f.h), f.w, f.h2), h, s.cover); blank = fillBlank(seen); now = moved(lines, f.h); k = 1;
         box = { x0: 0, y0: 0, x1: f.w, y1: f.h2 };
       }
     } else if (s.flat || (u && u.square > 0.75 && Math.hypot(u.yaw, u.pitch, u.roll) < 1.5)) how = 'flat';
@@ -106,7 +127,7 @@ export async function lookAt(read: Reader, s: Settings, pause: () => Promise<voi
   let w = box.x1 - box.x0, t = box.y1 - box.y0;
   const base = times(invertH(h), scaled(1, box.x0, box.y0)), grow = Math.min(fineness(base, w, t), SMALL / Math.max(w, t));
   h = times(scaled(grow, -box.x0 * grow, -box.y0 * grow), h); w = Math.max(2, Math.round(w * grow)); t = Math.max(2, Math.round(t * grow));
-  const back = invertH(h), piece = await read(source(back, w, t, W, H_), SMALL_AREA), plain = draw(piece, back, w, t), blank = fillBlank(plain);
+  const back = invertH(h), piece = await read(source(back, w, t, W, H_), SMALL_AREA), plain = bareOut(draw(piece, back, w, t), h, s.cover), blank = fillBlank(plain);
   await pause();
   const dark = isDark(plain), clean = cleanPrint(plain, dark, { matte: s.matte, pale: !indoor });
   if (blank) whiten(clean, blank);
@@ -122,22 +143,29 @@ function whiten(r: Raster, blank: Uint8Array) {
   for (let y = 0; y < h; y++) for (let x = 0, p = y * w; x < w; x++, p++) if (blank[p] || blank[y * w + Math.min(w - 1, x + R)] || blank[y * w + Math.max(0, x - R)] || blank[Math.min(h - 1, y + R) * w + x] || blank[Math.max(0, y - R) * w + x]) data[p * 4] = data[p * 4 + 1] = data[p * 4 + 2] = 255;
 }
 
+/** The rim of a joined photo is a straight line too, and says nothing about the board. */
+function alongRim(l: { a: Px; b: Px }, k: number, cover?: Px[][]): boolean {
+  const off = (p: Px, a: Px, b: Px) => Math.abs((b.x - a.x) * (a.y - p.y * k) - (a.x - p.x * k) * (b.y - a.y)) / (Math.hypot(b.x - a.x, b.y - a.y) || 1);
+  return !!cover?.some((q) => q.some((a, i) => { const b = q[(i + 1) % 4]; return off(l.a, a, b) < 6 * k && off(l.b, a, b) < 6 * k; }));
+}
+
 export type Drawn = { map: { png: Uint8Array; w: number; h: number }; legend: { png: Uint8Array; w: number; h: number } | null; /** A floor plan's outer wall, on `map`. */ outline?: Px[]; /** Where "You are here" points on it. */ here?: Px; /** The map's part before cleaning, small: roads and signs are easier to find on it. */ plain: Raster };
 
 /** How many times finer than the small copy the photo is, within what the phone can hold. */
 export function finest(l: Look, box: Box): number {
   const w = box.x1 - box.x0, h = box.y1 - box.y0, back = invertH(l.h), f = fineness(times(back, scaled(1, box.x0, box.y0)), w, h);
-  return Math.max(1, Math.min(f, LONGEST / Math.max(w, h), Math.sqrt(MOST / (w * h))));
+  return Math.max(1, Math.min(f, LONGEST / Math.max(w, h), Math.sqrt((l.settings.most ?? MOST) / (w * h))));
 }
 
 /** The straightened photo, or a part of it, `g` times larger than the small copy, cleaned; handed over a strip at a time. */
 async function strips(read: Reader, l: Look, box: Box, g: number, each: (data: Uint8ClampedArray, y: number, rows: number) => void, pause: () => Promise<void>, note: (share: number) => void): Promise<void> {
   const w = Math.round((box.x1 - box.x0) * g), h = Math.round((box.y1 - box.y0) * g), s = l.settings;
-  const back = times(invertH(l.h), times(scaled(1, box.x0, box.y0), scaled(1 / g))), piece = await read(source(back, w, h, s.width, s.height), MOST, (v) => note(0.35 * v));
+  const back = times(invertH(l.h), times(scaled(1, box.x0, box.y0), scaled(1 / g))), piece = await read(source(back, w, h, s.width, s.height), 1.15 * (s.most ?? MOST), (v) => note(0.35 * v));
   // Straightened a strip at a time as well, so that the screen stays alive.
   const flat: Raster = { w, h, data: new Uint8ClampedArray(w * h * 4) }, N = 160;
   for (let y = 0; y < h; y += N) { const n = Math.min(N, h - y); flat.data.set(draw(piece, times(back, scaled(1, 0, y)), w, n).data, y * w * 4); note(0.35 + (0.25 * (y + n)) / h); await pause(); }
   piece.raster = { w: 1, h: 1, data: new Uint8ClampedArray(4) }; // let go of the photo
+  bareOut(flat, invertH(back), s.cover);
   const blank = fillBlank(flat), white = (out: Uint8ClampedArray, y0: number, n: number) => { if (blank) for (let p = y0 * w, i = 0; i < n * w * 4; p++, i += 4) if (blank[p]) out[i] = out[i + 1] = out[i + 2] = 255; };
   await pause();
   if (l.dark) {
@@ -153,6 +181,12 @@ async function strips(read: Reader, l: Look, box: Box, g: number, each: (data: U
 
 /** The printed colours of a park map, if it is one of NParks'. Only what is kept as map counts. */
 export function inksOf(l: Look): Inks | null {
+  let i = inkCache.get(l.parts);
+  if (i === undefined || l.settings.asPhoto) inkCache.set(l.parts, (i = findInks(l)));
+  return i;
+}
+const inkCache = new WeakMap<Parts, Inks | null>();
+function findInks(l: Look): Inks | null {
   const box = l.settings.indoor || l.settings.asPhoto || l.dark ? null : keptBox(l.parts, l.clean.w, l.clean.h);
   if (!box) return null;
   const r = cut(l.clean, box), x0 = Math.floor(box.x0), y0 = Math.floor(box.y0), i = readInks(r, (p) => shows(l.parts, (p % r.w) + x0, ((p / r.w) | 0) + y0));

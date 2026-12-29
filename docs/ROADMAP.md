@@ -5,7 +5,7 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (152 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (154 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: six numbered steps, any of which can be redone from a dropdown, ending in a Finish screen. Using a map is separate.
@@ -299,13 +299,53 @@ further away the list stays on the map and has to be marked by hand. Screws besi
 
 **Resolution.** The finished map is drawn from the original photo in strips, up to 4096 px or 12.5 megapixels, and its PNG goes into the PDF unopened. Before, everything
 was cut to 2000 px and saved as JPEG on the way. A 12-megapixel photo of Junction 8 gives a plan of 2167 x 1500 px, the same in the PDF.
-Joined close-ups stop at 3200 px, several photos combined at 2.6 megapixels.
+Since 29 Dec 2026: 24 megapixels, joined and combined photos too. See "Heavy work in the browser engine".
 
 **In the background.** One picture at a time; the next in a batch is looked at in advance.
 
 Next:
-- Join and combine at full resolution.
-- Try the timings on a phone. In the phone's JavaScript engine on a computer: 8 s to look, 11 s to draw, for 12 megapixels.
+- Try the timings on a phone (*Clean up*, *More* shows them).
+
+## Heavy work in the browser engine
+
+Built 29 Dec 2026 (`src/engine`), after feedback that step 4 lagged and maps came out coarser than their photos. Expo Go may not turn JavaScript into machine code; the browser
+engine in every phone may. So the same code runs in a hidden web page, in a process of its own. The app is free meanwhile, and there is time and memory for full resolution.
+
+Seconds on this computer. A phone may be faster or slower, by up to a factor of two or so. Energy: assuming 3 W for one core at full speed, and a battery of about 50 kJ.
+
+| Step | App's own engine, 12 MP | Browser engine, 48 MP photo to 24 MP map |
+| --- | --- | --- |
+| Reading the photo | 11 | in the rest |
+| First look: straighten, clean, sort | 8 | 2.5 |
+| Its colours or doors | 5-12 | 0.5-1.5 |
+| Final picture: straighten, clean, draw | 33-51 | 5-8 |
+| Saving | 4 | in the rest |
+| **Sum** | **60-85 s, 0.4-0.5% of the battery** | **8-12 s, under 0.1%** |
+| Joining nine close-ups | not possible at this size | 24-34 s, about 0.2% |
+
+So it does not need a computer. A server would add an upload of 10-25 MB per photo, a connection (poor in malls and forests), and someone to run it.
+
+If the page does not start within 8 s, or dies, the app's own engine takes over, at up to 12.5 megapixels. Tested with a stand-in for the web view: working, killed halfway, and never starting.
+Not tested in a real one on a phone.
+
+**Moving the map** now follows the fingers on the phone's drawing thread (Reanimated and Gesture Handler, both in Expo Go). In step 4 a tap counts at once, since it no longer waits for a
+second one, and the compass redraws the screen at most once a second.
+
+### Joining photos
+
+A photo used to be compared at one size only, so a close-up, in which everything is larger, found nothing to agree with. Now both are compared at three sizes, and a photo may find its place through another one.
+Where photos overlap the finest wins, the light is evened out, and what no photo shows counts as empty, whatever its outline.
+
+| Check | Before | Now |
+| --- | --- | --- |
+| Real photos of one sign from different distances (11 pairs) | 7 matched | 11 matched |
+| Two half photos of a sign sharing 7% (5 signs) | 0 matched | 5 matched, 0-2 px out at the seam, up to 7 px in 3000 at the far edge |
+| The same sharing 12% | 3 | 5 |
+| Made-up close-ups, 2 and 3 times nearer (24) | not counted | 24 matched |
+| 4.5 times nearer (12) | not counted | 8 matched for certain; the rest had little on them, or only through a neighbour |
+| Photos of different signs (152 pairs) | not counted | none matched |
+
+Reflections cannot help to join photos: they move with the camera. Nor were borders needed.
 
 ## Floor plans: true black, true white, the rest untouched
 
@@ -553,8 +593,9 @@ What these showed:
    now locate a close-up inside the main picture, which is the hard half. Still to do: read the
    arrow's direction (dark-pixel principal axis plus which end is heavier), find the bar's ends
    and read its number (needs text recognition), and have the app ask for each in turn. Today these are read by tapping on the main picture.
-4. **Reading the legend automatically.** Needs text recognition (ML Kit / Apple Vision, which
-   need the app's own build rather than Expo Go). With OCR, street and place names could also
+4. **Text recognition.** Tried 29 Dec 2026 with Tesseract, which can run in the engine's page, so also in Expo Go (about 7 MB to fetch once). With only the
+   lettering kept and the map turned seven ways: MacRitchie at the size of a full-resolution photo, 74 words, nearly all right; the web-size copies, only 6 to 8. So it is worth
+   building once there are full-size photos to test on. Apple's and Google's own readers are better but need the app's own build. With it, street and place names could also
    be matched against OpenStreetMap names for calibration with no pin at all.
 5. **Recognising that a new photo is a map already in the library**, and merging into it.
    The matching code can do the comparison (see the web photo test); the library flow is not built. Combining is
@@ -603,10 +644,8 @@ Detection
 Combining photos
 - Matching needs enough distinctive detail in the overlap (lettering, junctions). Plain areas
   fail, and the app says so rather than guessing.
-- The two photos should be taken from a similar distance (within about 2x) and overlap by
-  about a third when extending.
-- Joining keeps the first photo where they overlap and does not blend the seam. The result is
-  capped at 2400 px, and nothing recovers detail beyond what each photo holds.
+- Close-ups work up to about 4.5 times nearer than the whole picture. Nearer still, take one in between.
+- Nothing recovers detail beyond what each photo holds.
 - Combining must be done before pins and paths are added; they are not moved afterwards.
 
 Picture correction
@@ -615,12 +654,8 @@ Picture correction
 - Under the strongest reflections pale lines can fade away with them. The untouched picture is kept beside the clean one and used first for
   matching roads. A second photo from another angle fills such places in.
 - Whitening takes a very pale tint for paper.
-- Speed. Timed 28 Dec 2026 in the phone's JavaScript engine on a computer, for Junction 8's three photos (1600 px): matching, combining
-  and cleaning took about 80 s and now take about 24 s. Run from `npx expo start` it was about 130 s and is now about 35 s: that copy
-  is not optimised, so use the published one for real work. Not timed on a phone. What is left is spread out: reading
-  the three JPEGs 3.5 s, matching 7-10 s, combining 4-5 s, cleaning 2.5 s, saving 3 s. Next: pixel work on the GPU or in native code,
-  which Expo Go does not allow.
-- Finished maps stop at 4096 px or 12.5 megapixels, combined photos at 2.6 megapixels, joined close-ups at 3200 px.
+- Speed: see "Heavy work in the browser engine". Not timed on a phone.
+- Finished maps stop at 24 megapixels (6000 px), at 12.5 where the browser engine is not to be had. More would not fit in many phones' memory.
 
 Calibration and position
 - Local correction needs matched road junctions. Pins alone give one turn and scale for the whole picture, so illustrated

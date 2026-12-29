@@ -10,7 +10,6 @@ import { filterMaps, nextName } from '../library';
 import { compassPoint, haversine, offset } from '../geo';
 import { bearingOnPicture, fitGeoRef, geoToPx, pxToGeo } from '../georef';
 import { boardShape, crop, fitEllipse, fitRim, unsquash } from '../homography';
-import { trusted } from '../match';
 import { exifLens, exifLocation, inSingapore, overpassQuery, parseGeoJsonLines } from '../osm';
 import { buildingOutline, detectWalkways, evenLighting, evenLightingAuto, findYouAreHere, invert, isDark, keepInside, lightLines, palette, Raster, sampleColour } from '../raster';
 
@@ -319,12 +318,6 @@ describe('thin coloured trails, as photographed', () => {
 });
 
 describe('when to believe a match', () => {
-  it('trusts points spread over the picture, not a cluster in the legend', () => {
-    const h = [1, 0, 0, 0, 1, 0, 0, 0, 1] as unknown as NonNullable<Parameters<typeof trusted>[0]>['h'];
-    expect(trusted({ h, inliers: 60, spread: 0.3 })).toBe(true);
-    expect(trusted({ h, inliers: 31, spread: 0.08 })).toBe(false);
-    expect(trusted(null)).toBe(false);
-  });
   it('wants a fair length of path before lining a map up', () => {
     const net = (len: number) => ({ nodes: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: len, y: 0 }], edges: [{ a: 'a', b: 'b' }] });
     expect(enoughToAlign(net(900), 1000, 1000)).toBe(true);

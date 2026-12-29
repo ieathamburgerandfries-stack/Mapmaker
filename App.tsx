@@ -1,7 +1,9 @@
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useState } from 'react';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { Engine } from './src/engine';
 import { keepOnMac } from './src/keep';
 import { AddMapScreen } from './src/screens/AddMapScreen';
 import { LibraryScreen } from './src/screens/LibraryScreen';
@@ -32,6 +34,7 @@ export default function App() {
   }, []);
 
   return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
     <SafeAreaProvider>
       <StatusBar style="dark" />
       {view.at === 'map' && open ? (
@@ -45,6 +48,8 @@ export default function App() {
       ) : (
         <LibraryScreen folder={folder} onFolder={setFolder} onAdd={() => setView({ at: 'add' })} onOpen={show} onEdit={(id, step) => setView({ at: 'make', id, step })} />
       )}
+      <Engine />
     </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }

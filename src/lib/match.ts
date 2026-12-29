@@ -1,4 +1,4 @@
-import { applyH, H, homographyLsq, invertH, isConvexQuad, warp } from './homography';
+import { applyH, H, homographyLsq, isConvexQuad } from './homography';
 import type { Raster } from './raster';
 import type { Px } from './types';
 
@@ -11,8 +11,8 @@ import type { Px } from './types';
  * brightness comparisons), fingerprints are paired up, and the projective
  * transform that most pairs agree on is kept (RANSAC).
  *
- * That transform is what both "remove glare with a second photo" and "join
- * several close-ups into one map" are built on.
+ * That transform is what taking out reflections with more photos and joining
+ * close-ups are built on (see join.ts).
  */
 
 type Gray = { w: number; h: number; d: Float32Array };
@@ -124,19 +124,15 @@ const SET = (() => { const t = new Uint8Array(65536); for (let i = 1; i < 65536;
 export type Registration = {
   /** Carries a pixel of the second photo onto the first. */
   h: H;
-  /** How many feature pairs agree with it. Under about 15 is not to be trusted. */
+  /** How many feature pairs agree with it. See `sureness`. */
   inliers: number;
+  /** How many pairs there were in all. */
+  pairs: number;
   /** Share of photo `a` that the agreeing points are spread over, 0..1. */
   spread: number;
+  /** The same for photo `b`. */
+  across: number;
 };
-
-/**
- * Is this a real match? Signs in one series share their legend, icons and logo, so two different
- * maps can agree on a couple of dozen points; but those sit together in one corner, where a true
- * match agrees all over. So points count for more the wider they are spread. (Limit set from 41
- * web photos of NParks signs against the 38 official maps, December 2026.)
- */
-export const trusted = (r: Registration | null): r is Registration => !!r && r.inliers >= 15 && r.inliers * r.spread >= 4;
 
 /** A picture reduced to its distinctive points. Small, and quick to compare with many others. */
 export type Fingerprint = { features: Feature[]; k: number; w: number; h: number };
@@ -147,15 +143,28 @@ export function fingerprint(r: Raster, max = 900, edge = MATCH_EDGE): Fingerprin
   return { features: features(toGray(r, w, h), max), k, w, h };
 }
 
-/** Finds how photo `b` sits on photo `a`. Null when they do not show enough of the same thing. */
-export function register(a: Raster, b: Raster, /** Taken from `a` earlier, if several photos are compared with it. */ A = fingerprint(a)): Registration | null {
-  const first = registerPrints(A, fingerprint(b));
-  if (trusted(first)) return first;
-  // Taken from further away, the board is small in `b`: look at that photo more closely. More points then come from
-  // the wall around it too, so more are kept.
-  const again = registerPrints(A, fingerprint(b, 1600, MATCH_EDGE * 2));
-  return trusted(again) || !first ? again : first;
+/**
+ * How photo `b` sits on photo `a`, both known to be of the same board, however much nearer or further one was taken.
+ *
+ * A close-up shows the print several times larger, and fingerprints only bear a factor of two. So both are compared at
+ * several sizes, and the pairing that is least likely to be chance wins.
+ */
+export function registerAny(A: Fingerprint[], B: Fingerprint[]): Registration | null {
+  let best: Registration | null = null;
+  for (const b of B) for (const a of A) {
+    const r = registerPrints(a, b);
+    if (r && (!best || sureness(r) > sureness(best))) best = r;
+    if (best && sureness(best) > 1.5 && best.inliers >= 60 && Math.max(best.spread, best.across) > 0.4) return best; // beyond doubt, and held in place all over: no need to look closer
+  }
+  return best;
 }
+/** Fingerprints of one photo at several sizes, coarse first. */
+export function prints(r: Raster, edges = [720, 1440, 2880]): Fingerprint[] {
+  const own = Math.max(r.w, r.h);
+  return edges.filter((e, i) => !i || edges[i - 1] < own).map((e) => fingerprint(r, Math.round(900 * (e / 720) ** 1.2), e));
+}
+/** Over 1: more pairs agree than chance would have it. (The rule of Brown and Lowe, 2007, with a margin.) */
+export const sureness = (r: Registration): number => r.inliers / (10 + 0.3 * r.pairs);
 
 /** The transform through four pairs (x, y, u, v in a row in `P`). Same as `homography`, but without making an object per number: it runs thousands of times. */
 function fromFour(P: Float64Array, four: number[], M: Float64Array): H | null {
@@ -268,67 +277,6 @@ export function registerPrints(A: Fingerprint, B: Fingerprint): Registration | n
   if (!isConvexQuad(box)) return null;
   // Area the agreeing points cover: count the cells of an 8 x 8 grid that hold at least one.
   const cells = new Set(agreed.map((k) => Math.floor((k.q.x / wa) * 8) + 8 * Math.floor((k.q.y / ha) * 8)));
-  return { h: full, inliers: agreed.length, spread: cells.size / 64 };
-}
-
-/**
- * Removes glare using a second photo taken from a different angle.
- *
- * Glass adds reflected light on top of the print, and the reflection sits
- * somewhere else in each photo. So wherever the two (lined-up, brightness-
- * matched) photos disagree, the darker one is nearer the truth.
- */
-export function removeGlare(a: Raster, b: Raster, reg: Registration): Raster {
-  const bw = warp(b, invertH(reg.h), a.w, a.h, false);
-  // Match overall brightness per channel on the area both photos cover.
-  const gain = [1, 1, 1];
-  for (let c = 0; c < 3; c++) {
-    let sa = 0, sb = 0;
-    for (let i = 0; i < a.data.length; i += 16) if (bw.data[i + 3]) { sa += a.data[i + c]; sb += bw.data[i + c]; }
-    gain[c] = sb > 0 ? sa / sb : 1;
-  }
-  const out = new Uint8ClampedArray(a.data);
-  for (let i = 0; i < out.length; i += 4) {
-    if (!bw.data[i + 3]) continue;
-    const r = bw.data[i] * gain[0], g = bw.data[i + 1] * gain[1], bl = bw.data[i + 2] * gain[2];
-    const ya = 0.299 * a.data[i] + 0.587 * a.data[i + 1] + 0.114 * a.data[i + 2], yb = 0.299 * r + 0.587 * g + 0.114 * bl;
-    // Blend smoothly from "average" (they agree) to "darker one" (they clearly differ).
-    const t = Math.min(1, Math.abs(ya - yb) / 30);
-    const pickB = yb < ya ? 1 : 0;
-    const wb = 0.5 * (1 - t) + pickB * t;
-    out[i] = a.data[i] * (1 - wb) + r * wb;
-    out[i + 1] = a.data[i + 1] * (1 - wb) + g * wb;
-    out[i + 2] = a.data[i + 2] * (1 - wb) + bl * wb;
-  }
-  return { w: a.w, h: a.h, data: out };
-}
-
-/**
- * Joins photo `b` onto photo `a`, growing the picture to hold both. Where
- * they overlap `a` is kept. `maxEdge` caps the result's longer side.
- */
-export function stitch(a: Raster, b: Raster, reg: Registration, maxEdge = 2400): Raster {
-  const corners = [{ x: 0, y: 0 }, { x: b.w, y: 0 }, { x: b.w, y: b.h }, { x: 0, y: b.h }].map((p) => applyH(reg.h, p));
-  const x0 = Math.floor(Math.min(0, ...corners.map((p) => p.x))), y0 = Math.floor(Math.min(0, ...corners.map((p) => p.y)));
-  const x1 = Math.ceil(Math.max(a.w, ...corners.map((p) => p.x))), y1 = Math.ceil(Math.max(a.h, ...corners.map((p) => p.y)));
-  const k = Math.min(1, maxEdge / Math.max(x1 - x0, y1 - y0));
-  const w = Math.round((x1 - x0) * k), h = Math.round((y1 - y0) * k);
-  // Output pixel -> a's frame: p / k + (x0, y0).
-  const toA: H = [1 / k, 0, x0, 0, 1 / k, y0, 0, 0, 1];
-  const inv = invertH(reg.h);
-  const mul = (m: H, n: H): H => [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => m[r * 3] * n[c] + m[r * 3 + 1] * n[3 + c] + m[r * 3 + 2] * n[6 + c]));
-  const fromA = warp(a, toA, w, h, false), fromB = warp(b, mul(inv, toA), w, h, false);
-  // Match b's brightness to a's where they overlap, so the join does not show as a step.
-  const gain = [1, 1, 1];
-  for (let c = 0; c < 3; c++) {
-    let sa = 0, sb = 0;
-    for (let i = 0; i < fromA.data.length; i += 16) if (fromA.data[i + 3] && fromB.data[i + 3]) { sa += fromA.data[i + c]; sb += fromB.data[i + c]; }
-    gain[c] = sb > 0 ? Math.min(2, Math.max(0.5, sa / sb)) : 1;
-  }
-  const out = new Uint8ClampedArray(w * h * 4).fill(255);
-  for (let i = 0; i < out.length; i += 4) {
-    if (fromA.data[i + 3]) { out[i] = fromA.data[i]; out[i + 1] = fromA.data[i + 1]; out[i + 2] = fromA.data[i + 2]; }
-    else if (fromB.data[i + 3]) { out[i] = fromB.data[i] * gain[0]; out[i + 1] = fromB.data[i + 1] * gain[1]; out[i + 2] = fromB.data[i + 2] * gain[2]; }
-  }
-  return { w, h, data: out };
+  const there = new Set(agreed.map((k) => Math.floor((k.p.x / B.w) * 8) + 8 * Math.floor((k.p.y / B.h) * 8)));
+  return { h: full, inliers: agreed.length, pairs: pairs.length, spread: cells.size / 64, across: there.size / 64 };
 }

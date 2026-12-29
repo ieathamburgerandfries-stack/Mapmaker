@@ -2,18 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { breathe, loadPixels, savePixels } from '../imageio';
+import { run } from '../engine';
+import type { Work } from '../engine/core';
+import { breathe, savePicture } from '../imageio';
 import { restoreFromFile } from '../keep';
-import { mergeAngles } from '../lib/clean';
 import { nextName, parseFloor } from '../lib/library';
-import { Fingerprint, fingerprint, register, Registration, stitch, trusted } from '../lib/match';
-import { invertH, warp } from '../lib/homography';
-import type { Raster } from '../lib/raster';
-import { findUpright, frameOf, straightLines } from '../lib/upright';
 import type { MapDoc, MapKind } from '../lib/types';
 import { getPictures, Shot } from '../pick';
 import { CLEAN, PICTURE, StepBar } from '../steps';
-import { addMap, current, importImage, newId } from '../store';
+import { addMap, current, importImage, newId, fileUri } from '../store';
 import { Button, colors, notify } from '../ui';
 
 /** What each kind of place means for the rest of the process. Shown when choosing, so it is clear why it is asked. */
@@ -99,39 +96,33 @@ export function AddMapScreen(props: {
   const STEPS = [
     { title: `${whole}, square-on`, why: 'The base picture. Stand straight in front, fill the frame, keep all of it in shot.' },
     { title: `${whole} again, from other angles`, why: 'Step to the left, to the right, crouch. Reflections move and the print does not, so each angle clears away more of them. One helps, three is better. Skip if there is no glare.' },
-    { title: 'Close-ups, each overlapping the last by a third', why: 'Joined on for fine detail and thin lines. Add as many as you like, all at once from your photos or one by one.' },
+    { title: 'Close-ups, or the parts that did not fit', why: 'For fine detail, or for a board too wide for one photo. In any order and of any shape: each only needs a few lines or names that another photo shows too. Plain white corners can be left out.' },
   ];
   const [guide, setGuide] = useState<{ step: number; log: string[]; left: number } | null>(null);
-  type Guided = { front: Raster | null; print: Fingerprint | null; base: Raster | null; angles: { raster: Raster; reg: Registration }[]; /** Angles matched but not combined yet. */ due: boolean; /** Straightened, because close-ups were joined on. */ flat: boolean; first: Shot | null; queue: Promise<void> };
-  const blank = (): Guided => ({ front: null, print: null, base: null, angles: [], due: false, flat: false, first: null, queue: Promise.resolve() });
+  type Guided = { first: Shot | null; angles: Shot[]; closeups: Shot[]; queue: Promise<void> };
+  const blank = (): Guided => ({ first: null, angles: [], closeups: [], queue: Promise.resolve() });
   const work = useRef<Guided>(blank());
-  /** The angles are combined once, when no more are coming, and not again after each. */
-  const combine = async (w: Guided) => { if (!w.due || !w.front) return; w.due = false; await breathe(); w.base = mergeAngles(w.front, w.angles); };
   const say = (line: string) => setGuide((g) => (g ? { ...g, log: [...g.log, line], left: g.left - 1 } : g));
+  const ref = (p: { uri: string; width: number; height: number }) => ({ uri: p.uri, width: p.width, height: p.height });
 
+  /** Each photo is checked against those before it as soon as it is there, so that one that will not do can be taken again. The combining comes at the end, from the originals. */
   async function guidedPhotos(from: 'camera' | 'library') {
     if (!guide) return;
     const step = guide.step;
     try {
       const got = await getPictures(from, step > 0);
       if (!got.length) return;
-      setGuide((g) => (g ? { ...g, step: step === 0 ? 1 : g.step, left: g.left + got.length } : g)); // move on at once; the work follows behind
       const w = work.current;
+      if (step === 0) { w.first = got[0]; w.angles = []; w.closeups = []; setGuide((g) => (g ? { ...g, step: 1, log: ['Base picture ready.'] } : g)); return; }
+      setGuide((g) => (g ? { ...g, left: g.left + got.length } : g)); // go on at once; the work follows behind
       for (const [i, shot] of got.entries()) w.queue = w.queue.then(async () => {
-        const which = got.length > 1 ? ` ${i + 1} of ${got.length}` : '';
+        const which = got.length > 1 ? ` ${i + 1} of ${got.length}` : '', what = step === 1 ? 'Angle' : 'Close-up';
         try {
           await breathe();
-          const { raster } = await loadPixels(shot.uri, shot.width, shot.height, 1600);
-          if (step === 0 || !w.front || !w.base) { w.front = w.base = raster; w.print = fingerprint(raster); w.angles = []; w.due = false; w.first = shot; return say('Base picture ready.'); }
-          if (step === 2) {
-            await combine(w);
-            // Joined to a slanted photo, the whole could no longer be straightened: so that comes first.
-            if (!w.flat) { const b: Raster = w.base, u = findUpright(straightLines(b), b.w, b.h, w.first?.lens), f = u?.sure ? frameOf(u.h, { x0: 0, y0: 0, x1: b.w, y1: b.h }, 2200) : null; if (f) w.base = warp(b, invertH(f.h), f.w, f.h2); w.flat = true; }
-          }
-          const reg = step === 1 ? register(w.front, raster, w.print ?? undefined) : register(w.base, raster);
-          if (!trusted(reg)) return say(step === 1 ? `Angle${which} could not be matched: left out.` : `Close-up${which} could not be matched: left out. Overlap it more with what is already covered.`);
-          if (step === 1) { w.angles.push({ raster, reg }); w.due = true; say(`Angle${which} matched.`); }
-          else { w.base = stitch(w.base, raster, reg); say(`Close-up${which} joined on (now ${w.base.w} × ${w.base.h}).`); }
+          const mine = step === 1 ? w.angles : w.closeups;
+          if (!(await run('matches', { base: ref(w.first!), placed: mine.map(ref), shot: ref(shot) }))) return say(`${what}${which} could not be matched: left out. ${step === 1 ? 'It has to show the same board.' : 'It needs a few lines or names that another photo shows too.'}`);
+          mine.push(shot);
+          say(`${what}${which} matched.`);
         } catch (e) {
           say('A picture could not be read: left out. ' + String((e as Error)?.message ?? e));
         }
@@ -145,9 +136,19 @@ export function AddMapScreen(props: {
     try {
       const w = work.current;
       await w.queue;
-      await combine(w);
-      if (!w.base || !w.first) return setGuide(null);
-      await begin([w.first], { image: await savePixels(w.base, newId(), 95), width: w.base.w, height: w.base.h, ...(w.flat ? { flat: true } : {}) });
+      if (!w.first) return setGuide(null);
+      const first = w.first, share = (what: string) => (v: number) => setBusy(`${what}… ${Math.round(v * 100)}%`);
+      let base = ref(first), ready: MapDoc['base'];
+      const keep = async (mode: 'angles' | 'closeups', others: Shot[], look?: Work) => {
+        const r = others.length ? await run('join', { mode, base, others: others.map(ref), look }, share(mode === 'angles' ? 'Taking out reflections' : 'Joining the close-ups')) : null;
+        if (!r) return;
+        ready = { image: await savePicture(r.image.bytes, newId(), 'jpg'), width: r.image.w, height: r.image.h, cover: r.cover, ...(r.flat ? { flat: true } : {}) };
+        base = { uri: fileUri(ready.image), width: ready.width, height: ready.height };
+      };
+      await keep('angles', w.angles);
+      // Joined to a slanted photo, the whole could no longer be straightened: so that comes first, where the photo says how.
+      await keep('closeups', w.closeups, { photo: base, settings: { width: base.width, height: base.height, lens: first.lens, indoor: kind === 'floorplan' } });
+      await begin([first], ready);
     } catch (e) {
       notify('Could not finish', String((e as Error)?.message ?? e));
     } finally {

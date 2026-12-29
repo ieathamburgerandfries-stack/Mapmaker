@@ -75,7 +75,7 @@ function percentileGrid(w: number, h: number, cells: number, p: number, value: (
 }
 
 /** Mean over a square of side 2R+1, in two passes; at the edges, over what there is. No calls in the loops: it runs on every pixel many times. */
-function blur(v: Float32Array, w: number, h: number, R: number): Float32Array {
+export function blur(v: Float32Array, w: number, h: number, R: number): Float32Array {
   const tmp = new Float32Array(w * h), out = new Float32Array(w * h), kx = new Float64Array(w), sum = new Float64Array(w);
   for (let x = 0; x < w; x++) kx[x] = 1 / (Math.min(w - 1, x + R) - Math.max(0, x - R) + 1);
   for (let y = 0, row = 0; y < h; y++, row += w) {
@@ -415,7 +415,7 @@ export function cleanPrint(r: Raster, dark = isDark(r), opts: CleanOptions = {})
 }
 
 /** Grey copy at 1/k size, by averaging. */
-function greyAt(r: Raster, k: number): { w: number; h: number; v: Float32Array } {
+export function greyAt(r: Raster, k: number): { w: number; h: number; v: Float32Array } {
   const w = Math.max(1, Math.floor(r.w / k)), h = Math.max(1, Math.floor(r.h / k)), v = new Float32Array(w * h), s = r.data, f = 1 / (k * k);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     let t = 0;
@@ -425,12 +425,12 @@ function greyAt(r: Raster, k: number): { w: number; h: number; v: Float32Array }
   return { w, h, v };
 }
 
-type Shift = (x: number, y: number) => { x: number; y: number };
+export type Shift = (x: number, y: number) => { x: number; y: number };
 /**
  * Calls `each` for every pixel of a w x h picture with its place in another. The place is worked out exactly at the corners
  * of small blocks and evenly in between, which is a hundred times less work and never more than a hair off.
  */
-function eachPlace(w: number, h: number, to: Shift, each: (p: number, x: number, y: number) => void, want?: (x0: number, y0: number, x1: number, y1: number) => boolean) {
+export function eachPlace(w: number, h: number, to: Shift, each: (p: number, x: number, y: number) => void, want?: (x0: number, y0: number, x1: number, y1: number) => boolean) {
   const B = 16;
   for (let y0 = 0; y0 < h; y0 += B) for (let x0 = 0; x0 < w; x0 += B) {
     const x1 = Math.min(w, x0 + B), y1 = Math.min(h, y0 + B);
@@ -444,7 +444,7 @@ function eachPlace(w: number, h: number, to: Shift, each: (p: number, x: number,
 }
 
 /** A grey picture seen through `to`, and which of its pixels the other picture covers. */
-function lay(g: { w: number; h: number; v: Float32Array }, w: number, h: number, to: Shift): { v: Float32Array; has: Float32Array } {
+export function lay(g: { w: number; h: number; v: Float32Array }, w: number, h: number, to: Shift): { v: Float32Array; has: Float32Array } {
   const v = new Float32Array(w * h), has = new Float32Array(w * h), s = g.v, gw = g.w, X = gw - 1, Y = g.h - 1;
   eachPlace(w, h, to, (p, x, y) => {
     if (!(x >= 0 && y >= 0 && x < X && y < Y)) return;
@@ -459,7 +459,7 @@ function lay(g: { w: number; h: number; v: Float32Array }, w: number, h: number,
  * How far photo `b`, already laid on `a`, is out of place, piece by piece. One transform for the whole board leaves a few
  * pixels of error where few points matched or the board is not flat, and a line that is a few pixels out shows up twice.
  */
-function settle(a: Float32Array, b: Float32Array, has: Float32Array, w: number, h: number): Shift {
+export function settle(a: Float32Array, b: Float32Array, has: Float32Array, w: number, h: number): Shift {
   const edge = Math.max(w, h), cell = Math.max(24, Math.round(edge / 16)), reach = Math.max(3, Math.round(edge / 130));
   // Only detail counts: light and shade differ between the photos.
   const sharp = (v: Float32Array) => { const m = blur(v, w, h, Math.max(3, Math.round(edge / 150))); for (let p = 0; p < v.length; p++) m[p] = v[p] - m[p]; return m; };
@@ -504,11 +504,12 @@ function settle(a: Float32Array, b: Float32Array, has: Float32Array, w: number, 
  *
  * The deciding is done on small copies. At full size only the parts where another photo is really used are worked on.
  */
-export function mergeAngles(a: Raster, others: { raster: Raster; reg: Registration }[]): Raster {
+export type Layer = { /** From a pixel of the base to one of this photo. */ to: Shift; gain: number[]; /** How much of the picture comes from it, on the small copy. */ share: Float32Array };
+export function weighAngles(a: Raster, others: { raster: Raster; reg: Pick<Registration, 'h'> }[]): { k: number; sw: number; sh: number; layers: Layer[] } {
   const { w, h } = a, edge = Math.max(w, h), half = edge > 700 ? 2 : 1, k = half * (edge > 700 ? 2 : 1); // k: size of the copy that decides
   const fine = greyAt(a, half), rough = greyAt(a, k), sw = rough.w, sh = rough.h, R = Math.max(1, Math.round(edge / 160 / k));
   const base = blur(rough.v, sw, sh, R);
-  const layers: { r: Raster; to: Shift; gain: number[]; low: Float32Array; share: Float32Array }[] = [];
+  const layers: (Layer & { low: Float32Array })[] = [];
   for (const { raster: b, reg } of others) {
     const H = invertH(reg.h), g = greyAt(b, half);
     const straight = (x: number, y: number) => { const q = H[6] * x + H[7] * y + H[8]; return { x: (H[0] * x + H[1] * y + H[2]) / q, y: (H[3] * x + H[4] * y + H[5]) / q }; };
@@ -527,7 +528,7 @@ export function mergeAngles(a: Raster, others: { raster: Raster; reg: Registrati
     const gain = q.map((v) => { v.sort((x, y) => x - y); return v.length ? Math.min(3, Math.max(0.33, v[v.length >> 1])) : 1; });
     const seen = lay(g, sw, sh, between(k, half, to)), full = blur(seen.has, sw, sh, R), low = blur(seen.v, sw, sh, R), bright = 0.299 * gain[0] + 0.587 * gain[1] + 0.114 * gain[2];
     for (let p = 0; p < low.length; p++) low[p] = full[p] > 0.98 ? (low[p] / full[p]) * bright : 1e6; // near this photo's edge it has no say
-    layers.push({ r: b, to: between(1, 1, to), gain, low, share: new Float32Array(low.length) });
+    layers.push({ to: between(1, 1, to), gain, low, share: new Float32Array(low.length) });
   }
   // A little light is taken out of a single photo well enough. Only where the base has clearly more is another worth its softer lines.
   const SLACK = 12, n = sw * sh;
@@ -539,9 +540,13 @@ export function mergeAngles(a: Raster, others: { raster: Raster; reg: Registrati
     for (const l of layers) { const e = (l.low[p] - least) / 5; t += l.share[p] = e > 6 ? 0 : Math.exp(-e * e); }
     for (const l of layers) l.share[p] = l.share[p] / t < 0.02 ? 0 : l.share[p] / t;
   }
+  return { k, sw, sh, layers };
+}
+export function mergeAngles(a: Raster, others: { raster: Raster; reg: Pick<Registration, 'h'> }[]): Raster {
+  const { w, h } = a, { k, sw, sh, layers } = weighAngles(a, others);
   const out = new Uint8ClampedArray(a.data), took = new Float32Array(w * h), add = new Float32Array(w * h * 3);
-  for (const { r: b, to, gain, share } of layers) {
-    const s = b.data, bw = b.w, X = bw - 1, Y = b.h - 1, [g0, g1, g2] = gain;
+  for (const [n, { to, gain, share }] of layers.entries()) {
+    const b = others[n].raster, s = b.data, bw = b.w, X = bw - 1, Y = b.h - 1, [g0, g1, g2] = gain;
     eachPlace(w, h, to, (p, x, y) => {
       if (!(x >= 0 && y >= 0 && x < X && y < Y)) return;
       // This photo's share here, read smoothly from the small copy.

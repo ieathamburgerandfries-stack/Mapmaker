@@ -67,7 +67,7 @@ export type MapDoc = {
   /** What is printed beside the map: its legend, warnings, a title. Shown under the map, and can be hidden. */
   legend?: { image: string; width: number; height: number };
   /** Several photos of the board combined into one: used in place of `source`. `flat`: straightened already. */
-  base?: { image: string; width: number; height: number; flat?: boolean };
+  base?: { image: string; width: number; height: number; flat?: boolean; /** The photos' outlines on it, if they leave parts of it bare. */ cover?: Px[][] };
   /** The board does not shine: no reflections are looked for. */
   matte?: boolean;
   /** A park map that keeps the photo's colours, rather than NParks' printed ones. */

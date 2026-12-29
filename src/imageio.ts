@@ -78,26 +78,31 @@ export const photoReader = (uri: string, width: number, height: number): Reader 
   return { raster: { w, h, data }, x: left * kx, y: top * kx, k: kx };
 };
 
-/** Pixels as something the screen can show for now. Not kept: the phone clears such files by itself. */
-export async function showPixels(r: Raster, id: string): Promise<string> {
-  const bytes = jpegBytes(r, 90);
-  if (Platform.OS === 'web') return 'data:image/jpeg;base64,' + toBase64(bytes);
-  const file = new File(Paths.cache, `look-${id}.jpg`);
+/** Bytes, or the same as base64 the way they came from the engine. */
+type Bytes = Uint8Array | string;
+async function put(file: File, bytes: Bytes) {
   if (file.exists) file.delete();
   file.create();
-  await file.write(bytes);
+  if (typeof bytes === 'string') file.write(bytes, { encoding: 'base64' }); else file.write(bytes);
+}
+const dataUri = (type: string, bytes: Bytes) => `data:image/${type};base64,` + (typeof bytes === 'string' ? bytes : toBase64(bytes));
+
+/** A picture the screen can show for now. Not kept: the phone clears such files by itself. */
+export async function showPicture(bytes: Bytes, id: string): Promise<string> {
+  if (Platform.OS === 'web') return dataUri('jpeg', bytes);
+  const file = new File(Paths.cache, `look-${id}.jpg`);
+  await put(file, bytes);
   return file.uri;
 }
 
-/** Saves a finished PNG in app storage. Returns what to keep in MapDoc.image. */
-export async function savePng(bytes: Uint8Array, id: string): Promise<string> {
-  if (Platform.OS === 'web') return 'data:image/png;base64,' + toBase64(bytes);
-  const name = `map-${id}.png`, file = new File(Paths.document, name);
-  if (file.exists) file.delete();
-  file.create();
-  await file.write(bytes);
+/** Saves a finished picture in app storage. Returns what to keep in MapDoc.image. */
+export async function savePicture(bytes: Bytes, id: string, type: 'png' | 'jpg'): Promise<string> {
+  if (Platform.OS === 'web') return dataUri(type === 'png' ? 'png' : 'jpeg', bytes);
+  const name = `map-${id}.${type}`;
+  await put(new File(Paths.document, name), bytes);
   return name;
 }
+export const savePng = (bytes: Bytes, id: string) => savePicture(bytes, id, 'png');
 
 function jpegBytes(r: Raster, quality: number): Uint8Array {
   // jpeg-js's encoder calls Buffer.from, which React Native does not have. Lend it a

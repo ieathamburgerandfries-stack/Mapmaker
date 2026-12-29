@@ -24,8 +24,8 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Glare and reflections | Cleaning starts by itself and goes on while you fill in the name. It finds the walls and lines first and protects them, then takes reflections out of a single photo: they add light but leave the ink's colour, so the print can be told from them. More photos from other angles improve it, since reflections move and the print does not. |
 | Everything around the plan | Turned to plain white. Tap a part to change what it is: map, legend or left out. |
 | Legend | Found and set apart: shown under the map, where it can be hidden, and under the map in the PDF. |
-| Sharp photos | The finished map is drawn from the original photo, up to 4096 px on its long side (about 12 megapixels), and goes into the PDF pixel for pixel. |
-| Big maps from close-ups | *More*, *Add close-ups*: overlapping photos are matched and joined on. |
+| Sharp photos | The finished map is drawn from the original photo, up to 24 megapixels (6000 px on its long side), and goes into the PDF pixel for pixel. |
+| Big maps from close-ups | *More*, *Add close-ups*, or guided capture: photos from any distance, in any order and of any outline are matched and joined, the sharpest one winning at each spot. Neighbours need to share only a few lines or names. |
 | Shade, dim light, metal, dark boards | The background becomes white and white-on-black boards become black on white. |
 | Floor plans with true black and white | What is nearly white becomes exactly white, what is nearly black exactly black, and walls that are recognised are solid black. Everything else stays: coloured icons and routes, grey areas, and the close lines of stairs and escalators. |
 | Park maps in their printed colours | An outdoor sign is compared with the colours of the 40 maps NParks publishes. If one fits, flat areas get exactly those colours and clean edges; routes, pins, icons and small lettering stay as photographed. Other maps are left alone, and a switch turns it off. |
@@ -153,10 +153,11 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
   model, which this version does not use.
 - **Alignment needs OpenStreetMap coverage** and an internet connection, and looks up to 6 km around
   your pins.
-- **Picture processing runs in JavaScript.** Cleaning a 12-megapixel photo took about 8 s to show and 11 s more to finish behind, and combining three photos about 24 s, in the phone's
-  JavaScript engine on a computer, and longer when served by `npx expo start`; a phone may be slower or faster. Placing a sign by its roads took about 50 s there, behind the other steps. Straightening by the roads takes minutes.
+- **Picture processing runs in JavaScript**, in a hidden page in the phone's browser engine, which is 5-10 times as fast as Expo Go's own. A 48-megapixel photo took 8 s there on a
+  computer, from photo to finished 24-megapixel map. If that page does not start, the app's own engine does it, slower and up to 12.5 megapixels. *Clean up*, *More* says how long each step took and where.
+  After changing anything under `src/lib` or `src/engine`, `npm run engine` remakes the page (`npm start` and `npm run share` do so themselves, and a test checks it).
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (152 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (154 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
@@ -171,7 +172,8 @@ src/lib/                     pure logic, no React (unit-tested)
   georef.ts                  fit picture <-> world from control points (least squares)
   raster.ts                  lighting, colours, palette, walkway detection, gap bridging
   homography.ts              perspective correction, cut-off boards, cropping
-  match.ts                   lining up two photos (ORB-style features + RANSAC), glare removal, stitching
+  match.ts                   lining up two photos taken from any distance (ORB-style features + RANSAC)
+  join.ts                    several photos made into one, at full sharpness
   junctions.ts               placing a map by its road junctions, from a pin
   roadslide.ts               placing a sign by all its roads, from the GPS position alone
   align.ts                   automatic alignment against OpenStreetMap footpaths
@@ -197,6 +199,7 @@ src/lib/                     pure logic, no React (unit-tested)
   pcn.ts, pcnData.ts         where the park connectors run (NParks, Singapore Open Data Licence)
 src/imageio.ts               picture pixels in and out (expo-image-manipulator + jpeg-js)
 src/components/MapCanvas.tsx pan / pinch / tap picture with an SVG overlay
+src/engine/                  heavy work in the phone's browser engine: the operations (core.ts), the page (page.ts), the app's side (index.tsx)
 src/work.ts                  looking at and drawing pictures in the background, one at a time
 src/once.ts                  one system screen (picker, camera, share sheet) at a time
 src/steps.tsx                the numbered steps and their dropdown

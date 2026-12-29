@@ -21,8 +21,8 @@ export type LocationState = {
 const NOTHING: LocationState = { status: 'starting', coords: null, raw: null, heading: null, headingSource: 'none', compassAccuracy: null };
 let recent: { at: number; state: LocationState } | null = null;
 
-/** Live, smoothed GPS position and facing direction while the screen is open (foreground only). */
-export function useLocation(): LocationState {
+/** Live, smoothed GPS position and facing direction while the screen is open (foreground only). `calm`: the direction matters little, and is passed on about once a second; each time redraws the screen. */
+export function useLocation(calm = false): LocationState {
   // Stepping from one map to another starts this afresh. Begin from a moments-old position rather than none.
   const [state, setState] = useState<LocationState>(() => (recent && Date.now() - recent.at < 15000 ? recent.state : NOTHING));
   useEffect(() => {
@@ -36,7 +36,7 @@ export function useLocation(): LocationState {
     let compass: number | null = null;
     let compassAccuracy: number | null = null;
     let last: Fix | null = null;
-    let shown: number | null = null;
+    let shown: number | null = null, told = 0;
 
     /** Works out the facing direction from the freshest compass and GPS readings. */
     const facing = () => {
@@ -77,7 +77,8 @@ export function useLocation(): LocationState {
             const accChanged = compassAccuracy !== h.accuracy;
             compassAccuracy = h.accuracy;
             const f = facing();
-            if (f.changed || accChanged) setState((s) => ({ ...s, heading: f.heading, headingSource: f.headingSource, compassAccuracy }));
+            if (calm && Date.now() - told < 1000) return;
+            if (f.changed || accChanged) { told = Date.now(); setState((s) => ({ ...s, heading: f.heading, headingSource: f.headingSource, compassAccuracy })); }
           });
           if (cancelled) return head.remove();
           subs.push(head);
@@ -94,7 +95,7 @@ export function useLocation(): LocationState {
       cancelled = true;
       subs.forEach((s) => s.remove());
     };
-  }, []);
+  }, [calm]);
 
   return state;
 }

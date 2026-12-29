@@ -100,7 +100,8 @@ export function readInks(r: Raster, want: (p: number) => boolean = () => true): 
     const e = x < rim || y < rim || x > w - rim || y > h - rim ? 1 : 0;
     if (b) { b[0]++; b[1] += R; b[2] += G; b[3] += B; b[4] += e; } else bins.set(k, [1, R, G, B, e]);
   }
-  const cells = [...bins.values()].map(([n, R, G, B, e]) => ({ n, e, c: [R / n, G / n, B / n] as Lab, lab: labOf(R / n, G / n, B / n), used: false }));
+  // Rare shades cannot be a colour of the map, only noise around one: left out, which saves nearly all of the comparing.
+  const cells = [...bins.values()].filter((b) => b[0] > Math.max(2, 2e-5 * all)).sort((a, b) => b[0] - a[0]).slice(0, 1200).map(([n, R, G, B, e]) => ({ n, e, c: [R / n, G / n, B / n] as Lab, lab: labOf(R / n, G / n, B / n), used: false }));
   const list: Ink[] = [{ seen: [255, 255, 255], lab: [100, 0, 0], share: 1, rim: 0, to: [255, 255, 255], name: 'paper' }, { seen: [20, 20, 20], lab: labOf(20, 20, 20), share: 1, rim: 0, to: [0, 0, 0], name: 'black' }];
   // The commonest colour takes in what is close to it; then the next.
   while (list.length < 24) {

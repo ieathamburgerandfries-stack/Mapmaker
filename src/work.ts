@@ -1,14 +1,13 @@
 import { useSyncExternalStore } from 'react';
 
-import { breathe, loadPixels, photoReader, savePixels, savePng, showPixels } from './imageio';
-import { fetchBuildings } from './lib/footprint';
+import { run } from './engine';
+import type { LookInfo, PhotoRef, Sought, Work } from './engine/core';
+import { breathe, savePicture, showPicture } from './imageio';
 import type { Parts } from './lib/plan';
-import { drawIt, inksOf, Look, lookAt, preview, Settings } from './lib/prepare';
-import { buildingOutline, findYouAreHere, lightLines } from './lib/raster';
+import type { Settings } from './lib/prepare';
 import { fetchRoads } from './lib/osm';
-import { OnStreets, placeByStreets } from './lib/roadslide';
-import { Placement, placeByShape } from './lib/slide';
-import type { LatLng, MapDoc, Px } from './lib/types';
+import type { OnStreets } from './lib/roadslide';
+import type { LatLng, MapDoc } from './lib/types';
 import { current, fileUri, imageUri, newId, setPicture, updateMap } from './store';
 
 /**
@@ -19,7 +18,7 @@ export type Job = {
   phase: 'looking' | 'ready' | 'drawing' | 'done' | 'failed';
   /** The picture shown is being drawn anew: black and white, or in printed colours. */ painting?: boolean; /** A park map whose printed colours were recognised. */ printed?: boolean;
   /** 0..1, while busy. */ share: number;
-  look?: Look; /** The first look, to show. */ uri?: string;
+  look?: LookInfo; /** The first look, to show. */ uri?: string;
   error?: string;
   /** Which of the two failed. */ at?: 'look' | 'draw';
   /** Agreed to in advance: draw as soon as the look is there. */ go?: boolean;
@@ -42,8 +41,10 @@ export const fresh = (m: MapDoc): MapDoc => ({ ...m, controlPoints: [], roads: u
 
 /** The photo a map is made from. */
 export const photoOf = (m: MapDoc) => m.base ?? m.source ?? { image: m.image, width: m.width, height: m.height };
-export const readerOf = (m: MapDoc) => { const p = photoOf(m); return photoReader(fileUri(p.image), p.width, p.height); };
-const settingsOf = (m: MapDoc): Settings => { const p = photoOf(m); return { width: p.width, height: p.height, lens: m.source?.lens, indoor: m.kind === 'floorplan', corners: m.corners, flat: m.base?.flat, matte: m.matte, asPhoto: m.asPhoto }; };
+/** Its photo and how to treat it, the way the engine wants them. */
+export const workOf = (m: MapDoc): Work => { const p = photoOf(m); return { photo: { uri: fileUri(p.image), width: p.width, height: p.height }, settings: settingsOf(m) }; };
+const pictureOf = (m: MapDoc): PhotoRef => ({ uri: imageUri(m), width: m.width, height: m.height });
+const settingsOf = (m: MapDoc): Settings => { const p = photoOf(m); return { width: p.width, height: p.height, lens: m.source?.lens, indoor: m.kind === 'floorplan', corners: m.corners, flat: m.base?.flat, matte: m.matte, asPhoto: m.asPhoto, cover: m.base?.cover }; };
 
 async function next() {
   if (running) return;
@@ -73,7 +74,7 @@ export function look(id: string, first = true) {
     const m = mapOf(id);
     if (!m || turn.get(id) !== me) return;
     try {
-      const l = await lookAt(readerOf(m), settingsOf(m), breathe), uri = await showPixels(l.clean, newId());
+      const { info: l, image: seen } = await run('look', workOf(m)), uri = await showPicture(seen.bytes, newId());
       if (turn.get(id) !== me) return; // asked again meanwhile, with other settings
       say(id, { phase: 'ready', look: l, uri });
       paint(id);
@@ -96,9 +97,10 @@ function paint(id: string) {
   if (!l || jobs.get(id)?.go) return;
   say(id, { painting: true });
   add(id, async () => {
-    if (jobs.get(id)?.look !== l) return; // changed again meanwhile
+    const m = mapOf(id);
+    if (!m || jobs.get(id)?.look !== l) return; // changed again meanwhile
     try {
-      const printed = !l.settings.indoor && !!inksOf(l), uri = await showPixels(await preview(l, breathe), newId());
+      const { image: seen, printed } = await run('preview', { ...workOf(m), parts: l.parts }), uri = await showPicture(seen.bytes, newId());
       if (jobs.get(id)?.look === l) say(id, { uri, painting: false, printed });
     } catch { say(id, { painting: false }); }
   }, true);
@@ -115,8 +117,8 @@ export function draw(id: string) {
     const m = mapOf(id);
     if (!m || turn.get(id) !== me) return;
     try {
-      const d = await drawIt(readerOf(m), l, breathe, (share) => say(id, { share })), image = await savePng(d.map.png, newId()), plain = await savePixels(d.plain, newId(), 90);
-      const legend = d.legend ? { image: await savePng(d.legend.png, newId()), width: d.legend.w, height: d.legend.h } : undefined;
+      const d = await run('draw', { ...workOf(m), parts: l.parts }, (share) => say(id, { share })), image = await savePicture(d.map.bytes, newId(), 'png'), plain = await savePicture(d.plain.bytes, newId(), 'jpg');
+      const legend = d.legend ? { image: await savePicture(d.legend.bytes, newId(), 'png'), width: d.legend.w, height: d.legend.h } : undefined;
       if (!mapOf(id) || turn.get(id) !== me) return;
       setPicture(id, { image, width: d.map.w, height: d.map.h, plain, legend }, (x) => ({ ...fresh(x), due: undefined, here: d.here, walls: d.outline }));
       say(id, { phase: 'done', share: 1 });
@@ -140,21 +142,14 @@ export function forget(id: string) {
 
 /** A photo taken indoors says where it was to within about this many metres. */
 export const PHOTO_REACH = 60;
-export type Sought = { /** The plan's outer walls. Null: none were found. */ outline: Px[] | null; places: Placement[] };
+export type { Sought };
 let sought: { key: string; done: Promise<Sought> } | null = null;
 
 /** Slides a floor plan over everything built around a position. Asked twice for the same, it is worked out once. */
 export function seek(m: MapDoc, at: LatLng, reach: number): Promise<Sought> {
   const key = [m.id, m.image, at.lat.toFixed(5), at.lng.toFixed(5), Math.round(reach)].join();
   if (sought?.key === key) return sought.done;
-  const done = (async (): Promise<Sought> => {
-    const { raster, scale } = await loadPixels(imageUri(m), m.width, m.height, 1000);
-    await breathe();
-    const outline = m.walls ?? buildingOutline(lightLines(raster))?.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale }));
-    if (!outline) return { outline: null, places: [] };
-    const mark = m.takenAt && !m.here ? findYouAreHere(raster) : null;
-    return { outline, places: await placeByShape(outline, m.width, m.height, at, reach, { here: (m.takenAt && m.here) || (mark ? { x: mark.tip.x * scale, y: mark.tip.y * scale } : undefined), pause: breathe, buildings: fetchBuildings }) };
-  })();
+  const done = run('seek', { image: pictureOf(m), walls: m.walls, here: m.here, takenHere: !!m.takenAt, at, reach });
   sought = { key, done };
   done.catch(() => { if (sought?.key === key) sought = null; });
   return done;
@@ -171,9 +166,8 @@ export function seekRoads(m: MapDoc, at: LatLng, note?: (share: number) => void)
   const heard = new Set<(share: number) => void>(note ? [note] : []);
   const done = (async (): Promise<OnRoads> => {
     // Roads show best before the paper was made white.
-    const [{ raster, scale }, lines] = await Promise.all([loadPixels(fileUri(m.plain ?? m.image), m.width, m.height, 1000), fetchRoads(at, 4500)]);
-    await breathe();
-    return { lines, fit: await placeByStreets(raster, scale, lines, at, { north: m.north === undefined ? undefined : m.north + Math.PI / 2, pause: breathe, note: (v) => heard.forEach((h) => h(v)) }) };
+    const lines = await fetchRoads(at, 4500);
+    return { lines, fit: await run('roads', { image: { uri: fileUri(m.plain ?? m.image), width: m.width, height: m.height }, lines, at, north: m.north === undefined ? undefined : m.north + Math.PI / 2 }, (v) => heard.forEach((h) => h(v))) };
   })();
   sign = { key, done, heard };
   done.catch(() => { if (sign?.key === key) sign = null; });

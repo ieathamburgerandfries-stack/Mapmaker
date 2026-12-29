@@ -4,25 +4,22 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { G, Line, Rect, Text as SvgText } from 'react-native-svg';
 
 import { MapCanvas } from '../components/MapCanvas';
-import { breathe, photoReader, savePixels, savePng } from '../imageio';
-import { mergeAngles } from '../lib/clean';
-import { applyH, crop, invertH } from '../lib/homography';
+import { lastTimings, run } from '../engine';
+import { breathe, savePicture } from '../imageio';
+import { applyH, invertH } from '../lib/homography';
 import { parseFloor } from '../lib/library';
-import { fingerprint, register, stitch, trusted } from '../lib/match';
-import { legendPieces, markLegend, partAt, Role, stackLegend } from '../lib/plan';
-import { encodePng } from '../lib/png';
-import { drawSheet, finish } from '../lib/prepare';
-import type { Raster } from '../lib/raster';
+import { markLegend, partAt, Role } from '../lib/plan';
 import type { MapDoc, Px } from '../lib/types';
 import { getPictures } from '../pick';
 import { CLEAN, DETAILS, reached, StepBar } from '../steps';
 import { addMap, fileUri, imageUri, newId, removeMap, updateMap } from '../store';
 import { Button, colors, confirm, notify } from '../ui';
-import { draw, forget, fresh, look, photoOf, readerOf, setParts, useJob } from '../work';
+import { draw, forget, fresh, look, photoOf, setParts, useJob, workOf } from '../work';
 import { CornersScreen } from './CornersScreen';
 import { Floor, FloorsScreen } from './FloorsScreen';
 
 const measured = (m: MapDoc) => m.controlPoints.length + m.nodes.length > 0 || !!m.roads || !!m.outline;
+const NAMES: Partial<Record<string, string>> = { look: 'first look', preview: 'its finish', draw: 'final picture', join: 'combining', floors: 'floors' };
 const NEXT: Record<Role, Role> = { map: 'legend', legend: 'out', out: 'map' };
 
 /**
@@ -65,23 +62,15 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
     const shots = await getPictures('library', true).catch((e) => (notify('Could not open that picture', String(e)), []));
     if (!shots.length) return;
     void attempt(`Combining ${shots.length + 1} photos…`, async () => {
-      const all = (w: number, h: number) => ({ x0: 0, y0: 0, x1: w, y1: h }), SIZE = 2.6e6, p = photoOf(map);
-      // Close-ups are joined to the straightened board: joined to the slanted photo, the result could no longer be straightened.
-      const base: Raster = mode === 'closeups' && l ? l.plain : (await readerOf(map)(all(p.width, p.height), SIZE)).raster, print = mode === 'angles' ? fingerprint(base) : undefined;
-      let out = base, used = 0;
-      const angles = [];
-      for (const [i, b] of shots.entries()) {
-        setBusy(`Matching photo ${i + 1} of ${shots.length}…`);
-        await breathe();
-        const { raster } = await photoReader(b.uri, b.width, b.height)(all(b.width, b.height), SIZE), reg = register(mode === 'angles' ? base : out, raster, print);
-        if (!trusted(reg)) continue;
-        used++;
-        if (mode === 'angles') angles.push({ raster, reg }); else out = stitch(out, raster, reg, 3200);
-      }
-      if (!used) throw new Error(mode === 'angles' ? 'None of those photos could be matched to this one. They need to show the same map.' : 'None of those could be matched. Each needs to overlap the map by about a third.');
-      if (angles.length) { setBusy(`Combining ${angles.length + 1} photos…`); await breathe(); out = mergeAngles(base, angles); }
+      const p = photoOf(map), r = await run('join', {
+        mode, base: { uri: fileUri(p.image), width: p.width, height: p.height }, others: shots.map((b) => ({ uri: b.uri, width: b.width, height: b.height })),
+        // Close-ups are joined to the straightened board: joined to the slanted photo, the result could no longer be straightened.
+        look: mode === 'closeups' && l ? workOf(map) : undefined,
+      }, (v) => setBusy(`Combining ${shots.length + 1} photos… ${Math.round(v * 100)}%`));
+      if (!r) throw new Error(mode === 'angles' ? 'None of those photos could be matched to this one. They need to show the same map.' : 'None of those could be matched. Each needs some lines or names that this photo, or another of them, shows too.');
+      const used = r.used.filter(Boolean).length;
       if (used < shots.length) notify('Some were left out', `${used} of ${shots.length} photos could be matched and were used.`);
-      again({ base: { image: await savePixels(out, newId(), 95), width: out.w, height: out.h, ...(mode === 'closeups' ? { flat: true } : {}) }, ...(mode === 'closeups' ? { corners: undefined } : {}) });
+      again({ base: { image: await savePicture(r.image.bytes, newId(), 'jpg'), width: r.image.w, height: r.image.h, cover: r.cover, ...(r.flat ? { flat: true } : {}) }, ...(r.flat ? { corners: undefined } : {}) });
     });
   }
 
@@ -90,18 +79,17 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
     setOpen(null);
     if (!l) return;
     void attempt('Drawing the floors…', async () => {
-      const { clean, g } = await drawSheet(readerOf(map), l, breathe), sheet = newId(), key = stackLegend(legendPieces(l.parts, g).map((p) => ({ r: crop(clean, p.x, p.y, p.x + p.w, p.y + p.h), rows: p.rows })));
-      const legend = key ? { image: await savePng(encodePng(key), newId()), width: key.w, height: key.h } : undefined;
+      const r = await run('floors', { ...workOf(map), parts: l.parts, boxes: floors.map(({ a, b }) => ({ a, b })) }), sheet = newId();
+      const legend = r.legend ? { image: await savePicture(r.legend.bytes, newId(), 'png'), width: r.legend.w, height: r.legend.h } : undefined;
       let first = '';
       for (const [order, f] of floors.entries()) {
-        const id = newId(), part = crop(clean, f.a.x * g, f.a.y * g, f.b.x * g, f.b.y * g), done = await finish(part, breathe), k = g * done.s;
+        const id = newId(), { map: made, plain, walls, k } = r.floors[order];
         addMap({
-          ...fresh(map), id, name: f.name, floor: parseFloor(f.name) ?? f.name, image: await savePng(done.png, id), width: done.w, height: done.h, walls: done.outline, source: undefined, base: undefined, corners: undefined, due: undefined, legend,
-          plain: await savePixels(crop(l.plain, f.a.x, f.a.y, f.b.x, f.b.y), newId()), making: DETAILS, batch: undefined, createdAt: Date.now() + floors.length - order,
+          ...fresh(map), id, name: f.name, floor: parseFloor(f.name) ?? f.name, image: await savePicture(made.bytes, id, 'png'), width: made.w, height: made.h, walls, source: undefined, base: undefined, corners: undefined, due: undefined, legend,
+          plain: await savePicture(plain.bytes, newId(), 'jpg'), making: DETAILS, batch: undefined, createdAt: Date.now() + floors.length - order,
           sheet: { id: sheet, order, spots: f.spots.map((p) => ({ x: (p.x - f.a.x) * k, y: (p.y - f.a.y) * k })) },
         });
         first ||= id;
-        await breathe();
       }
       forget(map.id);
       onReplaced(first);
@@ -110,12 +98,12 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
   };
 
   const guard = (go: () => void) => () => (measured(map) ? confirm('Do the clean-up again?', 'Pins, paths and placement belong to the picture as it is now, so they will be cleared. Name and folder stay.', 'Do it again', go) : go());
-  const photo = photoOf(map), view = l && job?.uri ? { uri: job.uri, width: l.clean.w, height: l.clean.h } : made ? { uri: imageUri(map), width: map.width, height: map.height } : { uri: fileUri(photo.image), width: photo.width, height: photo.height };
+  const photo = photoOf(map), view = l && job?.uri ? { uri: job.uri, width: l.w, height: l.h2 } : made ? { uri: imageUri(map), width: map.width, height: map.height } : { uri: fileUri(photo.image), width: photo.width, height: photo.height };
 
   if (open === 'floors' && l && job?.uri) return <FloorsScreen {...view} suggest={l.parts.parts.filter((p) => p.role !== 'legend').map((p) => p.box)} onCancel={() => setOpen(null)} onDone={saveFloors} />;
   if (open === 'corners') {
     // The handles start where the board was thought to be.
-    const back = l && l.how !== 'unsure' && invertH(l.h), start = map.corners ?? (back && l ? { quad: [[0, 0], [l.clean.w, 0], [l.clean.w, l.clean.h], [0, l.clean.h]].map(([x, y]) => applyH(back, { x, y })) } : undefined);
+    const back = l && l.how !== 'unsure' && invertH(l.h), start = map.corners ?? (back && l ? { quad: [[0, 0], [l.w, 0], [l.w, l.h2], [0, l.h2]].map(([x, y]) => applyH(back, { x, y })) } : undefined);
     return (
       <CornersScreen lens={map.source?.lens} start={start} uri={fileUri(photo.image)} width={photo.width} height={photo.height} onCancel={() => setOpen(null)}
         onDone={(corners, lens) => { setOpen(null); again({ corners, ...(lens && map.source ? { source: { ...map.source, lens } } : {}) }); }} />
@@ -136,11 +124,12 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
   }
 
   const parts = l?.parts.parts ?? [], has = (r: Role) => parts.some((p) => p.role === r), size = (b: { x0: number; y0: number; x1: number; y1: number }) => (b.x1 - b.x0) * (b.y1 - b.y0);
-  const second = indoor && parts.length > 0 && parts.slice(1).some((p) => p.role === 'out' && size(p.box) > 0.15 * size(parts[0].box) && p.box.x1 - p.box.x0 > 0.5 * (parts[0].box.x1 - parts[0].box.x0) && p.box.y0 > 0.02 * l!.clean.h && p.box.y1 < 0.98 * l!.clean.h);
+  const second = indoor && parts.length > 0 && parts.slice(1).some((p) => p.role === 'out' && size(p.box) > 0.15 * size(parts[0].box) && p.box.x1 - p.box.x0 > 0.5 * (parts[0].box.x1 - parts[0].box.x0) && p.box.y0 > 0.02 * l!.h2 && p.box.y1 < 0.98 * l!.h2);
   const working = busy ?? (job?.phase === 'looking' ? 'Straightening and cleaning…' : null), note = working ?? (job?.painting && job.phase === 'ready' ? 'Finishing the look…' : null), failed = trouble ?? (job?.phase === 'failed' ? job.error ?? 'Something went wrong.' : null);
   const how = !l ? '' : { hand: 'Straightened by your corners.', lines: `Straightened by itself (it was ${Math.max(1, Math.round(l.tilt))}° off).`, flat: 'It was straight already.', unsure: indoor ? 'Could not tell if it was taken at an angle. If it looks slanted, place the corners.' : 'Winding roads give nothing to straighten by, so show where the corners of the sign are. Taken square-on? Then just use it.' }[l.how];
   const byHand = !indoor && l?.how === 'unsure'; // most signs in a park
 
+  const spent = more ? lastTimings().filter((t) => NAMES[t.op]).slice(-4) : [];
   const extras = (
     <>
       <View style={s.switch}>
@@ -168,6 +157,7 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
           <Button label="Use the photo exactly as it is" disabled={!!busy} onPress={guard(() => { const o = map.source; forget(map.id); if (o) updateMap(map.id, (m) => ({ ...fresh(m), image: o.image, width: o.width, height: o.height, plain: undefined, legend: undefined })); onNext(); })} />
         </>
       ) : <Button label="More" onPress={() => setMore(true)} />}
+      {more && spent.length > 0 && <Text style={s.small}>{`Work so far: ${spent.map((t) => `${NAMES[t.op] ?? t.op} ${(t.ms / 1000).toFixed(1)} s`).join(', ')}. ${spent.every((t) => t.fast) ? 'Done in the phone’s browser engine.' : 'Done in the app’s own, slower engine.'}`}</Text>}
     </>
   );
 
@@ -175,7 +165,7 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
     <View style={s.screen}>
       <StepBar step={CLEAN} reached={reached(map)} onStep={onStep} onExit={onExit} title={map.name} />
       <View style={{ flex: 1 }}>
-        <MapCanvas key={l ? `${l.clean.w}x${l.clean.h}` : view.uri} {...view} onTap={tap}>
+        <MapCanvas key={l ? `${l.w}x${l.h2}` : view.uri} {...view} onTap={tap}>
           {(k) => l ? (
             <G>
               {parts.map((p, i) => (p.role === 'map' ? null : (

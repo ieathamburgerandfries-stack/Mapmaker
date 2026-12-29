@@ -6,7 +6,7 @@ order **Guided capture** asks for it, and why each picture is wanted.
 ## Before you start
 
 - Wipe the glass or board if it is dirty or wet.
-- Use the best camera and full resolution. The app keeps up to about 12 megapixels of the map itself.
+- Use the best camera and full resolution. The app keeps up to 24 megapixels of the map itself.
 - Turn off the flash. It puts a white spot in the middle of the map.
 - Hold the phone upright (portrait) or sideways to match the map's shape. Do not zoom; step
   closer or further instead.
@@ -19,7 +19,7 @@ order **Guided capture** asks for it, and why each picture is wanted.
 | --- | --- | --- | --- |
 | 1 | **The whole map, square-on** (required) | Stand straight in front, lens level with the middle of the map. Fill the frame, but keep the whole map and its border in shot. | The base picture everything else is fitted to. |
 | 2 | **The whole map again, one step to the side** (optional, up to three) | Same distance, move about half a metre left or right, turn to face the map. | Reflections. One picture is cleaned by itself; more help where the glare hides the print. Reflections shift between pictures; the print does not. |
-| 3 | **Close-ups** (optional, as many as needed) | Move in until a quarter of the map fills the frame. Sweep across in rows; each picture should overlap the one before by about a third. | Fine detail: thin trails, small lettering. Each is joined on automatically. |
+| 3 | **Close-ups** (optional, as many as needed) | Move in until a quarter of the map fills the frame. Any order and any distance. Each needs a few lines or names that the whole picture or another close-up shows too. Skip plain white corners. | Fine detail: thin trails, small lettering, or parts that did not fit in the first picture. Each is joined on automatically. |
 
 All can be taken first and chosen together from the photo library. Then follow the numbered steps in the app. Do not crop
 the photo first: straightening needs to know where the middle of the lens was.

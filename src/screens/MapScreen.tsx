@@ -17,23 +17,22 @@ import { Circle, G, Line, Path, Polygon, Polyline, Text as SvgText } from 'react
 import { BorrowPin } from '../components/BorrowPin';
 import { Legend } from '../components/Legend';
 import { MapCanvas, MapCanvasHandle } from '../components/MapCanvas';
-import { loadPixels, savePixels } from '../imageio';
+import { run } from '../engine';
+import { loadPixels, savePicture } from '../imageio';
 import { alignToOsm, Alignment, crossCheck, enoughToAlign } from '../lib/align';
 import { averageFixes, Fix } from '../lib/filter';
 import { Building, Exit, fetchBuilding, findExits, findBuildings, fitOutline, NamedBuilding, OutlineFit, Stretch, stretchToOutline } from '../lib/footprint';
-import { cleanPrint } from '../lib/clean';
 import { officialOutline, ONEMAP_CREDIT } from '../lib/onemap';
 import { certain, Placement } from '../lib/slide';
-import { applyH, invertH, warp } from '../lib/homography';
+import { applyH } from '../lib/homography';
 import { floorTitle, isGround } from '../lib/library';
-import { squareByRoads } from '../lib/square';
 import { CLEAN } from '../steps';
 import { fetchFootpaths, fetchNParks, fetchRoads, inSingapore, OSM_CREDIT, SG_CREDIT } from '../lib/osm';
 import { buildingOutline, detectWalkways, findYouAreHere, keepInside, lightLines, palette, Raster, RGB, sampleColour } from '../lib/raster';
 import { useLocation } from '../hooks/useLocation';
 import { compassPoint, formatDistance, formatWalkTime, haversine, parseLatLng } from '../lib/geo';
 import { bearingOnPicture, controlSpread, fitGeoRef, GeoRef, withTies, geoToPx, pxToGeo } from '../lib/georef';
-import { placeByRoads, RoadFit } from '../lib/junctions';
+import type { RoadFit } from '../lib/junctions';
 import { covers, floorsOf, levels, Neighbour, placed, refOf, sameHouse, toOtherFloor } from '../lib/levels';
 import { dist, progressAlong } from '../lib/polyline';
 import { findRoute, Route, snapToNetwork } from '../lib/routing';
@@ -72,7 +71,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   const { height } = useWindowDimensions();
   const { maps } = useMaps();
   const canvas = useRef<MapCanvasHandle>(null);
-  const loc = useLocation();
+  const loc = useLocation(job !== 'use');
   const mode: Mode = job === 'place' ? 'calibrate' : job === 'paths' ? 'paths' : 'navigate';
   /** What went wrong, and how to do it again. */
   const [trouble, setTrouble] = useState<{ title: string; why: string; again?: () => void; harder?: boolean } | null>(null);
@@ -613,13 +612,9 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       const views = [...new Set([map.plain, map.image].filter((v) => !!v))] as string[];
       let fit: RoadFit | null = null;
       for (const v of views) {
-        const { raster, scale } = await loadPixels(fileUri(v), map.width, map.height, 1000);
-        if (harder) {
-          const breathe = () => new Promise<void>((r) => setTimeout(r, 0));
-          const sq = await squareByRoads(raster, scale, lines, pins[0], known, map.source?.lens, map.north, breathe);
-          if (sq?.h) return await straightenTo(sq.h, sq.w, sq.h2, pins, sq.fit, lines);
-          fit = sq?.fit ?? null;
-        } else fit = placeByRoads(raster, scale, lines, known, known ? null : pins[0], (p, north, metersPerPx) => fitGeoRef([p], { north, metersPerPx }), (p) => fitGeoRef(p), withTies, undefined, map.north);
+        const r = await run('junctions', { image: { uri: fileUri(v), width: map.width, height: map.height }, lines, known, pin: pins[0], north: map.north, lens: map.source?.lens, harder });
+        if (r.square?.h) return await straightenTo(r.square.h, r.square.w, r.square.h2, pins, r.square.fit, lines);
+        fit = r.fit;
         if (fit) break;
       }
       if (!fit) {
@@ -641,14 +636,10 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   /** Redraws the picture as if photographed square-on, with everything measured on it, and shows the placement that goes with it. */
   async function straightenTo(h: number[], w: number, hh: number, pins: ControlPoint[], fit: RoadFit, lines: LatLng[][]) {
     setBusy('Straightening the picture…');
-    const { raster, scale } = await loadPixels(fileUri(map.plain ?? map.image), map.width, map.height, 2200), W = Math.round(w / scale), H = Math.round(hh / scale);
-    // The same homography between rasters `scale` times smaller.
-    const back = invertH([h[0], h[1], h[2] / scale, h[3], h[4], h[5] / scale, h[6] * scale, h[7] * scale, h[8]]);
-    const redraw = (r: Raster) => { const out = warp(r, back, W, H, false); for (let i = 0; i < out.data.length; i += 4) if (!out.data[i + 3]) out.data[i] = out.data[i + 1] = out.data[i + 2] = out.data[i + 3] = 255; return out; };
-    const flat = redraw(raster);
+    const of = (image: string) => ({ uri: fileUri(image), width: map.width, height: map.height });
     // Never cleaned yet: now that the board is square, it can be.
-    const print = map.plain ? redraw((await loadPixels(imageUri(map), map.width, map.height, 2200)).raster) : cleanPrint(flat, undefined, { pale: !indoor, matte: map.matte });
-    const main = { image: await savePixels(print, newId(), 95), width: W, height: H }, plain = await savePixels(flat, newId()), k = W / w;
+    const r = await run('redraw', { image: of(map.image), plain: map.plain ? of(map.plain) : undefined, h, w, h2: hh, clean: map.plain ? undefined : { indoor, matte: map.matte } });
+    const main = { image: await savePicture(r.image.bytes, newId(), 'png'), width: r.image.w, height: r.image.h }, plain = await savePicture(r.plain.bytes, newId(), 'jpg'), k = r.image.w / w;
     const move = (p: Px) => { const q = applyH(h, p); return { x: q.x * k, y: q.y * k }; };
     const moved = pins.map((c) => ({ ...c, px: move(c.px) })), roads = fit.pins.map((c) => ({ ...c, px: { x: c.px.x * k, y: c.px.y * k } }));
     pixels.current = null;
@@ -1247,7 +1238,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       )}
 
       <View style={{ flex: 1 }}>
-        <MapCanvas ref={canvas} uri={imageUri(map)} width={map.width} height={map.height} onTap={onTap} start={landing && { p: landing.look, zoom: landing.zoom }}>
+        <MapCanvas ref={canvas} uri={imageUri(map)} width={map.width} height={map.height} onTap={onTap} quick={job === 'place'} start={landing && { p: landing.look, zoom: landing.zoom }}>
           {overlay}
         </MapCanvas>
         {busy && (
