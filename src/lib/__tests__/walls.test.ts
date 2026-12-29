@@ -1,6 +1,7 @@
 import { cleanPrint } from '../clean';
 import type { Raster } from '../raster';
-import { settle } from '../tones';
+import { findMarks, Mark } from '../symbols';
+import { settle, Tones } from '../tones';
 import { findWalls, inkStrip } from '../walls';
 
 const W = 900, H = 700;
@@ -61,7 +62,9 @@ describe('the last touch on a floor plan', () => {
   for (let y = 460; y < 520; y++) for (let x = 200; x < 280; x++) put(x, y, x % 4 < 2 ? 120 : 190);
   for (let y = 460; y < 520; y++) for (let x = 560; x < 620; x++) put(x, y, 165);
   for (let i = 0, n = 7; i < d.length; i += 4) { n = (n * 16807) % 2147483647; const v = (n % 9) - 4; if (d[i] === 250) d[i] = d[i + 1] = d[i + 2] = 247 + v; }
-  const t = settle(r), out = t.strip(0, t.h), at = (x: number, y: number) => { const i = (Math.round((y + 0.5) * t.s) * t.w + Math.round((x + 0.5) * t.s)) * 4; return Array.from(out.slice(i, i + 3)); };
+  let t: Tones, out: Uint8ClampedArray;
+  beforeAll(async () => { t = await settle(r); out = t.strip(0, t.h); });
+  const at = (x: number, y: number) => { const i = (Math.round((y + 0.5) * t.s) * t.w + Math.round((x + 0.5) * t.s)) * 4; return Array.from(out.slice(i, i + 3)); };
 
   test('paper is exactly white and walls are exactly black', () => {
     for (const [x, y] of [[300, 300], [700, 300], [40, 40], [500, 560]]) expect(at(x, y)).toEqual([255, 255, 255]);
@@ -85,5 +88,36 @@ describe('the last touch on a floor plan', () => {
   test('knows the outer wall', () => {
     const xs = t.outline!.map((p) => p.x), ys = t.outline!.map((p) => p.y);
     for (const [v, w] of [[Math.min(...xs), 100], [Math.max(...xs), 800], [Math.min(...ys), 100], [Math.max(...ys), 600]]) expect(Math.abs(v - w)).toBeLessThan(6);
+  });
+});
+
+describe('standard symbols, on a soft photo', () => {
+  // Drawn four times as large and averaged down, as a camera would see it: doors 9 px wide, treads 2.6 px apart.
+  const Z = 4, big = new Uint8ClampedArray(W * Z * H * Z).fill(250);
+  const dot = (x: number, y: number, h: number) => { for (let v = Math.round((y - h) * Z); v < Math.round((y + h) * Z); v++) for (let u = Math.round((x - h) * Z); u < Math.round((x + h) * Z); u++) big[v * W * Z + u] = 20; };
+  const line = (x0: number, y0: number, x1: number, y1: number, h: number) => { const n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) * Z); for (let i = 0; i <= n; i++) dot(x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n, h); };
+  const door = (x: number, y: number, r: number, way: number, up: number) => { line(x, y, x, y + up * r, 0.4); for (let f = 0; f <= Math.PI / 2; f += 0.01) dot(x + way * r * Math.cos(f), y + up * r * Math.sin(f), 0.4); };
+  line(100, 100, 800, 100, 1); line(100, 600, 800, 600, 1); line(100, 100, 100, 600, 1); line(800, 100, 800, 600, 1);
+  // The wall in the middle has gaps for its doors: one single, one double.
+  line(100, 350, 300, 350, 1); line(309, 350, 500, 350, 1); line(518, 350, 800, 350, 1);
+  door(300, 350, 9, 1, -1); door(500, 350, 9, 1, 1); door(518, 350, 9, -1, 1);
+  // A pillar of a door's size on the wall, and a flight of 20 steps.
+  line(650, 350, 650, 341, 0.6); line(650, 341, 659, 341, 0.6); line(659, 341, 659, 350, 0.6);
+  for (let i = 0; i < 20; i++) line(200, 450 + i * 2.6, 240, 450 + i * 2.6, 0.65);
+  const { r } = sheet(), d = r.data as Uint8ClampedArray;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let t = 0; for (let v = 0; v < Z; v++) for (let u = 0; u < Z; u++) t += big[(y * Z + v) * W * Z + x * Z + u]; const i = (y * W + x) * 4; d[i] = d[i + 1] = d[i + 2] = t / Z / Z; }
+  let marks: Mark[];
+  beforeAll(async () => { marks = await findMarks(r, findWalls(r)!.strokes); });
+
+  test('finds the three leaves where they are, and does not take the pillar for one', () => {
+    const at = marks.filter((m) => m.kind === 'door').map((m) => m.strokes[12].a).sort((a, b) => a.x - b.x);
+    expect(at).toHaveLength(3);
+    [300, 500, 518].forEach((x, i) => { expect(Math.abs(at[i].x - x)).toBeLessThan(1.6); expect(Math.abs(at[i].y - 350)).toBeLessThan(1.6); });
+  });
+
+  test('counts the steps', () => {
+    const steps = marks.filter((m) => m.kind === 'steps' && m.wipe > 0);
+    expect(steps).toHaveLength(1);
+    expect(Math.abs(steps[0].strokes.length - 20)).toBeLessThan(2);
   });
 });

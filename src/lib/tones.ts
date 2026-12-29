@@ -1,11 +1,13 @@
 import { buildingOutline, lightLines, Raster } from './raster';
 import type { Px } from './types';
-import { findWalls, inkStrip, Walls } from './walls';
+import { findMarks, Mark } from './symbols';
+import { findWalls, inkStrip, Stroke, Walls } from './walls';
 
 /**
  * The last touch on a floor plan. What is white or black already, give or take a little, is made exactly so, and
  * walls that were recognised are made solidly black. Everything else says something and is left alone: coloured symbols and
- * routes, grey areas, and the close lines of stairs and escalators, which from afar look like shade.
+ * routes, grey areas, and the close lines of stairs and escalators, which from afar look like shade. Standard symbols that could be
+ * measured (see symbols.ts) are drawn anew.
  */
 export type Tones = { w: number; h: number; /** How much larger it is drawn, so that edges come out smooth. */ s: number; strip: (y0: number, y1: number) => Uint8ClampedArray; /** The building's outer wall, in pixels of the picture given. */ outline: Px[] | null };
 const WORK = 1600;
@@ -82,8 +84,12 @@ function sort(r: Raster, f: Walls | null): { m: Uint8Array; /** The darkest and 
   return { m, low: far(tone, w, h, near, -1), high: far(tone, w, h, near, 1), w, h, k };
 }
 
-export function settle(r: Raster, larger = drawnLarger(r.w, r.h)): Tones {
-  const f = findWalls(r), { m, low, high, w, h, k } = sort(r, f), s = larger, W = r.w * s, d = r.data;
+export async function settle(r: Raster, larger = drawnLarger(r.w, r.h), pause: () => Promise<void> = async () => {}): Promise<Tones> {
+  const f = findWalls(r);
+  await pause();
+  const { m, low, high, w, h, k } = sort(r, f);
+  await pause();
+  const marks = f ? await findMarks(r, f.strokes, pause) : [], s = larger, W = r.w * s, d = r.data;
   const strip = (y0: number, y1: number) => {
     const out = new Uint8ClampedArray(W * (y1 - y0) * 4);
     for (let y = y0, o = 0; y < y1; y++) {
@@ -105,9 +111,25 @@ export function settle(r: Raster, larger = drawnLarger(r.w, r.h)): Tones {
         out[o] = out[o + 1] = out[o + 2] = t;
       }
     }
+    for (const mark of marks) draw(mark, out, W, y0, y1, s, (x, y) => m[Math.min(h - 1, Math.max(0, Math.round((y + 0.5) / s / k - 0.5))) * w + Math.min(w - 1, Math.max(0, Math.round((x + 0.5) / s / k - 0.5)))] === WALL);
     return out;
   };
   return { w: W, h: r.h * s, s, strip, outline: f && outlineOf(r, f) };
+}
+
+/** One symbol: the photo's smudge wiped away, and the lines drawn sharp. Walls and coloured print stay. */
+function draw({ strokes, wipe }: Mark, out: Uint8ClampedArray, W: number, y0: number, y1: number, s: number, wall: (x: number, y: number) => boolean) {
+  const each = (l: Stroke, R: number, past: number, put: (i: number, x: number, y: number, d: number) => void) => {
+    const ax = (l.a.x + 0.5) * s - 0.5, ay = (l.a.y + 0.5) * s - 0.5, bx = (l.b.x + 0.5) * s - 0.5, by = (l.b.y + 0.5) * s - 0.5, L = Math.hypot(bx - ax, by - ay) || 1e-6, ux = (bx - ax) / L, uy = (by - ay) / L;
+    for (let y = Math.max(y0, Math.ceil(Math.min(ay, by) - R)); y <= Math.min(y1 - 1, Math.floor(Math.max(ay, by) + R)); y++) for (let x = Math.max(0, Math.ceil(Math.min(ax, bx) - R)); x <= Math.min(W - 1, Math.floor(Math.max(ax, bx) + R)); x++) {
+      const t = (x - ax) * ux + (y - ay) * uy, d = Math.abs((y - ay) * ux - (x - ax) * uy);
+      if (t < -past || t > L + past || d > R) continue;
+      put(((y - y0) * W + x) * 4, x, y, d);
+    }
+  };
+  const vivid = (i: number) => Math.max(out[i], out[i + 1], out[i + 2]) - Math.min(out[i], out[i + 1], out[i + 2]) > 60;
+  if (wipe) for (const l of strokes) each(l, wipe * s, 0.4 * s, (i, x, y) => { if (!vivid(i) && !wall(x, y)) out[i] = out[i + 1] = out[i + 2] = 255; });
+  for (const l of strokes) { const half = Math.max(0.75, l.r * s); each(l, half + 0.5, 0.5, (i, _x, _y, d) => { if (wipe && vivid(i)) return; const v = 255 * (1 - Math.min(1, half + 0.5 - d)); if (v < out[i]) out[i] = out[i + 1] = out[i + 2] = v; }); }
 }
 
 /** Read off a drawing of the walls alone, where no stairs, routes or lettering can be taken for them. */

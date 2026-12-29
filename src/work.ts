@@ -97,7 +97,7 @@ function paint(id: string) {
   say(id, { painting: true });
   add(id, async () => {
     if (jobs.get(id)?.look !== l) return; // changed again meanwhile
-    try { const uri = await showPixels(preview(l), newId()); if (jobs.get(id)?.look === l) say(id, { uri, painting: false }); } catch { say(id, { painting: false }); }
+    try { const uri = await showPixels(await preview(l, breathe), newId()); if (jobs.get(id)?.look === l) say(id, { uri, painting: false }); } catch { say(id, { painting: false }); }
   }, true);
 }
 

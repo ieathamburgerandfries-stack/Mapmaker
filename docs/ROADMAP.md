@@ -5,7 +5,7 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (146 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (148 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: six numbered steps, any of which can be redone from a dropdown, ending in a Finish screen. Using a map is separate.
@@ -330,6 +330,32 @@ The walls-only drawing is still made, unseen, to find the building by its shape.
 Known limits:
 - What the photo does not resolve cannot be brought back: on low-resolution copies tiny print stays blurred, stairs may show fewer lines than are printed, and a hair-thin red line can come out grey.
 - On brushed metal some faint bluish flecks stay between close lines.
+
+### Standard symbols
+
+Built 29 Dec 2026 (`symbols.ts`). Floor plans share a few symbols, so these are looked for by shape, measured to a fraction of a pixel, and drawn anew as sharp black lines. Nothing is made
+up: width, side and swing of a door, and the number of steps, are read off the photo. What cannot be measured is left as photographed.
+
+- **Doors.** A leaf at a right angle to its wall with a quarter circle. It has to be round rather than cornered (or it is a pillar), or mirror another leaf (a double door).
+- **Packed treads.** Lines up to 4.6 photo pixels apart, on white floors. Too close to place one by one, they are fitted as one even beat. Wider ones are clear already.
+- **Crossed boxes** (lifts, shafts). Found now and then; the others stay as they are.
+
+| Plan (all low-resolution copies) | Doors drawn, counting leaves | Wrong, judged by eye |
+| --- | --- | --- |
+| Residential plan | 10 of its 10 | 0 |
+| Junction 8 | 61 | 2 or 3 |
+| Funan | 23 | 3 (wall corners) |
+| Sofitel | 64 | about 7 (wall corners, door-like fittings) |
+
+How small can it be? On the residential plan shrunk step by step, all 10 doors survive at 7 pixels wide, 9 at 5 pixels, 2 below that, with at most one false one added. So a door should be 6 pixels wide or
+more; a phone's full-size photo that is filled by the plan gives several times that.
+
+Known limits:
+- Doors drawn at another opening angle, sliding and revolving doors are left as photographed, and so are symbols on coloured floors, except that a door's lines are drawn over them.
+- A flight can be sharp in one part and as photographed in the next, where the photo runs out.
+- Takes 7-9 s more in the phone's JavaScript engine on a computer, twice (first look and final picture), while the screen stays usable.
+
+Next: lifts and toilets, doors at other angles, and a tap to correct a symbol.
 
 **Park maps** follow the same rule, more carefully still: only what is uncoloured and nearly white becomes white, and only what is uncoloured and nearly black becomes black. Pale washes, which used to be
 whitened, now stay. The error against the official MacRitchie print is unchanged (13.5).

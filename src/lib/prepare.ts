@@ -185,18 +185,18 @@ export async function drawIt(read: Reader, l: Look, pause: () => Promise<void> =
 /** The last touch on a cleaned floor plan (see tones.ts), `s` times as large; and its outer wall. */
 export async function finish(r: Raster, pause: () => Promise<void> = async () => {}, note: (share: number) => void = () => {}): Promise<{ png: Uint8Array; w: number; h: number; s: number; outline?: Px[] }> {
   await pause();
-  const t = settle(r), png = pngWriter(t.w, t.h);
+  const t = await settle(r, undefined, pause), png = pngWriter(t.w, t.h);
   for (let y = 0; y < t.h; y += 200) { note(0.4 + (0.6 * y) / t.h); await pause(); const n = Math.min(200, t.h - y); png.add(t.strip(y, y + n), n); }
   return { png: png.done(), w: t.w, h: t.h, s: t.s, outline: t.outline?.map((p) => ({ x: p.x * t.s, y: p.y * t.s })) };
 }
 
 /** The small copy the way the final picture will look: the map with its last touch, the legend and what is left out as they are. */
-export function preview(l: Look): Raster {
+export async function preview(l: Look, pause: () => Promise<void> = async () => {}): Promise<Raster> {
   const box = l.settings.indoor ? keptBox(l.parts, l.clean.w, l.clean.h) : null;
   if (!box) return l.clean;
   const r = cut(l.clean, box), out: Raster = { w: l.clean.w, h: l.clean.h, data: l.clean.data.slice() as Uint8ClampedArray }, x0 = Math.floor(box.x0), y0 = Math.floor(box.y0), mine = new Uint8Array(r.w * r.h), d = r.data as Uint8ClampedArray;
   for (let y = 0, p = 0; y < r.h; y++) for (let x = 0; x < r.w; x++, p++) if (shows(l.parts, x + x0, y + y0)) mine[p] = 1; else d[p * 4] = d[p * 4 + 1] = d[p * 4 + 2] = 255;
-  const t = settle(r, 1).strip(0, r.h);
+  const t = (await settle(r, 1, pause)).strip(0, r.h);
   for (let y = 0, p = 0; y < r.h; y++) for (let x = 0; x < r.w; x++, p++) if (mine[p]) (out.data as Uint8ClampedArray).set(t.subarray(p * 4, p * 4 + 3), ((y + y0) * out.w + x + x0) * 4);
   return out;
 }

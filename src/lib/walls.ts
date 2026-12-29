@@ -21,7 +21,7 @@ export type Walls = {
   /** Share of the picture inside it. */ inside: number;
 };
 type Grid = { w: number; h: number };
-const WORK = 1600;
+const WORK = 1200;
 
 /** Marks made wider by R on all sides, or, with `on` = 0, narrower. A square, so that right angles stay sharp. */
 function grow(m: Uint8Array, { w, h }: Grid, R: number, on = 1): Uint8Array {
