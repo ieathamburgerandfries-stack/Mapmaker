@@ -1,5 +1,6 @@
-import { cleaner, cleanPrint } from './clean';
+import { cleaner, cleanPrint, shine } from './clean';
 import { applyH, boardShape, H, homography, invertH, rectifiedSize, warp } from './homography';
+import type { Recognised } from './known';
 import { findBoard, keptBox, legendPieces, Parts, planParts, shows, stackLegend } from './plan';
 import { encodePng, pngWriter } from './png';
 import { findYouAreHere, isDark, Raster } from './raster';
@@ -36,8 +37,10 @@ export type Look = {
   /** The straightened photo before and after cleaning, small. */ plain: Raster; clean: Raster;
   parts: Parts;
   dark: boolean;
-  /** How it was straightened: by hand, by its lines, not needing it, or not possible to tell. */ how: 'hand' | 'lines' | 'flat' | 'unsure';
+  /** How it was straightened: by hand, by its lines, not needing it, or not possible to tell. */ how: 'hand' | 'known' | 'lines' | 'flat' | 'unsure';
   /** Degrees it was turned by. */ tilt: number;
+  /** The published map it was recognised as (see known.ts), and that map's set of colours. */ known?: { name: string; set?: string };
+  /** Share of the board hidden under a reflection, 0 to 1. */ shine: number;
 };
 
 const SMALL = 1500, SMALL_AREA = 2.4e6;
@@ -91,11 +94,18 @@ function fineness(back: H, w: number, h: number): number {
 const draw = (p: Piece, back: H, w: number, h: number) => warp(p.raster, times(scaled(1 / p.k, -p.x / p.k, -p.y / p.k), back), w, h, false);
 
 /** The first look: straightened, cleaned, and sorted into map, legend and leftovers. */
-export async function lookAt(read: Reader, s: Settings, pause: () => Promise<void> = async () => {}): Promise<Look> {
+export async function lookAt(read: Reader, s: Settings, pause: () => Promise<void> = async () => {}, recognise?: (r: Raster, k: number) => Promise<Recognised | null>): Promise<Look> {
   const { width: W, height: H_, indoor } = s, whole = { x0: 0, y0: 0, x1: W, y1: H_ }, all = await read(whole, SMALL_AREA);
   await pause();
   let h: H = [1, 0, 0, 0, 1, 0, 0, 0, 1], box: Box = whole, how: Look['how'] = 'unsure', tilt = 0;
-  if (s.corners) {
+  const found = !s.corners && !indoor && recognise ? await recognise(all.raster, all.k) : null;
+  if (found) {
+    // Its sheet is known to the millimetre. What lies outside the photo is left off.
+    const w = rectifiedSize(found.quad).w, t = w / found.aspect, m = homography(found.quad, [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: t }, { x: 0, y: t }])!;
+    const rim = [[0, 0], [W, 0], [W, H_], [0, H_]].map(([x, y]) => applyH(m, { x, y })), ahead = [[0, 0], [W, 0], [W, H_], [0, H_]].every(([x, y]) => (m[6] * x + m[7] * y + 1) * (m[6] * found.quad[0].x + m[7] * found.quad[0].y + 1) > 0);
+    h = m; how = 'known'; box = { x0: 0, y0: 0, x1: w, y1: t };
+    if (ahead) box = { x0: Math.max(0, Math.min(...rim.map((p) => p.x))), y0: Math.max(0, Math.min(...rim.map((p) => p.y))), x1: Math.min(w, Math.max(...rim.map((p) => p.x))), y1: Math.min(t, Math.max(...rim.map((p) => p.y))) };
+  } else if (s.corners) {
     const b = boardShape(s.corners.quad, W, H_, s.lens, s.corners.openBottom);
     if (!b) throw new Error('Those corners cannot be straightened. Place them on the four corners of the map, in order.');
     const w = rectifiedSize(b.quad).w, t = w / b.aspect, m = homography(b.quad, [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: t }, { x: 0, y: t }]);
@@ -134,7 +144,7 @@ export async function lookAt(read: Reader, s: Settings, pause: () => Promise<voi
   await pause();
   const parts = planParts(clean, !indoor);
   if (!parts.parts.length) throw new Error('Nothing was left after cleaning. The picture may be too dark or blurred.');
-  return { settings: s, h, plain, clean, parts, dark, how, tilt };
+  return { settings: s, h, plain, clean, parts, dark, how, tilt, shine: dark || s.matte ? 0 : shine(plain, !indoor), known: found ? { name: found.name, set: found.set } : undefined };
 }
 
 /** White wherever the photo did not reach, and a few pixels further, where its edge shows. */
@@ -189,7 +199,7 @@ const inkCache = new WeakMap<Parts, Inks | null>();
 function findInks(l: Look): Inks | null {
   const box = l.settings.indoor || l.settings.asPhoto || l.dark ? null : keptBox(l.parts, l.clean.w, l.clean.h);
   if (!box) return null;
-  const r = cut(l.clean, box), x0 = Math.floor(box.x0), y0 = Math.floor(box.y0), i = readInks(r, (p) => shows(l.parts, (p % r.w) + x0, ((p / r.w) | 0) + y0));
+  const r = cut(l.clean, box), x0 = Math.floor(box.x0), y0 = Math.floor(box.y0), i = readInks(r, (p) => shows(l.parts, (p % r.w) + x0, ((p / r.w) | 0) + y0), l.known?.set);
   return i.set ? i : null;
 }
 

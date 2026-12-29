@@ -9,6 +9,7 @@ import { get } from '../lib/onemap';
 import { MOST } from '../lib/prepare';
 import type { LatLng } from '../lib/types';
 import { core, Core, Op, PhotoRef } from './core';
+import { known } from './known';
 import { PAGE } from './page.generated';
 import { pack, Packed, PIECE, unpack } from './wire';
 
@@ -23,7 +24,7 @@ type Out<O extends Op> = Awaited<ReturnType<Core[O]>>;
 
 const local = core({
   photo: async (p) => photoReader(p.uri, p.width, p.height), get, buildings: fetchBuildings, pause: breathe,
-  most: Platform.OS === 'web' ? 6e6 : MOST, rows: 4096, // a browser has 5 MB to keep maps in
+  most: Platform.OS === 'web' ? 6e6 : MOST, rows: 4096, known, // a browser has 5 MB to keep maps in
 });
 
 type Call = { op: Op; json: string; note?: (share: number) => void; done: (r: Packed) => void; fail: (e: Error) => void; out: Packed; sent: boolean };

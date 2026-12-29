@@ -19,7 +19,7 @@ import { CornersScreen } from './CornersScreen';
 import { Floor, FloorsScreen } from './FloorsScreen';
 
 const measured = (m: MapDoc) => m.controlPoints.length + m.nodes.length > 0 || !!m.roads || !!m.outline;
-const NAMES: Partial<Record<string, string>> = { look: 'first look', preview: 'its finish', draw: 'final picture', join: 'combining', floors: 'floors' };
+const NAMES: Partial<Record<string, string>> = { look: 'first look', preview: 'its finish', draw: 'final picture', sort: 'matching photos', join: 'combining', floors: 'floors' };
 const NEXT: Record<Role, Role> = { map: 'legend', legend: 'out', out: 'map' };
 
 /**
@@ -57,20 +57,31 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
   }
   const again = (change: Partial<MapDoc>) => { updateMap(map.id, (m) => ({ ...m, ...change })); setMark(null); look(map.id); };
 
-  /** More photos of the same board: other angles against reflections, or close-ups to join on. As many as wanted at once. */
-  async function addPhotos(mode: 'angles' | 'closeups') {
-    const shots = await getPictures('library', true).catch((e) => (notify('Could not open that picture', String(e)), []));
+  /** More photos of the same board, as many as wanted: from the side against reflections, close-ups for detail, neighbouring parts. The app tells which is which. */
+  async function addPhotos(from: 'camera' | 'library') {
+    const shots = await getPictures(from, true).catch((e) => (notify('Could not open that picture', String(e)), []));
     if (!shots.length) return;
-    void attempt(`Combining ${shots.length + 1} photos…`, async () => {
-      const p = photoOf(map), r = await run('join', {
-        mode, base: { uri: fileUri(p.image), width: p.width, height: p.height }, others: shots.map((b) => ({ uri: b.uri, width: b.width, height: b.height })),
+    const what = `Combining ${shots.length + 1} photos…`, p = photoOf(map);
+    void attempt(what, async () => {
+      const refs = shots.map((b) => ({ uri: b.uri, width: b.width, height: b.height }));
+      let base = { uri: fileUri(p.image), width: p.width, height: p.height }, settings = workOf(map).settings, done: MapDoc['base'], corners = map.corners;
+      const kinds = await run('sort', { base, others: refs }), of = (k: string) => refs.filter((_, i) => kinds[i] === k);
+      const add = async (mode: 'angles' | 'closeups', others: typeof refs) => {
         // Close-ups are joined to the straightened board: joined to the slanted photo, the result could no longer be straightened.
-        look: mode === 'closeups' && l ? workOf(map) : undefined,
-      }, (v) => setBusy(`Combining ${shots.length + 1} photos… ${Math.round(v * 100)}%`));
-      if (!r) throw new Error(mode === 'angles' ? 'None of those photos could be matched to this one. They need to show the same map.' : 'None of those could be matched. Each needs some lines or names that this photo, or another of them, shows too.');
-      const used = r.used.filter(Boolean).length;
+        const r = others.length ? await run('join', { mode, base, others, look: mode === 'closeups' ? { photo: base, settings } : undefined }, (v) => setBusy(`${what} ${Math.round(v * 100)}%`)) : null;
+        if (!r) return;
+        const k = r.image.w / base.width;
+        corners = r.flat ? undefined : corners && { ...corners, quad: corners.quad.map((q) => ({ x: q.x * k, y: q.y * k })) };
+        done = { image: await savePicture(r.image.bytes, newId(), 'jpg'), width: r.image.w, height: r.image.h, cover: r.cover, ...(r.flat ? { flat: true } : {}) };
+        base = { uri: fileUri(done.image), width: done.width, height: done.height };
+        settings = { ...settings, width: base.width, height: base.height, corners, cover: r.cover, flat: r.flat || settings.flat };
+      };
+      await add('angles', of('angle'));
+      await add('closeups', of('closeup'));
+      if (!done) throw new Error('None of those photos could be matched. Each has to show some lines or names of this same board.');
+      const used = kinds.filter(Boolean).length;
       if (used < shots.length) notify('Some were left out', `${used} of ${shots.length} photos could be matched and were used.`);
-      again({ base: { image: await savePicture(r.image.bytes, newId(), 'jpg'), width: r.image.w, height: r.image.h, cover: r.cover, ...(r.flat ? { flat: true } : {}) }, ...(r.flat ? { corners: undefined } : {}) });
+      again({ base: done, corners });
     });
   }
 
@@ -126,10 +137,19 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
   const parts = l?.parts.parts ?? [], has = (r: Role) => parts.some((p) => p.role === r), size = (b: { x0: number; y0: number; x1: number; y1: number }) => (b.x1 - b.x0) * (b.y1 - b.y0);
   const second = indoor && parts.length > 0 && parts.slice(1).some((p) => p.role === 'out' && size(p.box) > 0.15 * size(parts[0].box) && p.box.x1 - p.box.x0 > 0.5 * (parts[0].box.x1 - parts[0].box.x0) && p.box.y0 > 0.02 * l!.h2 && p.box.y1 < 0.98 * l!.h2);
   const working = busy ?? (job?.phase === 'looking' ? 'Straightening and cleaning…' : null), note = working ?? (job?.painting && job.phase === 'ready' ? 'Finishing the look…' : null), failed = trouble ?? (job?.phase === 'failed' ? job.error ?? 'Something went wrong.' : null);
-  const how = !l ? '' : { hand: 'Straightened by your corners.', lines: `Straightened by itself (it was ${Math.max(1, Math.round(l.tilt))}° off).`, flat: 'It was straight already.', unsure: indoor ? 'Could not tell if it was taken at an angle. If it looks slanted, place the corners.' : 'Winding roads give nothing to straighten by, so show where the corners of the sign are. Taken square-on? Then just use it.' }[l.how];
+  const how = !l ? '' : { known: `Recognised as NParks’ map of ${l.known?.name}, so it was straightened and coloured to match.`, hand: 'Straightened by your corners.', lines: `Straightened by itself (it was ${Math.max(1, Math.round(l.tilt))}° off).`, flat: 'It was straight already.', unsure: indoor ? 'Could not tell if it was taken at an angle. If it looks slanted, place the corners.' : 'Winding roads give nothing to straighten by, so show where the corners of the sign are. Taken square-on? Then just use it.' }[l.how];
   const byHand = !indoor && l?.how === 'unsure'; // most signs in a park
 
   const spent = more ? lastTimings().filter((t) => NAMES[t.op]).slice(-4) : [];
+  // How many of the photo's pixels the map is wide, or high.
+  const box = l && l.parts.parts[0]?.box, back = l && invertH(l.h), px = box && back ? Math.max(...[[box.x0, box.y0, box.x1, box.y0], [box.x0, box.y0, box.x0, box.y1]].map(([a, b, c, d]) => { const p = applyH(back, { x: a, y: b }), q = applyH(back, { x: c, y: d }); return Math.hypot(p.x - q.x, p.y - q.y); })) : 0;
+  const hidden = !!l && !map.matte && l.shine > 0.06, faint = px > 0 && px < 1600;
+  const morePhotos = (
+    <View style={s.row}>
+      <Button label="Take another photo" style={s.half} disabled={!!working || !l} onPress={guard(() => void addPhotos('camera'))} />
+      <Button label="Add photos" style={s.half} disabled={!!working || !l} onPress={guard(() => void addPhotos('library'))} />
+    </View>
+  );
   const extras = (
     <>
       <View style={s.switch}>
@@ -151,8 +171,7 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
       {more ? (
         <>
           {l && <Button label="Mark the legend myself" disabled={!!working} onPress={() => setMark({})} />}
-          <Button label="Add photos from other angles" disabled={!!working} onPress={guard(() => void addPhotos('angles'))} />
-          <Button label="Add close-ups" disabled={!!working || !l} onPress={guard(() => void addPhotos('closeups'))} />
+          {!hidden && morePhotos}
           {(map.corners || map.base) && <Button label="Start again from the original photo" disabled={!!working} onPress={guard(() => again({ corners: undefined, base: undefined, matte: undefined }))} />}
           <Button label="Use the photo exactly as it is" disabled={!!busy} onPress={guard(() => { const o = map.source; forget(map.id); if (o) updateMap(map.id, (m) => ({ ...fresh(m), image: o.image, width: o.width, height: o.height, plain: undefined, legend: undefined })); onNext(); })} />
         </>
@@ -207,6 +226,13 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
               <Text style={s.title}>Does this look right?</Text>
               <Text style={s.hint}>{`${how} ${has('legend') ? 'Green is the legend: it is shown under the map, not on it. ' : ''}${has('out') ? 'Dashed parts are left out. ' : ''}Tap a part to change what it is.`}</Text>
               {second && <Text style={[s.hint, { color: colors.warn }]}>There seems to be another floor on this sheet.</Text>}
+              {hidden && (
+                <View style={s.tip}>
+                  <Text style={s.tipText}>{`A reflection covers about ${Math.round(l.shine * 100)}% of the board. If print is missing there, add a photo from one step to the side.`}</Text>
+                  {morePhotos}
+                </View>
+              )}
+              {!hidden && faint && <Text style={[s.hint, { color: colors.warn }]}>The map is small in this photo. If names are hard to read, add close-ups under More.</Text>}
               {byHand && <Button label="Place the corners" kind="primary" disabled={!!working} onPress={guard(() => setOpen('corners'))} />}
               <Button label={byHand ? 'Use this as it is' : 'Use this'} kind={byHand ? undefined : 'primary'} disabled={!!working || !has('map')} onPress={guard(() => { draw(map.id); onNext(); })} />
               <View style={s.row}>
@@ -244,6 +270,8 @@ const s = StyleSheet.create({
   half: { flexGrow: 1 },
   switch: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48, paddingHorizontal: 4 },
   switchText: { fontSize: 15, fontWeight: '600', color: colors.ink },
+  tip: { gap: 8, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.warn },
+  tipText: { fontSize: 14, lineHeight: 19, color: colors.ink },
   small: { fontSize: 13, color: colors.mute, marginTop: 1 },
   busy: { position: 'absolute', left: 12, right: 68, top: 12, minHeight: 48, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: 'rgba(31,41,51,0.94)', flexDirection: 'row', gap: 10, alignItems: 'center' },
   busyText: { flex: 1, color: '#fff', fontSize: 14, fontWeight: '600' },

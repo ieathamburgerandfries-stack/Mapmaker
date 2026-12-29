@@ -87,8 +87,8 @@ function unlike(a: Lab, b: Lab): number {
   return Math.hypot(0.6 * (a[0] - b[0]), 0.5 * (ca - cb), 2.6 * Math.sqrt(ca * cb) * Math.sin(turn / 2));
 }
 
-/** The flat colours of a cleaned map, and which NParks set they belong to, if any. */
-export function readInks(r: Raster, want: (p: number) => boolean = () => true): Inks {
+/** The flat colours of a cleaned map, and which NParks set they belong to, if any. `only`: the set, if it is known which map this is. */
+export function readInks(r: Raster, want: (p: number) => boolean = () => true, only?: string): Inks {
   const { w, h, data: d } = r, bins = new Map<number, number[]>(), rim = 0.03 * Math.min(w, h); let all = 0;
   for (let y = 1; y < h - 1; y++) for (let x = 1, p = y * w + 1; x < w - 1; x++, p++) {
     if (!want(p)) continue;
@@ -118,6 +118,7 @@ export function readInks(r: Raster, want: (p: number) => boolean = () => true): 
   // Which set explains the most?
   let set: string | null = null, top = -Infinity, found = new Map<Ink, Swatch>();
   for (const S of SETS) {
+    if (only && S.name !== only) continue; // which map this is, is known
     const pairs = inks.flatMap((k) => S.swatches.map((s) => ({ k, s, d: unlike(k.lab, labOf(...rgb(s[1]))) }))).filter((q) => q.d < LIKE && (q.s[0] !== 'lawn' || q.k.lab[0] > 72) && (TELLS[q.s[0]] < 1 || Math.hypot(q.k.lab[1], q.k.lab[2]) > 30)).sort((a, b) => a.d - b.d), got = new Map<Ink, Swatch>(), first = new Map<Swatch, Ink>();
     let score = 0;
     // A printed colour stands for one colour of the photo, and shades of it; two that differ clearly stay two.
@@ -178,7 +179,7 @@ export async function paint(r: Raster, inks: Inks, s = 1, pause: () => Promise<v
   for (let y = 0; y < gh; y++) { const a = Math.max(0, y - R), e = Math.min(gh - 1, y + R); for (let x = 0, p = y * gw; x < gw; x++, p++) { let m = 0; for (let Y = a, q = a * gw + x; Y <= e; Y++, q += gw) m |= mask[q]; next[p] = m; } }
   mask = next;
   await pause();
-  const W = w * s, H = h * s;
+  const W = w * s, H = h * s, dark = list.reduce((t, k, i) => (k.name === 'connector' || (i > 1 && k.lab[0] < 45) ? t | (1 << i) : t), 0); // dark inks other than black
   return { w: W, h: H, s, strip: (y0, y1) => {
     const out = new Uint8ClampedArray((y1 - y0) * W * 4), c = [0, 0, 0], steep = 1.6 * s, cand = new Uint8Array(33), nine = (p: number, i: number) => { const x = p % w, y = (p / w) | 0; if (!x || !y || x === w - 1 || y === h - 1) return d[p * 4 + i]; let a = 4 * d[p * 4 + i]; for (const q of [p - 1, p + 1, p - w, p + w]) a += 2 * d[q * 4 + i]; for (const q of [p - w - 1, p - w + 1, p + w - 1, p + w + 1]) a += d[q * 4 + i]; return a / 16; };
     for (let y = y0, o = 0; y < y1; y++) {
@@ -200,6 +201,8 @@ export async function paint(r: Raster, inks: Inks, s = 1, pause: () => Promise<v
           if (z < off) { off = z; A = a; B = b; T = t; }
         }
         if (A < 0 && mine < 32 && list[mine].name && list[mine].lab[0] > 50) { const t = list[mine].to; out[o] = t[0]; out[o + 1] = t[1]; out[o + 2] = t[2]; continue; } // plainly that colour, only too grainy to have a flat middle
+        // Lettering under haze is a dark grey that lies on no line between two colours. Still lettering.
+        if (A < 0 && !(m & dark)) { const hi = Math.max(c[0], c[1], c[2]); if (hi < 105 && hi - Math.min(c[0], c[1], c[2]) < 34) { const t = Math.max(0, (hi - 70) / 35); out[o] = c[0] * t; out[o + 1] = c[1] * t; out[o + 2] = c[2] * t; continue; } }
         if (A < 0) { out[o] = c[0]; out[o + 1] = c[1]; out[o + 2] = c[2]; continue; }
         // Two flat colours: one or the other. Thin lettering: only made clearer, since it may never reach full black.
         if (A !== B && (m >>> B) & 1) { // grain would fray the edge: ask the neighbours too

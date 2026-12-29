@@ -108,6 +108,35 @@ function shrink(r: Raster, edge: number): { small: Raster; k: number } {
   return { small: { w, h, data }, k };
 }
 
+/**
+ * A park map's grey roads and buildings can fill a whole neighbourhood of cells, and then pass for paper in poor light:
+ * the roads vanish, and the greens beside them come out too light. But light falls evenly on a board, give or take a
+ * slope. So a smooth surface is laid through all the cells, and where one is well below it although some of what is
+ * uncoloured there is as bright as the surface, that is the paper and the rest is print. Nor is it shade if the
+ * colours there are as bright as they are elsewhere.
+ */
+function levelOut(g: Grid, w: number, h: number, neutral: Uint8Array, lum: Float32Array, data: Raster['data'], sat: Float32Array) {
+  const { gw, gh, size, v } = g, n = v.length, at = (i: number) => { const x = ((i % gw) + 0.5) / gw - 0.5, y = (((i / gw) | 0) + 0.5) / gh - 0.5; return [1, x, y, x * x, x * y, y * y]; };
+  const weight = new Float32Array(n).fill(1), fit = new Float32Array(n);
+  for (let round = 0; round < 12; round++) {
+    // Least squares, with less and less say for the cells that do not go along.
+    const M = Array.from({ length: 6 }, () => new Float64Array(7));
+    for (let i = 0; i < n; i++) { const a = at(i), t = Math.log(Math.max(20, v[i])); for (let r = 0; r < 6; r++) { for (let c = 0; c < 6; c++) M[r][c] += weight[i] * a[r] * a[c]; M[r][6] += weight[i] * a[r] * t; } }
+    for (let r = 0; r < 6; r++) { M[r][r] += 1e-3 * n * (r ? 1 : 0) + 1e-9; }
+    for (let c = 0; c < 6; c++) { let b = c; for (let r = c + 1; r < 6; r++) if (Math.abs(M[r][c]) > Math.abs(M[b][c])) b = r; [M[c], M[b]] = [M[b], M[c]]; for (let r = 0; r < 6; r++) if (r !== c) { const f = M[r][c] / M[c][c]; for (let k = c; k < 7; k++) M[r][k] -= f * M[c][k]; } }
+    for (let i = 0; i < n; i++) { const a = at(i); let t = 0; for (let r = 0; r < 6; r++) t += (a[r] * M[r][6]) / M[r][r]; fit[i] = Math.exp(t); const off = Math.log(Math.max(20, v[i])) - t; weight[i] = 1 / (1 + (off / (off < 0 ? 0.04 : 0.08)) ** 2); }
+  }
+  const light = new Uint32Array(n), all = new Uint32Array(n);
+  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) { const p = y * w + x, i = ((y / size) | 0) * gw + ((x / size) | 0); if (!neutral[p]) continue; if (lum[p] > 0.35 * fit[i]) all[i]++; if (Math.abs(lum[p] - fit[i]) < 0.07 * fit[i]) light[i]++; }
+  // Each colour's usual brightness, as a share of the paper's; and how bright the colours of each cell are compared with that.
+  const hue = (p: number) => { const a = data[p * 4], b = data[p * 4 + 1], c = data[p * 4 + 2], t = a + b + c + 1; return ((32 * a) / t | 0) * 32 + ((32 * c) / t | 0); }, usual = new Map<number, Uint32Array>(), sum = new Float32Array(n), num = new Uint32Array(n);
+  const colours = (each: (p: number, i: number, k: number, share: number) => void) => { for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) { const p = y * w + x, i = ((y / size) | 0) * gw + ((x / size) | 0); if (!neutral[p] && sat[p] > 0.25 * lum[p]) each(p, i, hue(p), lum[p] / fit[i]); } };
+  colours((_p, _i, k, share) => { let q = usual.get(k); if (!q) usual.set(k, (q = new Uint32Array(101))); q[Math.min(99, (share * 66) | 0)]++; q[100]++; });
+  const mid = new Map([...usual].filter(([, q]) => q[100] > 0.001 * w * h).map(([k, q]) => { let t = 0, j = 0; while (t + q[j] < q[100] / 2) t += q[j++]; return [k, (j + 0.5) / 66]; }));
+  colours((_p, i, k, share) => { const m = mid.get(k); if (m) { sum[i] += Math.min(1.3, share / m); num[i]++; } });
+  for (let i = 0; i < n; i++) if (v[i] < 0.93 * fit[i] && (light[i] > 0.12 * all[i] || all[i] < 0.005 * size * size || (num[i] > 0.05 * size * size && sum[i] > 0.94 * num[i]))) v[i] = fit[i];
+}
+
 /** The reflection's strength at every pixel of a small copy, and the level the bare paper has there, per channel. */
 function measureLight(r: Raster, matte = false, pale = false): { over: Float32Array; paper: Float32Array[] } {
   const { w, h, data } = r, n = w * h;
@@ -142,6 +171,7 @@ function measureLight(r: Raster, matte = false, pale = false): { over: Float32Ar
     const mid = q[q.length >> 1] ?? 0;
     if (cells[y * bare.gw + x] < 0.88 * mid) bare.v[y * bare.gw + x] = mid;
   }
+  if (pale) levelOut(bare, w, h, neutral, lum, data, sat);
   const bareAt = spread(bare, w, h);
   for (let p = 0; p < n; p++) if (neutral[p] && lum[p] > 0.86 * bareAt[p]) isPaper[p] = 1;
   // Bare paper is the darker part of it: the rest has light on top.
@@ -194,6 +224,16 @@ function measureLight(r: Raster, matte = false, pale = false): { over: Float32Ar
   const out = new Float32Array(n);
   for (let p = 0; p < n; p++) out[p] = (known[p] ? over[p] : nk[p] > 0.12 ? near[p] / nk[p] : wk[p] > 0.02 ? wide[p] / wk[p] : 0) / lamp[p];
   return { over: out, paper };
+}
+
+/** Share of a board, given straight on, that lies under a reflection strong enough to hide print: worth another photo from the side. */
+export function shine(r: Raster, pale = false): number {
+  const { small } = shrink(r, WORK), { over, paper } = measureLight(small, false, pale);
+  // How bright blank paper looks at each spot. A large reflection passes for bright paper, so the whole board is the measure.
+  const light = over.map((v, p) => v + paper[1][p]), usual = light.slice().sort()[light.length >> 2];
+  let n = 0;
+  for (let p = 0; p < light.length; p++) if (light[p] > 1.22 * usual || over[p] > 0.4 * paper[1][p] || (usual < 235 && Math.min(small.data[p * 4], small.data[p * 4 + 1], small.data[p * 4 + 2]) > 249)) n++;
+  return n / light.length;
 }
 
 /** White-on-black boards: the board itself is the dark level, and every bit of light above it that is not a line is reflection. */

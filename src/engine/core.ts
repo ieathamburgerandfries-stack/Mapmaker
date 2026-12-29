@@ -4,7 +4,8 @@ import { cleanPrint } from '../lib/clean';
 import type { Building } from '../lib/footprint';
 import { fitGeoRef, GeoRef, withTies } from '../lib/georef';
 import { crop, H, invertH, warp } from '../lib/homography';
-import { join, Photo, place } from '../lib/join';
+import { KnownMap, recognise } from '../lib/known';
+import { join, Photo, tellApart } from '../lib/join';
 import { placeByRoads, RoadFit } from '../lib/junctions';
 import { legendPieces, Parts, stackLegend } from '../lib/plan';
 import { encodePng } from '../lib/png';
@@ -25,10 +26,11 @@ export type Host = {
   /** From the internet. */ get(url: string): Promise<Uint8Array>;
   buildings(at: LatLng, radius: number): Promise<Building[]>;
   pause(): Promise<void>;
+  /** Published park maps that can be recognised. */ known?: KnownMap[];
   /** Most pixels of a finished picture, and rows worked on at a time when joining. */ most: number; rows: number;
 };
 /** A look at a photo, without its pixels. */
-export type LookInfo = Pick<Look, 'h' | 'how' | 'tilt' | 'dark' | 'parts'> & { w: number; h2: number };
+export type LookInfo = Pick<Look, 'h' | 'how' | 'tilt' | 'dark' | 'parts' | 'shine' | 'known'> & { w: number; h2: number };
 export type Pic = { bytes: Uint8Array; w: number; h: number };
 export type Work = { photo: PhotoRef; settings: Settings };
 export type Sought = { /** The plan's outer walls. Null: none were found. */ outline: Px[] | null; places: Placement[] };
@@ -49,7 +51,7 @@ export function core(host: Host) {
     const key = JSON.stringify([photo, settings]);
     let l = looks.get(key);
     if (l) looks.delete(key);
-    else { l = host.photo(photo, host.most).then((read) => lookAt(read, { ...settings, most: host.most }, host.pause)); l.catch(() => looks.delete(key)); }
+    else { l = host.photo(photo, host.most).then((read) => lookAt(read, { ...settings, most: host.most }, host.pause, host.known && ((r, k) => recognise(r, k, host.known!, host.pause)))); l.catch(() => looks.delete(key)); }
     looks.set(key, l);
     while (looks.size > 2) looks.delete(looks.keys().next().value!);
     return l;
@@ -67,7 +69,7 @@ export function core(host: Host) {
     /** The first look: straightened, cleaned, sorted into map and legend. */
     async look(a: Work): Promise<{ info: LookInfo; image: Pic }> {
       const l = await lookOf(a);
-      return { info: { h: l.h, how: l.how, tilt: l.tilt, dark: l.dark, parts: l.parts, w: l.clean.w, h2: l.clean.h }, image: pic(l.clean) };
+      return { info: { h: l.h, how: l.how, tilt: l.tilt, dark: l.dark, parts: l.parts, shine: l.shine, known: l.known, w: l.clean.w, h2: l.clean.h }, image: pic(l.clean) };
     },
     /** The first look the way the final picture will be. `printed`: in the printed colours of a park map that was recognised. */
     async preview(a: Work & { parts: Parts }): Promise<{ image: Pic; printed: boolean }> {
@@ -89,11 +91,9 @@ export function core(host: Host) {
       }
       return { floors: out, legend: key && { bytes: encodePng(key), w: key.w, h: key.h } };
     },
-    /** Does this photo show the same board as the first, or as one that was matched to it? */
-    async matches(a: { base: PhotoRef; placed: PhotoRef[]; shot: PhotoRef }): Promise<boolean> {
-      const others = await Promise.all([a.shot, ...a.placed].map((p) => asPhoto(p, 5e6)));
-      if ((await place(await asPhoto(a.base, 5e6), others.slice(0, 1), host.pause))[0]) return true;
-      return others.length > 1 && !!(await place(await asPhoto(a.base, 5e6), others, host.pause))[0];
+    /** What each of these photos of the board in `base` is good for. */
+    async sort(a: { base: PhotoRef; others: PhotoRef[] }): Promise<('angle' | 'closeup' | null)[]> {
+      return tellApart(await asPhoto(a.base, host.most), await Promise.all(a.others.map((p) => asPhoto(p, mostOfClose))), host.pause);
     },
     /** Several photos of one board made into one. `look`: join them onto the board as straightened in this look. */
     async join(a: { mode: 'angles' | 'closeups'; base: PhotoRef; others: PhotoRef[]; look?: Work }, note: (share: number) => void): Promise<{ image: Pic; used: boolean[]; cover?: Px[][]; flat: boolean } | null> {

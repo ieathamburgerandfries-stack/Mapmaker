@@ -16,6 +16,7 @@ import { Circle, G, Line, Path, Polygon, Polyline, Text as SvgText } from 'react
 
 import { BorrowPin } from '../components/BorrowPin';
 import { Legend } from '../components/Legend';
+import { useAccuracy } from '../components/Accuracy';
 import { MapCanvas, MapCanvasHandle } from '../components/MapCanvas';
 import { run } from '../engine';
 import { loadPixels, savePicture } from '../imageio';
@@ -115,11 +116,6 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   const [busy, setBusy] = useState<string | null>(null);
   const [snap, setSnap] = useState(true);
 
-  useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => (onBack(), true));
-    return () => sub.remove();
-  }, [onBack]);
-
   const edit = (change: (m: MapDoc) => MapDoc) => updateMap(map.id, change);
   const diag = Math.hypot(map.width, map.height);
 
@@ -128,6 +124,12 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   const savedRef = useMemo(() => refOf(map, maps), [map, maps]);
   const georef = candidate?.alignment.ref ?? savedRef; // preview a proposed alignment before it is accepted
   const mPerPx = georef?.metersPerPx ?? null;
+  const check = useAccuracy(map, georef, loc), accuracy = useRef(check);
+  useEffect(() => { accuracy.current = check; });
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => (accuracy.current?.back() || onBack(), true));
+    return () => sub.remove();
+  }, [onBack]);
   const gpsPx = useMemo(() => {
     if (!georef || !loc.coords) return null;
     const p = geoToPx(georef, loc.coords);
@@ -239,6 +241,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   // ---- Taps --------------------------------------------------------------
   function onTap(p: Px, k: number) {
     if (busy) return;
+    if (check.on) return check.tap(p);
     if (mode === 'navigate') return setTapped(p);
     if (mode === 'calibrate') {
       if (candidate || averaging) return;
@@ -788,8 +791,9 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         <Circle cx={tapped.x} cy={tapped.y} r={8 * k} fill="#fff" stroke={colors.ink} strokeWidth={3 * k} />
       )}
 
+      {check.overlay(k)}
       {/* The user: accuracy halo, facing cone, dot */}
-      {userPx && !offMap && (
+      {userPx && !offMap && !check.on && (
         <G>
           {!manualPx && mPerPx && loc.coords?.accuracy ? (
             <Circle cx={userPx.x} cy={userPx.y} r={Math.max(loc.coords.accuracy / mPerPx, 10 * k)}
@@ -828,7 +832,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
                       : ''
                 }`;
 
-  const navigatePanel = tapped ? (
+  const navigatePanel = check.on ? check.panel : tapped ? (
     <>
       <Text style={s.panelTitle}>Selected point</Text>
       <View style={s.row}>
@@ -872,6 +876,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       {!map.edges.length && (
         <Text style={s.hint}>Want routes? Trace the walkways: Edit, step 5. Your position works without them.</Text>
       )}
+      {!!georef && job === 'use' && !manualPx && <View style={[s.row, { marginTop: 8 }]}><Button label="Check accuracy" onPress={check.start} /></View>}
     </>
   );
 
@@ -1238,7 +1243,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       )}
 
       <View style={{ flex: 1 }}>
-        <MapCanvas ref={canvas} uri={imageUri(map)} width={map.width} height={map.height} onTap={onTap} quick={job === 'place'} start={landing && { p: landing.look, zoom: landing.zoom }}>
+        <MapCanvas ref={canvas} uri={imageUri(map)} width={map.width} height={map.height} onTap={onTap} start={landing && { p: landing.look, zoom: landing.zoom }}>
           {overlay}
         </MapCanvas>
         {busy && (
@@ -1246,7 +1251,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             <Text style={s.busyText}>{busy}</Text>
           </View>
         )}
-        {userPx && !offMap && (
+        {userPx && !offMap && !check.on && (
           <Pressable accessibilityLabel="Centre on my position" style={s.locate}
             onPress={() => canvas.current?.centerOn(userPx, 2)}>
             <Text style={s.locateText}>◎</Text>
@@ -1293,6 +1298,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
           </View>
         )}
       </View>
+      {check.results}
       {borrowing && lenders.length > 0 && (
         <BorrowPin from={lenders} onCancel={() => setBorrowing(false)} onPick={(g) => { setBorrowing(false); addPin(g); }} />
       )}

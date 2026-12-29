@@ -1,7 +1,7 @@
 # How to photograph a map for Mapmaker
 
-Good pictures matter more than any correction the app can apply. This is what to take, in the
-order **Guided capture** asks for it, and why each picture is wanted.
+**One sharp photo of the whole map is usually all it takes.** An iPhone's 24 megapixels put about 4 pixels on every
+millimetre of a board 1 m wide, and 2 on one 2 m wide; the small print on park signs is 5 to 10 mm. The app says when it needs more.
 
 ## Before you start
 
@@ -15,13 +15,13 @@ order **Guided capture** asks for it, and why each picture is wanted.
 
 ## The pictures
 
-| # | Picture | How to take it | What it is used for |
-| --- | --- | --- | --- |
-| 1 | **The whole map, square-on** (required) | Stand straight in front, lens level with the middle of the map. Fill the frame, but keep the whole map and its border in shot. | The base picture everything else is fitted to. |
-| 2 | **The whole map again, one step to the side** (optional, up to three) | Same distance, move about half a metre left or right, turn to face the map. | Reflections. One picture is cleaned by itself; more help where the glare hides the print. Reflections shift between pictures; the print does not. |
-| 3 | **Close-ups** (optional, as many as needed) | Move in until a quarter of the map fills the frame. Any order and any distance. Each needs a few lines or names that the whole picture or another close-up shows too. Skip plain white corners. | Fine detail: thin trails, small lettering, or parts that did not fit in the first picture. Each is joined on automatically. |
+| Picture | When | How to take it |
+| --- | --- | --- |
+| **The whole map, square-on** | Always | Stand straight in front, lens level with the middle of the map. Fill the frame, but keep the whole map and its border in shot. |
+| **The same again, one step to the side** | Only if a reflection hides print. The app says so after the first look | Same distance, about half a metre left or right, turned to face the map. Reflections shift between pictures; the print does not. One is usually enough. |
+| **Close-ups, or neighbouring parts** | Boards of 2 m and more, very small print, or a map that does not fit in one photo | Any order and distance. Each needs a few lines or names in it; plain paper cannot be matched. Four, one for each quarter, are plenty. |
 
-All can be taken first and chosen together from the photo library. Then follow the numbered steps in the app. Do not crop
+Take the extra ones from the *Clean up* step, or add them there from the photo library. The app tells by itself what each is for. Do not crop
 the photo first: straightening needs to know where the middle of the lens was.
 
 ## What to look for on the map
@@ -37,16 +37,16 @@ The app will ask you to point these out; make sure they are sharp in at least on
 
 | Problem | Fix |
 | --- | --- |
-| Reflections of trees, sky or buildings in the glass | Stand so that something dark and plain (your own shadow, a wall) is reflected instead. Take picture 2. |
+| Reflections of trees, sky or buildings in the glass | Stand so that something dark and plain (your own shadow, a wall) is reflected instead. Or take one more from the side. |
 | Sun directly on the map | Shade it with your body or wait for cloud. |
-| Photo taken from below or from the side | Fine for floor plans, which are straightened by themselves. For park signs, include all four corners of the frame. |
+| Photo taken from below or from the side | Fine for floor plans, which are straightened by themselves. For park signs, include all four corners of the board, unless NParks publishes that map: then the app knows it. |
 | Map cut off at the edges | Step back. Cropped maps cannot be calibrated near the cut. |
 | Blur | Hold still for a second after pressing the shutter; brace against a post in low light. |
 | Dirt, moss, stickers | Photograph anyway. Gaps in paths are bridged, but lettering under dirt is lost. |
 
 ## Floor plans
 
-The same three kinds of picture. Note the building's name and the floor: the app finds the building by its name and files the floors together. Include the ground
+The same pictures. Note the building's name and the floor: the app finds the building by its name and files the floors together. Include the ground
 floor if you can, since it is the one that can be laid on the building's outline, and a lift or stair that every floor shows. GPS is weak indoors, so the "You are here" marker matters more than outdoors.
 
 ## If an official version exists
@@ -58,4 +58,4 @@ marker.
 
 ## Not supported yet
 
-A short video sweep across the map, in place of pictures 2 and 3. See the roadmap.
+A short video sweep across the map, in place of several photos. See the roadmap.

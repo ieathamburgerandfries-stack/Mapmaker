@@ -1,8 +1,9 @@
 import { blur, greyAt, Layer, lay, settle, Shift, weighAngles } from './clean';
 import { applyH, H, invertH, warp } from './homography';
-import { Fingerprint, prints, registerAny, sureness } from './match';
+import { alike, Fingerprint, fingerprint, prints, registerAny, registerPart, Shade, shadeOf, sureness } from './match';
 import type { Reader } from './prepare';
 import type { Raster } from './raster';
+import { byShape, held, settleOn } from './shape';
 import type { Px } from './types';
 
 /**
@@ -44,13 +45,37 @@ async function look(p: Photo): Promise<{ coarse: Fingerprint[]; all: Fingerprint
   }
   return f;
 }
-export const forgetPrints = () => known.clear();
+export const forgetPrints = () => { known.clear(); parts.clear(); places.clear(); };
+/** Where a photo lies on a board, once found: photos are first sorted, then joined, and a search can take many seconds. */
+const places = new Map<string, H | null>();
+/** What the search for a small part needs of the board, and of the photo that shows it. */
+const parts = new Map<string, Promise<{ prints: Fingerprint[]; shade: Shade }>>();
+function closely(p: Photo, board: boolean): Promise<{ prints: Fingerprint[]; shade: Shade }> {
+  const key = `${board ? 'b' : 'p'} ${p.id}`;
+  let f = parts.get(key);
+  if (!f) {
+    f = (async () => {
+      const { raster, k } = await p.read({ x0: 0, y0: 0, x1: p.w, y1: p.h }, board ? 12e6 : 1.2e6), sizes = board ? [3600] : [260, 420, 680];
+      return { prints: sizes.map((e) => fingerprint(raster, board ? 9000 : 700, e)).map((q) => ({ ...q, k: q.k / k })), shade: ((s) => ({ ...s, k: s.k / k }))(shadeOf(raster, board ? 2880 : 1100)) };
+    })();
+    parts.set(key, f);
+    f.catch(() => parts.delete(key));
+    while (parts.size > 8) parts.delete(parts.keys().next().value!);
+  }
+  return f;
+}
 
 /** Where each photo lies on the first one, in pixels of that one. Those that only touch another find their place through it. */
 export async function place(base: Photo, others: Photo[], pause: Pause = nothing, note: (share: number) => void = () => {}): Promise<(H | null)[]> {
   const at: (H | null)[] = others.map(() => null), B = await look(base), tried = new Set<string>();
   await pause();
   const compare = async (i: number, j: number): Promise<H | null> => {
+    if (j >= 0) return search(i, j);
+    const key = `${base.id} ${base.w} ${others[i].id}`;
+    if (!places.has(key)) { places.set(key, await search(i, j)); if (places.size > 60) places.delete(places.keys().next().value!); }
+    return places.get(key)!;
+  };
+  const search = async (i: number, j: number): Promise<H | null> => {
     const key = i + '-' + j;
     if (tried.has(key)) return null;
     tried.add(key);
@@ -59,11 +84,23 @@ export async function place(base: Photo, others: Photo[], pause: Pause = nothing
     // The other way round: this one may be the wider view.
     if (!r || sureness(r) < 0.9) { const back = registerAny(F.all, T.coarse); if (back && (!r || sureness(back) > sureness(r))) r = { ...back, h: invertH(back.h) }; }
     await pause();
-    if (!r || sureness(r) < SURE) return null;
+    let sure = !!r && sureness(r) >= SURE;
+    // A few pairs, or none: perhaps it shows only a small part of the board. That is looked for piece by piece, and checked on the pictures.
+    if (j < 0 && (!r || sureness(r) < 1)) {
+      const A = await closely(base, true), P = await closely(others[i], false);
+      await pause();
+      const part = registerPart(A.prints[0], A.shade, P.prints, P.shade);
+      await pause();
+      let h = part?.h ?? null, like = h ? alike(A.shade, P.shade, h) : 0;
+      if (like < 0.8 && held(P.shade) > 0.12) { const s = byShape(A.shade, P.shade); if (s && s.like > like) ({ h, like } = s); }
+      await pause();
+      if (h && (!r || alike(A.shade, P.shade, r.h) < like)) { r = { h: settleOn(A.shade, P.shade, h), inliers: 0, pairs: 0, spread: 0, across: 0 }; sure = true; }
+    }
+    if (!r || !sure) return null;
     const h = j < 0 ? r.h : mul(at[j]!, r.h), n = h[8] || 1, m = h.map((v) => v / n), q = outline(others[i].w, others[i].h).map((p) => applyH(m, p));
     // A photo that would be hundreds of times larger or smaller, or turned inside out, was not matched.
     const f = area(q) / (base.w * base.h);
-    return f > 0.0005 && f < 60 && q.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)) ? m : null;
+    return f > 0.0002 && f < 60 && q.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)) ? m : null;
   };
   let steps = 0;
   for (let i = 0; i < others.length; i++) { at[i] = await compare(i, -1); note(++steps / (others.length + 1)); }
@@ -73,6 +110,16 @@ export async function place(base: Photo, others: Photo[], pause: Pause = nothing
   }
   note(1);
   return at;
+}
+
+/** What each photo is good for: the same view again, against reflections; or closer by or beside it, for detail and reach. Null: it was not recognised. */
+export async function tellApart(base: Photo, others: Photo[], pause: Pause = nothing): Promise<('angle' | 'closeup' | null)[]> {
+  return (await place(base, others, pause)).map((h, i) => {
+    if (!h) return null;
+    const { w, h: t } = others[i], size = Math.sqrt(area(outline(w, t).map((p) => applyH(h, p))) / (base.w * base.h)), back = invertH(h); let seen = 0;
+    for (let y = 1; y < 20; y += 2) for (let x = 1; x < 20; x += 2) { const q = applyH(back, { x: (x / 20) * base.w, y: (y / 20) * base.h }); if (q.x > 0 && q.y > 0 && q.x < w && q.y < t) seen++; }
+    return seen > 60 && size < 1.8 ? 'angle' : 'closeup';
+  });
 }
 
 export type JoinOptions = {

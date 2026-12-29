@@ -1,4 +1,5 @@
-import { applyH, H, homographyLsq, isConvexQuad } from './homography';
+import { blur } from './clean';
+import { applyH, H, homographyLsq, invertH, isConvexQuad } from './homography';
 import type { Raster } from './raster';
 import type { Px } from './types';
 
@@ -16,7 +17,7 @@ import type { Px } from './types';
  */
 
 type Gray = { w: number; h: number; d: Float32Array };
-type Feature = { x: number; y: number; desc: Uint32Array };
+export type Feature = { x: number; y: number; desc: Uint32Array };
 
 const MATCH_EDGE = 720;
 
@@ -163,6 +164,54 @@ export function prints(r: Raster, edges = [720, 1440, 2880]): Fingerprint[] {
   const own = Math.max(r.w, r.h);
   return edges.filter((e, i) => !i || edges[i - 1] < own).map((e) => fingerprint(r, Math.round(900 * (e / 720) ** 1.2), e));
 }
+/** A photo's brightness on a copy, for `alike`. */
+export type Shade = { v: Float32Array; w: number; h: number; k: number };
+export function shadeOf(r: Raster, edge: number): Shade {
+  const k = Math.min(1, edge / Math.max(r.w, r.h)), w = Math.round(r.w * k), h = Math.round(r.h * k);
+  return { v: toGray(r, w, h).d, w, h, k };
+}
+/** How alike two photos are where `h` lays b on a (both in their own full-size pixels): 1 the same print, about 0 unrelated. Light and shade do not count, only detail. */
+export function alike(a: Shade, b: Shade, h: H): number {
+  const q = [[0, 0], [b.w, 0], [b.w, b.h], [0, b.h]].map(([x, y]) => applyH(h, { x: x / b.k, y: y / b.k })), xs = q.map((p) => p.x * a.k), ys = q.map((p) => p.y * a.k);
+  const x0 = Math.max(0, Math.floor(Math.min(...xs))), y0 = Math.max(0, Math.floor(Math.min(...ys))), w = Math.min(a.w, Math.ceil(Math.max(...xs))) - x0, t = Math.min(a.h, Math.ceil(Math.max(...ys))) - y0;
+  if (w < 24 || t < 24 || w * t > 3e6) return 0;
+  const inv = invertH(h), A = new Float32Array(w * t), B = new Float32Array(w * t), has = new Float32Array(w * t), n = Math.max(1, Math.round(Math.sqrt((b.w * b.h) / Math.max(1, w * t)))); let seen = 0;
+  for (let y = 0, p = 0; y < t; y++) for (let x = 0; x < w; x++, p++) {
+    const s = applyH(inv, { x: (x + x0 + 0.5) / a.k, y: (y + y0 + 0.5) / a.k }), X = Math.floor(s.x * b.k - n / 2), Y = Math.floor(s.y * b.k - n / 2);
+    if (X < 0 || Y < 0 || X + n > b.w || Y + n > b.h) continue;
+    let m = 0; for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) m += b.v[(Y + j) * b.w + X + i];
+    A[p] = a.v[(y + y0) * a.w + x + x0]; B[p] = m / (n * n); has[p] = 1; seen++;
+  }
+  if (seen < 400) return 0;
+  // Detail: the difference between a light and a heavy smoothing.
+  const detail = (v: Float32Array) => { const f = blur(v, w, t, 1), g = blur(v, w, t, Math.max(4, Math.round(Math.min(w, t) / 14))), hf = blur(has, w, t, 1), hg = blur(has, w, t, Math.max(4, Math.round(Math.min(w, t) / 14))); return f.map((x, p) => (has[p] && hf[p] > 0.99 ? x / hf[p] - g[p] / hg[p] : 0)); };
+  const P = detail(A), Q = detail(B); let pq = 0, pp = 0, qq = 0;
+  for (let p = 0; p < P.length; p++) { pq += P[p] * Q[p]; pp += P[p] * P[p]; qq += Q[p] * Q[p]; }
+  return pp && qq ? pq / Math.sqrt(pp * qq) : 0;
+}
+
+/**
+ * Looks for a photo that shows only a small part of the board, many times larger. It is shrunk to sizes at which its print
+ * comes near the board's, and held against the board piece by piece: a few dozen features then compete with their
+ * neighbours only, not with the whole map's. What comes out is checked on the pictures themselves.
+ */
+export function registerPart(board: Fingerprint, A: Shade, small: Fingerprint[], B: Shade): Registration | null {
+  let best: (Registration & { like: number }) | null = null;
+  const side = Math.max(board.w, board.h);
+  for (const b of small) for (const share of [0.42, 0.24]) {
+    const size = share * side, step = size / 2;
+    for (let y = 0; y + step * 0.6 < board.h; y += step) for (let x = 0; x + step * 0.6 < board.w; x += step) {
+      const features = board.features.filter((f) => f.x >= x && f.x < x + size && f.y >= y && f.y < y + size);
+      if (features.length < 12) continue;
+      const r = registerPrints({ ...board, features }, b, 7);
+      if (!r || (best && r.inliers <= best.inliers * 0.8)) continue;
+      const like = alike(A, B, r.h);
+      if (like > 0.5 && (!best || like * Math.sqrt(r.inliers) > best.like * Math.sqrt(best.inliers))) best = { ...r, like };
+      if (best && best.like > 0.7 && best.inliers > 30) return best;
+    }
+  }
+  return best;
+}
 /** Over 1: more pairs agree than chance would have it. (The rule of Brown and Lowe, 2007, with a margin.) */
 export const sureness = (r: Registration): number => r.inliers / (10 + 0.3 * r.pairs);
 
@@ -191,7 +240,8 @@ function fromFour(P: Float64Array, four: number[], M: Float64Array): H | null {
 }
 
 /** As `register`, from fingerprints taken earlier. */
-export function registerPrints(A: Fingerprint, B: Fingerprint): Registration | null {
+/** `least`: how many pairs must agree. Fewer than 12 only if the answer is checked some other way. */
+export function registerPrints(A: Fingerprint, B: Fingerprint, least = 12): Registration | null {
   const fa = A.features, fb = B.features, ka = A.k, kb = B.k, wa = A.w, ha = A.h;
   if (fa.length < 8 || fb.length < 8) return null;
 
@@ -231,11 +281,11 @@ export function registerPrints(A: Fingerprint, B: Fingerprint): Registration | n
   const agree = (h: H) => pairs.filter(({ p, q }) => { const m = applyH(h, p); return Math.hypot(m.x - q.x, m.y - q.y) < tol; });
   const P = Float64Array.from(pairs.flatMap(({ p, q }) => [p.x, p.y, q.x, q.y]));
   /** How many agree; gives up once it cannot beat `least`. */
-  const count = (h: H, least: number) => {
+  const count = (h: H, beat: number) => {
     const [a, b, c, d, e, f, g, i] = h;
     let n = 0, left = P.length >> 2;
     for (let k = 0; k < P.length; k += 4, left--) {
-      if (n + left <= least) return 0;
+      if (n + left <= beat) return 0;
       const x = P[k], y = P[k + 1], w = g * x + i * y + 1, dx = (a * x + b * y + c) / w - P[k + 2], dy = (d * x + e * y + f) / w - P[k + 3];
       if (dx * dx + dy * dy < tol * tol) n++;
     }
@@ -254,7 +304,7 @@ export function registerPrints(A: Fingerprint, B: Fingerprint): Registration | n
     agreed = agree(h);
     tries = Math.min(tries, Math.max(150, Math.ceil(Math.log(1e-6) / Math.log(1 - (agreed.length / pairs.length) ** 4 + 1e-12))));
   }
-  if (agreed.length < 12) return null;
+  if (agreed.length < least) return null;
   // Refit on everything that agreed (in units of ~1 for a well-behaved solve), twice.
   const S = 360;
   let h: H | null = null;
@@ -263,7 +313,7 @@ export function registerPrints(A: Fingerprint, B: Fingerprint): Registration | n
     if (!hn) break;
     h = [hn[0], hn[1], hn[2] * S, hn[3], hn[4], hn[5] * S, hn[6] / S, hn[7] / S, 1];
     agreed = agree(h);
-    if (agreed.length < 12) return null;
+    if (agreed.length < least) return null;
   }
   if (!h) return null;
   // From matching size back to full-size pixels of each photo: a_full = Ka^-1 * h * Kb * b_full.

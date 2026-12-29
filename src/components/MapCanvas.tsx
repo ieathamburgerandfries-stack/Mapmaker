@@ -23,8 +23,6 @@ type Props = {
   onTap?: (p: Px, k: number) => void;
   /** Count taps just outside the picture as taps on its edge, for marking corners that lie right on it. */
   edges?: boolean;
-  /** Single taps only: they count at once, without waiting for the second half of a double tap. */
-  quick?: boolean;
   /** Open here, at this zoom (1 = whole map), instead of on the whole map. */
   start?: { p: Px; zoom: number } | null;
   /**
@@ -36,8 +34,6 @@ type Props = {
 
 const MIN_ZOOM = 0.6;
 const MAX_ZOOM = 16;
-/** Two taps this close in time (ms) and place (points) are a double tap. */
-const DOUBLE_MS = 280, DOUBLE_NEAR = 30;
 
 /** The picture as laid out (w x h), `fit` screen points to a pixel of it, in a view of bw x bh. */
 type Geom = { fit: number; w: number; h: number; bw: number; bh: number };
@@ -73,7 +69,7 @@ function about(g: Geom, s: number, l: { x: number; y: number }, vx: number, vy: 
  * is what the `w / 2` terms above account for).
  */
 export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
-  { uri, width, height, onTap, edges, quick, start, children },
+  { uri, width, height, onTap, edges, start, children },
   ref,
 ) {
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
@@ -131,21 +127,17 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
     const pinch = Gesture.Pinch()
       .onStart(() => { 'worklet'; cancelAnimation(at); })
       .onChange((e) => { 'worklet'; at.value = about(geom.value, at.value.s * e.scaleChange, toLocal(geom.value, at.value, e.focalX, e.focalY), e.focalX, e.focalY); })
-      .onFinalize(() => { 'worklet'; scheduleOnRN(settled, at.value); });
-    const one = Gesture.Tap().maxDuration(500).maxDistance(8)
-      .onEnd((e, ok) => { 'worklet'; if (ok) scheduleOnRN(tapped, e.x, e.y, at.value, geom.value); });
-    // Closer, and closer again; from close up, back to the whole map.
-    const two = Gesture.Tap().numberOfTaps(2).maxDelay(DOUBLE_MS).maxDistance(DOUBLE_NEAR)
-      .onEnd((e, ok) => {
+      .onFinalize(() => {
         'worklet';
-        if (!ok) return;
-        const g = geom.value, p = at.value, all = Math.max(MIN_ZOOM, Math.min(g.bw / g.w, g.bh / g.h));
-        const to = p.s > 6 ? { s: all, x: (g.bw - g.w) / 2, y: (g.bh - g.h) / 2 } : about(g, p.s * 2.5, toLocal(g, p, e.x, e.y), e.x, e.y);
-        at.value = withTiming(to, { duration: 180 });
+        // Squeezed smaller than the whole map: back to the whole map, in the middle.
+        const g = geom.value, all = Math.max(MIN_ZOOM, Math.min(1, g.bw / g.w, g.bh / g.h)), to = at.value.s < all ? { s: all, x: (g.bw - g.w) / 2, y: (g.bh - g.h) / 2 } : at.value;
+        if (to !== at.value) at.value = withTiming(to, { duration: 180 });
         scheduleOnRN(settled, to);
       });
-    return Gesture.Simultaneous(pan, pinch, quick ? one : Gesture.Exclusive(two, one));
-  }, [at, geom, slack, quick]);
+    const one = Gesture.Tap().maxDuration(500).maxDistance(8)
+      .onEnd((e, ok) => { 'worklet'; if (ok) scheduleOnRN(tapped, e.x, e.y, at.value, geom.value); });
+    return Gesture.Simultaneous(pan, pinch, one);
+  }, [at, geom, slack]);
 
   const moved = useAnimatedStyle(() => ({ transform: [{ translateX: at.value.x }, { translateY: at.value.y }, { scale: at.value.s }] }));
   const onLayout = (e: LayoutChangeEvent) => {
@@ -173,7 +165,8 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
         )}
         </View>
       </GestureDetector>
-      <View style={styles.zoom}>
+      {/* Two fingers zoom. A computer has a mouse instead, so only there: buttons. */}
+      {Platform.OS === 'web' && <View style={styles.zoom}>
         <Pressable accessibilityLabel="Zoom in" style={styles.zoomBtn} onPress={() => api.zoomBy(g, 1.6)}>
           <Text style={styles.zoomText}>+</Text>
         </Pressable>
@@ -185,7 +178,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
         <Pressable accessibilityLabel="Show the whole map" style={styles.zoomBtn} onPress={() => api.showAll(g)}>
           <Text style={[styles.zoomText, { fontSize: 13, lineHeight: 18, fontWeight: '600' }]}>Fit</Text>
         </Pressable>
-      </View>
+      </View>}
     </View>
   );
 });

@@ -1,4 +1,6 @@
 import type { Building } from '../lib/footprint';
+import { mapsOf } from '../lib/known';
+import { KNOWN } from '../lib/known.generated';
 import type { Reader } from '../lib/prepare';
 import type { LatLng } from '../lib/types';
 import { core, Host, PhotoRef } from './core';
@@ -76,7 +78,7 @@ async function photo(p: PhotoRef, most: number): Promise<Reader> {
 }
 
 const host: Host = {
-  photo, pause, most: 24e6, rows: 512,
+  photo, pause, most: 24e6, rows: 512, known: mapsOf(KNOWN),
   get: async (url) => (await ask<{ body: Uint8Array }>('get', { url })).body,
   buildings: (at: LatLng, radius: number) => ask<Building[]>('buildings', { at, radius }),
 };

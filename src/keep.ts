@@ -44,7 +44,7 @@ export async function backUp(): Promise<{ missing: string[] }> {
 }
 
 /** Hands a finished file to the share sheet (or downloads it, in a browser). */
-async function hand(name: string, content: string | Uint8Array, mimeType: string, UTI: string, dialogTitle: string) {
+export async function hand(name: string, content: string | Uint8Array, mimeType: string, UTI: string, dialogTitle: string) {
   if (Platform.OS === 'web') {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([content as BlobPart], { type: mimeType }));
@@ -90,6 +90,13 @@ export function mapsUnder(folder: string): MapDoc[] {
   const at = (m: MapDoc) => pathTo(current().folders, m.folder).map((f) => f.name).join('/');
   return current().maps.filter((m) => m.folder && ids.has(m.folder) && !m.making)
     .sort((a, b) => at(a).localeCompare(at(b)) || floorOrder(a.floor) - floorOrder(b.floor) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
+/** The text of a file the person chooses, or null. */
+export async function openText(type: string[]): Promise<string | null> {
+  const r = await once(() => DocumentPicker.getDocumentAsync({ type: Platform.OS === 'web' ? type : '*/*', copyToCacheDirectory: true }));
+  if (!r || r.canceled) return null;
+  return Platform.OS === 'web' ? r.assets[0].file!.text() : new File(r.assets[0].uri).text();
 }
 
 /** Null if the person changed their mind. */

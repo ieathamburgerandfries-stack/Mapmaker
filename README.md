@@ -16,16 +16,17 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | --- | --- |
 | Making a map | Six numbered steps: Picture, Clean up, Name and folder, Place it on the world, Paths (optional), Finish. The step's name is a dropdown: go back and redo any earlier one. A step that fails says why and offers *Try again*. |
 | Keeping maps | The home page lists them: search by name, folders inside folders. Floors of one building go into a folder with its name, as "Floor 1", "Floor 2"; park connector signs go into *PCN*. *Choose myself* overrides both. |
-| Many pictures at once | Choose any number together: one map each, floors of one building, or the same sign from several angles and close up. |
+| Many pictures at once | Choose any number together: one map each, or the floors of one building. |
 | PDF | Any map or folder saves as a PDF on pure white, with its scale bar, north arrow and position. The same PDF opens in Mapmaker again with nothing lost. |
 | Outdoor or indoor | Asked when adding. *Outdoor* slides the drawn roads over the real ones until they fit; *Indoor* finds the walls and fits the plan to its building. |
 | Angled photos | Floor plans are straightened by themselves, from their own right angles. Park signs have none, so for those drag four handles onto the board's corners; a magnifying glass shows the spot under your finger. If the bottom is cut off, the top and two sides are enough. |
 | Overview and detail | Maps of the same place find each other. The overview outlines the detailed one; *Closer* and *Wider* switch between them, keeping your position and destination. |
-| Glare and reflections | Cleaning starts by itself and goes on while you fill in the name. It finds the walls and lines first and protects them, then takes reflections out of a single photo: they add light but leave the ink's colour, so the print can be told from them. More photos from other angles improve it, since reflections move and the print does not. |
+| One photo is enough | For the park maps NParks publishes, the sign itself is recognised on the photo: it is then straightened, cut out, coloured and named without a tap. |
+| Glare and reflections | Cleaning starts by itself and goes on while you fill in the name. It finds the walls and lines first and protects them, then takes reflections out of a single photo: they add light but leave the ink's colour, so the print can be told from them. If a reflection still covers part of the board, the app says so and takes another photo from one step to the side: reflections move and the print does not. |
 | Everything around the plan | Turned to plain white. Tap a part to change what it is: map, legend or left out. |
 | Legend | Found and set apart: shown under the map, where it can be hidden, and under the map in the PDF. |
 | Sharp photos | The finished map is drawn from the original photo, up to 24 megapixels (6000 px on its long side), and goes into the PDF pixel for pixel. |
-| Big maps from close-ups | *More*, *Add close-ups*, or guided capture: photos from any distance, in any order and of any outline are matched and joined, the sharpest one winning at each spot. Neighbours need to share only a few lines or names. |
+| Big maps from several photos | *More*, *Add photos*: from the side, close up or of a neighbouring part, in any order. The app tells which is which, matches and joins them, the sharpest one winning at each spot. A close-up may show as little as a tenth of the board's width. |
 | Shade, dim light, metal, dark boards | The background becomes white and white-on-black boards become black on white. |
 | Floor plans with true black and white | What is nearly white becomes exactly white, what is nearly black exactly black, and walls that are recognised are solid black. Everything else stays: coloured icons and routes, grey areas, and the close lines of stairs and escalators. |
 | Park maps in their printed colours | An outdoor sign is compared with the colours of the 40 maps NParks publishes. If one fits, flat areas get exactly those colours and clean edges; routes, pins, icons and small lettering stay as photographed. Other maps are left alone, and a switch turns it off. |
@@ -39,6 +40,8 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Colour-coded routes | Pick several colours; each stretch remembers which colour it was drawn in. |
 | Maps partly covered (moss, stickers, wear) | Detected paths that stop dead are joined to the path they most plausibly continued into (dashed lines). |
 | Floor plans | Placed by themselves: the plan's shape is turned, sized and slid over every building around the phone until it fits, and the outer walls are laid on that building's outline: in Singapore the one on OneMap, elsewhere OpenStreetMap's. On the ground floor the walls can then be stretched to meet it. Both have only the outline at the ground, so other floors follow by a lift or stair they share. GPS that lands just outside the plan is pulled back inside it; *I'm here* places you by hand. |
+| Zooming | Two fingers. Squeezing out past the whole map brings the whole map back. |
+| Checking the accuracy | *Check accuracy* on a map: stand on a spot, tap it, wait ten seconds. It records how far off the GPS was, and the compass if wanted, with the time, name and phone. Results can be sent as a file and those of friends added; the summary tells the map's own error from that of GPS. |
 | Routes and progress | Shortest path over the network; walked part grey, distance and time left, re-plans if you stray. |
 
 ## How the position is made accurate
@@ -157,7 +160,7 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
   computer, from photo to finished 24-megapixel map. If that page does not start, the app's own engine does it, slower and up to 12.5 megapixels. *Clean up*, *More* says how long each step took and where.
   After changing anything under `src/lib` or `src/engine`, `npm run engine` remakes the page (`npm start` and `npm run share` do so themselves, and a test checks it).
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (154 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (160 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
@@ -204,6 +207,7 @@ src/work.ts                  looking at and drawing pictures in the background, 
 src/once.ts                  one system screen (picker, camera, share sheet) at a time
 src/steps.tsx                the numbered steps and their dropdown
 src/screens/                 LibraryScreen (home), MakeScreen (the steps: AddMap, Clean, Floors, Details, Done), CornersScreen (straighten by hand), MapScreen (place, paths, use)
+src/components/Accuracy.tsx  checking how far off a map is, on the spot (sums in src/lib/checks.ts, kept by src/checks.ts)
 src/hooks/useLocation.ts     smoothed GPS + facing direction
 src/store.ts                 maps saved to AsyncStorage, images to the document directory
 ```
@@ -212,7 +216,7 @@ src/store.ts                 maps saved to AsyncStorage, images to the document 
 
 ## Taking good pictures
 
-[docs/CAPTURE_GUIDE.md](docs/CAPTURE_GUIDE.md) says what to photograph and why. **Guided capture** in the app asks for the same sequence and works on each picture while you take the next.
+[docs/CAPTURE_GUIDE.md](docs/CAPTURE_GUIDE.md) says what to photograph and why. One sharp, square-on photo is usually all.
 
 ## Limitations and future work
 

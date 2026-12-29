@@ -77,6 +77,7 @@ export function look(id: string, first = true) {
       const { info: l, image: seen } = await run('look', workOf(m)), uri = await showPicture(seen.bytes, newId());
       if (turn.get(id) !== me) return; // asked again meanwhile, with other settings
       say(id, { phase: 'ready', look: l, uri });
+      if (l.known && /^Park map \d+$/.test(mapOf(id)?.name ?? '')) updateMap(id, (x) => ({ ...x, name: l.known!.name }));
       paint(id);
       if (jobs.get(id)?.go) draw(id);
     } catch (e) {

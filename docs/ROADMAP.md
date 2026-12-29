@@ -1,17 +1,17 @@
 # Mapmaker: limitations and future work
 
 One list, so nothing is forgotten. Update it whenever something is finished, found or deferred.
-Last updated 28 Dec 2026.
+Last updated 30 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (154 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (160 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: six numbered steps, any of which can be redone from a dropdown, ending in a Finish screen. Using a map is separate.
   Outdoor or Indoor is asked first. Outdoor slides the drawn roads over real ones; Indoor finds walls and fits the plan to
   its building. Paths are optional. Many pictures can be added at once. See "Making a map in steps" below.
-- **Pictures**: guided capture, floor plans straightened by themselves, signs by the board's corners (placed under a magnifying glass,
+- **Pictures**: one photo, with a warning if a reflection hides part of it; published NParks maps recognised and straightened by themselves, floor plans too, other signs by the board's corners (placed under a magnifying glass,
   with slow movement geared down; the bottom may be cut off), reflections out and paper to pure white from one photo or several,
   everything around the plan to white, joining overlapping photos.
 - **PDF** out and back in.
@@ -19,7 +19,8 @@ with simulated GPS:
   (OpenStreetMap or NParks), building fit by location or name, cross-check against real paths.
 - **Placing by roads, with no pin**, and **stations with several floors**: see the two sections below.
 - **Levels of detail**: maps of one place find each other. See "Maps inside maps" below.
-- **Zooming**: double tap, pinch, +/-, and Fit; finished maps keep up to 4096 px.
+- **Zooming**: two fingers (buttons only in a browser).
+- **Checking the accuracy** on the spot, alone or with friends: see "One photo" below.
 - **Using**: smoothed position, snap to paths, facing direction, routing and progress.
 
 Stays an **Expo Go** build for now; function comes before publication. Expo Go on the App Store
@@ -40,7 +41,7 @@ How to take them is in [CAPTURE_GUIDE.md](CAPTURE_GUIDE.md). In rough order of u
 2. **A set of 4-9 overlapping close-ups of one sign**, plus one whole-sign photo. Tests joining,
    and how much finer detail it gives (MacRitchie's thin trails are now followed without it).
 3. **A walk with the phone**: stand at 3-4 identifiable spots shown on one map and note where
-   you were (a screenshot of the phone's own map app at each is enough). This is the only way
+   you were: *Check accuracy* on the map does the noting. Five spots or more, best with two phones. This is the only way
    to measure how accurately the app places you.
 4. **One square-on, glare-free photo of each sign already sent** (Ang Mo Kio Ave 5 PC, Lower
    Seletar, MacRitchie), for comparison with the difficult versions.
@@ -56,6 +57,41 @@ How to take them is in [CAPTURE_GUIDE.md](CAPTURE_GUIDE.md). In rough order of u
    and whether the compass cone points the right way.
 10. **Reply from NParks**, if asked, on whether sign artwork can be reused and whether a full
    set of park map files exists beyond those on their website.
+
+## One photo
+
+Measured 29-30 Dec 2026. **All on simulated photos**: three official NParks files (MacRitchie, Sengkang Riverside, Kent Ridge), redrawn as photographed at an
+angle in uneven light with blur, noise and JPEG, and compared with the file afterwards. Real 24-megapixel photos of whole signs are still to come.
+
+**Size.** The files are drawn at print size, 1 x 1 m or 1 x 1.2 m. At 24 MP that is about 4 pixels per millimetre, for lettering of 5 to 11 mm.
+
+| One 24 MP photo, nothing done by hand | Areas in the right colour | Lines and lettering right | Out of place, per metre of board (typical, worst 5%) |
+| --- | --- | --- | --- |
+| MacRitchie | 99.8% | 94.6% | 0.1, 0.4 mm |
+| Sengkang Riverside | 96.6% | 98.4% | 0.1, 0.4 mm |
+| Kent Ridge | 92.9% | 92.5% | 0.1, 0.3 mm |
+
+- **12, 24 or 4 x 24 MP**: on a 1 m board the difference can hardly be seen. MacRitchie's lines, with exact corners: 89.5, 93.9 and 95.5% right.
+- **Recognising the sign** (`known.ts`, made by `tools/known.ts`). Fingerprints of 41 published maps are kept, 1.6 MB, not the maps. All 33 simulated photos of whole signs were recognised, with
+  blinding reflections too, and 10 of 12 that showed a quarter. The sheet's corners came out within 2.5 mm per metre, typically 1 (one blinding case: 7). **Real photos:** all four pictures of the MacRitchie
+  sign were recognised, two of them without title and legend; none of the 19 pictures of other signs and plans was taken for a published map. A sign older or newer than its file is straightened to the file's
+  layout. If the phone's browser engine is not available, corners are placed by hand.
+- **Grey roads and shade.** Where grey roads and buildings fill a corner of the sign, they used to pass for shaded paper: roads vanished and greens came out pale (Sengkang: 57% of the colours
+  right). Now light is taken to fall evenly, and a grey patch is shade only if the colours there are darker too.
+- **Reflections**, share of colours right with one, two, three photos (before that change): mild 72-99, 88-99, 91-99%; clear 63-83, 82-99, 84-99%; blinding 41-45, 78-87%, 98% (one sign). So a second photo matters
+  only with a reflection in sight. The app warns when over 6% of the board is a fifth brighter than the rest; photos without any reach 1%. Evening shade on a real board may set it off for nothing.
+- **Photos of a small part**: 36 simulated close-ups, 4 to 11 times closer. 31 land on their print (typically 1 px), where 10 did before; the other 5 show a single road edge or next to nothing and are
+  turned down. 0 of 48 close-ups of other signs and 0 of 38 pairs of real photos were matched wrongly. A photo that does not belong takes up to 20 s to be turned down.
+
+**Is it exact?** In shape, nearly. Not in everything: lettering is as sharp as the photo, icons and routes keep the photo's colours, and dirt, scratches and strong reflections are lost print.
+Truly exact would be to use the published file itself once the sign is recognised. That needs NParks' permission.
+
+*Check accuracy* (`checks.ts`): the miss is measured against where the map says the spot is, so it holds the error of the map and of the GPS together. If five checks or more are off the same way,
+it is the map; if they scatter, the GPS. Not used on site yet. The compass part cannot be tried in a browser.
+
+Next:
+- Place a recognised map on the world at once: its position could be kept with its fingerprint, after placing each map once.
+- Shift a map by what the checks have in common, on a tap.
 
 ## Test case: Singapore Park Connector Network signs
 
