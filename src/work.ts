@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 import { breathe, loadPixels, photoReader, savePixels, savePng, showPixels } from './imageio';
 import { fetchBuildings } from './lib/footprint';
 import type { Parts } from './lib/plan';
-import { drawIt, Look, lookAt, preview, Settings } from './lib/prepare';
+import { drawIt, inksOf, Look, lookAt, preview, Settings } from './lib/prepare';
 import { buildingOutline, findYouAreHere, lightLines } from './lib/raster';
 import { fetchRoads } from './lib/osm';
 import { OnStreets, placeByStreets } from './lib/roadslide';
@@ -17,7 +17,7 @@ import { current, fileUri, imageUri, newId, setPicture, updateMap } from './stor
  */
 export type Job = {
   phase: 'looking' | 'ready' | 'drawing' | 'done' | 'failed';
-  /** The picture shown is being drawn anew in black and white. */ painting?: boolean;
+  /** The picture shown is being drawn anew: black and white, or in printed colours. */ painting?: boolean; /** A park map whose printed colours were recognised. */ printed?: boolean;
   /** 0..1, while busy. */ share: number;
   look?: Look; /** The first look, to show. */ uri?: string;
   error?: string;
@@ -43,7 +43,7 @@ export const fresh = (m: MapDoc): MapDoc => ({ ...m, controlPoints: [], roads: u
 /** The photo a map is made from. */
 export const photoOf = (m: MapDoc) => m.base ?? m.source ?? { image: m.image, width: m.width, height: m.height };
 export const readerOf = (m: MapDoc) => { const p = photoOf(m); return photoReader(fileUri(p.image), p.width, p.height); };
-const settingsOf = (m: MapDoc): Settings => { const p = photoOf(m); return { width: p.width, height: p.height, lens: m.source?.lens, indoor: m.kind === 'floorplan', corners: m.corners, flat: m.base?.flat, matte: m.matte }; };
+const settingsOf = (m: MapDoc): Settings => { const p = photoOf(m); return { width: p.width, height: p.height, lens: m.source?.lens, indoor: m.kind === 'floorplan', corners: m.corners, flat: m.base?.flat, matte: m.matte, asPhoto: m.asPhoto }; };
 
 async function next() {
   if (running) return;
@@ -68,7 +68,7 @@ export function look(id: string, first = true) {
   // Pictures in memory are large: only the last few looks are kept.
   const old = [...jobs].filter(([k, j]) => k !== id && j.look && j.phase !== 'drawing' && !queue.some((q) => q.id === k)).map(([k]) => k);
   for (const k of old.slice(0, Math.max(0, old.length - 1))) jobs.delete(k);
-  say(id, { phase: 'looking', share: 0, look: undefined, uri: undefined, error: undefined, at: undefined });
+  say(id, { phase: 'looking', share: 0, look: undefined, uri: undefined, error: undefined, at: undefined, printed: undefined });
   add(id, async () => {
     const m = mapOf(id);
     if (!m || turn.get(id) !== me) return;
@@ -93,11 +93,14 @@ export function setParts(id: string, parts: Parts) {
 /** Shows the first look the way the final picture will be. */
 function paint(id: string) {
   const l = jobs.get(id)?.look;
-  if (!l?.settings.indoor || jobs.get(id)?.go) return;
+  if (!l || jobs.get(id)?.go) return;
   say(id, { painting: true });
   add(id, async () => {
     if (jobs.get(id)?.look !== l) return; // changed again meanwhile
-    try { const uri = await showPixels(await preview(l, breathe), newId()); if (jobs.get(id)?.look === l) say(id, { uri, painting: false }); } catch { say(id, { painting: false }); }
+    try {
+      const printed = !l.settings.indoor && !!inksOf(l), uri = await showPixels(await preview(l, breathe), newId());
+      if (jobs.get(id)?.look === l) say(id, { uri, painting: false, printed });
+    } catch { say(id, { painting: false }); }
   }, true);
 }
 

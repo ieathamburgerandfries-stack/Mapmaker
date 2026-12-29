@@ -5,7 +5,7 @@ Last updated 28 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (148 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (152 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: six numbered steps, any of which can be redone from a dropdown, ending in a Finish screen. Using a map is separate.
@@ -356,6 +356,32 @@ Known limits:
 - Takes 7-9 s more in the phone's JavaScript engine on a computer, twice (first look and final picture), while the screen stays usable.
 
 Next: lifts and toilets, doors at other angles, and a tap to correct a symbol.
+
+## Park maps in NParks' printed colours
+
+Built 29 Dec 2026 (`parkColours.ts`), after collecting the PDFs on nparks.gov.sg and pcn.nparks.gov.sg.
+
+**Is there one standard? No.** The roles are standard, the colours are not. Dark green is a park connector, one or two greens are parks and reserves, blue is water, greys are roads and buildings.
+But 40 published maps have 37 different sets between them. The park connector loop brochures agree almost exactly; the parks do not: water runs from `#c5ecf6` to `#4dabd7`.
+So the app holds all 40 maps' colours (not their artwork), picks the set that explains a sign best, greens and water first, and replaces only what has a close match.
+A grey is never taken for a colour or the other way round, so that a road cannot become a river.
+
+**Edges.** Not found by edge detection. Every pixel between two known flat colours goes to one of them. Thin lines and lettering have no flat middle, so they stay as photographed.
+
+| Check | Result |
+| --- | --- |
+| 17 official maps, made to look like photos (blur, shade, cast, grain, JPEG) and cleaned | Typical colour difference (CIE76) in the coloured parts under 3 on 10 of 17; before, on none. Two got worse (Chestnut, Springleaf: a neighbouring set was picked). All 17 are in the table, so this shows it works for them, not for unknown signs |
+| Real photos: MacRitchie, Ang Mo Kio Ave 5, Central Urban Loop, Lower Seletar, Punggol | All recognised. MacRitchie was given the set of its own PDF, twice |
+| Maps in other styles (Fort Canning, one-north, Sungei Buloh, Eastern Corridor) | Three left alone; Eastern Corridor was changed slightly, wrongly |
+| Time | About 5 s for 8 megapixels in the phone's JavaScript engine on a computer |
+
+Known limits:
+- A sign without a published PDF gets the nearest published set, which may not be its own. The round maps on park connector signs are such a case.
+- Two very similar sets can be mistaken for each other (Sengkang for Pasir Ris).
+- Cleaning can take a large mid-grey area for paper (Duxton Plain, Woodlands Healing Garden). It is lost before the colours are looked at.
+- Dirt on the board stays, and so does the sign's frame if the corners are not placed.
+
+Next: for a sign with a published PDF, recognise it and offer the PDF itself, the only truly exact copy (recognition was right for 36 of 38, see above). Needs NParks' terms of reuse checked first.
 
 **Park maps** follow the same rule, more carefully still: only what is uncoloured and nearly white becomes white, and only what is uncoloured and nearly black becomes black. Pale washes, which used to be
 whitened, now stay. The error against the official MacRitchie print is unchanged (13.5).

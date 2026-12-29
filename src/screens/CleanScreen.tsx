@@ -150,6 +150,15 @@ export function CleanScreen({ map, ahead, onStep, onNext, onExit, onReplaced }: 
         </View>
         <Switch accessibilityLabel="Background is matte" value={!!map.matte} disabled={!!busy} onValueChange={(v) => again({ matte: v || undefined })} />
       </View>
+      {!indoor && (job?.printed || map.asPhoto) && (
+        <View style={s.switch}>
+          <View style={{ flex: 1 }}>
+            <Text style={s.switchText}>NParks’ printed colours</Text>
+            <Text style={s.small}>Recognised on this sign. Off keeps the photo’s colours.</Text>
+          </View>
+          <Switch accessibilityLabel="NParks’ printed colours" value={!map.asPhoto} disabled={!!busy} onValueChange={(v) => again({ asPhoto: v ? undefined : true })} />
+        </View>
+      )}
       {more ? (
         <>
           {l && <Button label="Mark the legend myself" disabled={!!working} onPress={() => setMark({})} />}

@@ -70,6 +70,8 @@ export type MapDoc = {
   base?: { image: string; width: number; height: number; flat?: boolean };
   /** The board does not shine: no reflections are looked for. */
   matte?: boolean;
+  /** A park map that keeps the photo's colours, rather than NParks' printed ones. */
+  asPhoto?: boolean;
   /** A floor plan's outer wall on the picture, found while it was drawn. `outline` is the one in use. */
   walls?: Px[];
   /** Where "You are here" pointed on the plan, in picture pixels. */
