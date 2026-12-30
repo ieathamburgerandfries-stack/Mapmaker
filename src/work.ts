@@ -3,14 +3,18 @@ import { useSyncExternalStore } from 'react';
 import { quick, run } from './engine';
 import type { LookInfo, PhotoRef, Sought, StraightInfo, Work } from './engine/core';
 import { carry } from './lib/carry';
+import { refOf } from './lib/levels';
 import { breathe, savePicture, showPicture } from './imageio';
 import { applyH, H, invertH } from './lib/homography';
 import type { Parts } from './lib/plan';
 import type { Settings } from './lib/prepare';
-import { fetchParks, fetchRoads } from './lib/osm';
+import { fetchFootpaths, fetchParks, fetchRoads, inSingapore } from './lib/osm';
+import { connectorsNear } from './lib/pcn';
 import type { ParkFit } from './lib/parks';
 import type { OnStreets } from './lib/roadslide';
+import type { Tracks } from './lib/tracks';
 import type { LatLng, MapDoc, Px } from './lib/types';
+import { pxToGeo } from './lib/georef';
 import { current, fileUri, imageUri, newId, setPicture, updateMap } from './store';
 
 /**
@@ -79,6 +83,7 @@ export function look(id: string, first = true, go = false) {
   for (const k of old.slice(0, Math.max(0, old.length - 1))) jobs.delete(k);
   jobs.delete(id);
   say(id, { phase: 'straightening', share: 0, go });
+  drafts.delete(id);
   add(id, async () => {
     const m = mapOf(id), mine = () => turn.get(id) === me; // not asked again meanwhile, with other settings
     if (!m || !mine()) return;
@@ -90,7 +95,11 @@ export function look(id: string, first = true, go = false) {
       const { info } = await run('look', workOf(m));
       if (!mine()) return;
       say(id, { look: info });
-      if (jobs.get(id)?.go) paintThenDraw(id); else paint(id);
+      if (jobs.get(id)?.go) paintThenDraw(id); else {
+        paint(id);
+        // The final picture is begun while the user looks: it is nearly always what comes next.
+        if (quick() && (info.how !== 'unsure' || info.cut)) draft(id);
+      }
     } catch (e) {
       if (mine()) say(id, { phase: 'failed', error: String((e as Error)?.message ?? e) });
     }
@@ -150,6 +159,18 @@ function sharpen(id: string) {
   })().catch(() => {});
 }
 
+/** Final pictures begun before anyone asked for them. */
+const drafts = new Map<string, { look: LookInfo; done: ReturnType<typeof drawing>; share: number; note?: (share: number) => void }>();
+const drawing = (m: MapDoc, l: LookInfo, note: (share: number) => void) => run('draw', { ...workOf(m), parts: l.parts }, note);
+function draft(id: string) {
+  const m = mapOf(id), look = jobs.get(id)?.look;
+  if (!m || !look) return;
+  const d: NonNullable<ReturnType<typeof drafts.get>> = { look, share: 0, done: drawing(m, look, (share) => { d.share = share; d.note?.(share); }) };
+  d.done.catch(() => { if (drafts.get(id) === d) drafts.delete(id); });
+  for (const k of drafts.keys()) drafts.delete(k); // one is large enough
+  drafts.set(id, d);
+}
+
 /** Draws the final picture. If the first look is not there yet, as soon as it is. */
 export function draw(id: string) {
   const j = jobs.get(id), l = j?.look;
@@ -161,7 +182,10 @@ export function draw(id: string) {
     const m = mapOf(id);
     if (!m || turn.get(id) !== me || jobs.get(id)?.look !== l) return;
     try {
-      const d = await run('draw', { ...workOf(m), parts: l.parts }, (share) => say(id, { share })), image = await savePicture(d.map.bytes, newId(), 'png'), plain = await savePicture(d.plain.bytes, newId(), 'jpg');
+      const begun = drafts.get(id), early = begun?.look === l ? begun : null;
+      if (early) { say(id, { share: early.share }); early.note = (share) => { if (turn.get(id) === me) say(id, { share }); }; }
+      const d = await (early?.done ?? drawing(m, l, (share) => say(id, { share }))); drafts.delete(id);
+      const image = await savePicture(d.map.bytes, newId(), 'png'), plain = await savePicture(d.plain.bytes, newId(), 'jpg');
       const legend = d.legend ? { image: await savePicture(d.legend.bytes, newId(), 'png'), width: d.legend.w, height: d.legend.h } : undefined;
       if (!mapOf(id) || turn.get(id) !== me || jobs.get(id)?.look !== l) return;
       updateMap(id, (x) => ({ ...x, due: undefined, next: { image, width: d.map.w, height: d.map.h, plain, legend, from: { ...d.from, w: l.w }, here: d.here, walls: d.outline } }));
@@ -212,6 +236,43 @@ function putInPlace(id: string) {
   });
 }
 
+let traced: { key: string; done: Promise<Tracks | null> } | null = null;
+/** The paths on a map whose final picture is there and which is placed. Asked twice for the same, it is worked out once. */
+export function tracksOn(m: MapDoc): Promise<Tracks | null> {
+  const ref = refOf(m, current().maps);
+  if (!ref || m.kind === 'floorplan') return Promise.resolve(null);
+  const key = [m.id, m.image, JSON.stringify(ref)].join();
+  if (traced?.key === key) return traced.done;
+  const done = (async () => {
+    const at = pxToGeo(ref, { x: m.width / 2, y: m.height / 2 }), reach = 0.5 * Math.hypot(m.width, m.height) * ref.metersPerPx;
+    if (reach > 5000) return null; // a map of half the island: its lines are too coarse to be walked by
+    const none = () => [] as LatLng[][], slow = new Promise<LatLng[][]>((r) => setTimeout(() => r([]), 15000));
+    const roads = sameRoads(at) ?? fetchRoads(at, Math.max(500, reach));
+    const kinds = await Promise.all([Promise.race([roads.catch(none), slow]), inSingapore(at) ? connectorsNear(at, reach) : [], reach < 2500 ? Promise.race([fetchFootpaths(at, reach).catch(none), slow]) : []]);
+    return kinds.some((k) => k.length) ? run('tracks', { image: pictureOf(m), ref, kinds, parks: m.roads?.pins[0]?.id.startsWith('auto-park') ? m.osm : undefined }) : null;
+  })();
+  traced = { key, done };
+  done.then((t) => { if (!t && traced?.key === key) traced = null; }, () => { if (traced?.key === key) traced = null; });
+  return done;
+}
+/**
+ * The same, begun while a placement is still being looked at: `m` as it would be if that were taken. Waits for the final
+ * picture. Nothing is lost if the user decides otherwise.
+ */
+export function tracksAhead(m: MapDoc) {
+  const go = () => {
+    const n = mapOf(m.id)?.next;
+    if (!n) return false;
+    const then: MapDoc = { ...m, image: n.image, width: n.width, height: n.height, plain: n.plain, next: undefined };
+    void tracksOn({ ...then, ...carry(m, n.from) }).catch(() => {});
+    return true;
+  };
+  if (go() || !mapOf(m.id)?.due) return () => {};
+  const l = () => { if (go() || !mapOf(m.id)?.due) listeners.delete(l); };
+  listeners.add(l);
+  return () => { listeners.delete(l); };
+}
+
 /** The picture is used some other way: whatever is under way for it no longer counts. */
 export function forget(id: string) {
   turn.set(id, (turn.get(id) ?? 0) + 1);
@@ -245,6 +306,9 @@ function roadsAround(at: LatLng): Promise<LatLng[][]> {
   done.catch(() => { if (around?.key === key) around = null; });
   return done;
 }
+
+/** Those, if they were fetched for about this place. */
+const sameRoads = (at: LatLng) => { if (!around) return null; const [lat, lng] = around.key.split(',').map(Number); return Math.hypot(lat - at.lat, lng - at.lng) < 0.018 ? around.done : null; };
 
 export type OnRoads = { /** Null: the drawn roads lie nowhere beyond doubt. */ fit: OnStreets | null; lines: LatLng[][] };
 let sign: { key: string; done: Promise<OnRoads>; heard: Set<(share: number) => void> } | null = null;

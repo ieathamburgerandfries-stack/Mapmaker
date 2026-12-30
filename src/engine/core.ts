@@ -5,7 +5,7 @@ import type { Building } from '../lib/footprint';
 import { fitGeoRef, GeoRef, withTies } from '../lib/georef';
 import { crop, H, invertH, warp } from '../lib/homography';
 import { KnownMap, recognise } from '../lib/known';
-import { join, Photo, tellApart } from '../lib/join';
+import { join, Photo, tellApart, together } from '../lib/join';
 import { placeByRoads, RoadFit } from '../lib/junctions';
 import { legendPieces, Parts, stackLegend } from '../lib/plan';
 import { encodePng } from '../lib/png';
@@ -16,6 +16,7 @@ import { buildingOutline, Detection, detectWalkways, findYouAreHere, lightLines,
 import { OnStreets, placeByStreets } from '../lib/roadslide';
 import { Placement, placeByShape } from '../lib/slide';
 import { squareByRoads, Squared } from '../lib/square';
+import { findTracks, Tracks } from '../lib/tracks';
 import type { ControlPoint, LatLng, Px } from '../lib/types';
 
 /**
@@ -118,6 +119,10 @@ export function core(host: Host) {
     async sort(a: { base: PhotoRef; others: PhotoRef[] }): Promise<('angle' | 'closeup' | null)[]> {
       return tellApart(await asPhoto(a.base, host.most), await Promise.all(a.others.map((p) => asPhoto(p, mostOfClose))), host.pause);
     },
+    /** Several photos of one board, taken in no order: which to join the others onto, and what each is good for. */
+    async together(a: { photos: PhotoRef[] }): Promise<{ lead: number; kinds: ('angle' | 'closeup' | null)[] }> {
+      return together(await Promise.all(a.photos.map((p) => asPhoto(p, mostOfClose))), host.pause);
+    },
     /** Several photos of one board made into one. `look`: join them onto the board as straightened in this look. */
     async join(a: { mode: 'angles' | 'closeups'; base: PhotoRef; others: PhotoRef[]; look?: Work }, note: (share: number) => void): Promise<{ image: Pic; used: boolean[]; cover?: Px[][]; flat: boolean } | null> {
       const l = a.look ? await lookOf(a.look) : null, straight = !!l && l.how !== 'unsure';
@@ -166,6 +171,12 @@ export function core(host: Host) {
       await host.pause();
       // Dashed lines: close gaps of up to about 1.5% of the picture's longer side.
       return detectWalkways(raster, a.colours, { tolerance: a.tolerance, scale, seeds: a.seeds.map((p) => p && { x: p.x / scale, y: p.y / scale }), join: a.dashed ? Math.round(Math.max(raster.w, raster.h) * 0.008) : 0 });
+    },
+    /** The paths of a map that is placed, with no colour given: see lib/tracks.ts. */
+    async tracks(a: { image: PhotoRef; ref: GeoRef; kinds: LatLng[][][]; parks?: LatLng[][] }): Promise<Tracks | null> {
+      const big = Math.max(a.image.width, a.image.height), r = await smallKept(a.image, 1000), fine = big > 1300 ? await small(a.image, Math.min(big, 2000)) : null;
+      await host.pause();
+      return findTracks(r.raster, r.scale, a.ref, a.kinds, fine ? { r: fine.raster, scale: fine.scale } : undefined, a.parks);
     },
     /** Lines up a traced network with real footpaths. */
     async align(a: Parameters<typeof alignToOsm>[0]): Promise<Alignment | null> { return alignToOsm(a); },

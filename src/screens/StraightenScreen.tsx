@@ -124,7 +124,10 @@ export function StraightenScreen({ map, ahead, onStep, onNext, onExit, onReplace
           ) : l ? (
             <>
               <Text style={s.title}>Is it straight?</Text>
-              <Text style={s.hint}>{`${how} The paper is whitened later, behind the next step.`}</Text>
+              <Text style={s.hint}>{`${how} The paper is whitened by itself, while you go on.`}</Text>
+              {!map.matte && (job?.look?.shine ?? 0) > 0.06 && (
+                <Text style={[s.hint, { color: colors.warn }]}>{`A reflection covers about ${Math.round(job!.look!.shine * 100)}% of the board. If print is missing there, take another photo from a step to the side: under More.`}</Text>
+              )}
               {second && <Text style={[s.hint, { color: colors.warn }]}>There seems to be another floor on this sheet.</Text>}
               {unsure && <Button label="Place the corners" kind="primary" disabled={!!busy} onPress={guard(() => setOpen('corners'))} />}
               <Button label={unsure ? 'Use it as it is' : 'Continue'} kind={unsure ? undefined : 'primary'} disabled={!!busy} onPress={guard(next)} />

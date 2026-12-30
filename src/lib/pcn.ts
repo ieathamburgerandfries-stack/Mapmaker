@@ -27,6 +27,12 @@ export function toParkConnector(at: LatLng): number {
   return best;
 }
 
+/** The park connectors within `radius` metres or so. */
+export function connectorsNear(at: LatLng, radius: number): LatLng[][] {
+  lines ??= PCN_LINES.split(' ').map(decode);
+  return lines.filter((l) => l.some((p) => { const q = toLocal(at, p); return Math.hypot(q.e, q.s) < radius; }));
+}
+
 /** A sign this close to a park connector counts as standing on the network. */
 export const ON_NETWORK = 200;
 

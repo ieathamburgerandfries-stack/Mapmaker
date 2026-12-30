@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { oneSign } from '../addPhotos';
 import { restoreFromFile } from '../keep';
 import { nextName, parseFloor } from '../lib/library';
 import type { MapDoc, MapKind } from '../lib/types';
@@ -36,6 +37,8 @@ export function AddMapScreen(props: {
   const insets = useSafeAreaInsets();
   const [kind, setKind] = useState<MapKind | null>(props.replace?.kind ?? null);
   const [busy, setBusy] = useState<string | null>(null);
+  /** Several pictures were chosen: are they one sign, or a map each? */
+  const [several, setSeveral] = useState<Shot[] | null>(null);
 
   /** Stores each picture and starts a map for it. */
   async function begin(shots: Shot[]) {
@@ -65,9 +68,29 @@ export function AddMapScreen(props: {
       setBusy(null);
     }
   }
+  /** All of them show the same sign: joined into one picture, and one map. */
+  async function join(shots: Shot[]) {
+    if (!kind) return;
+    setBusy('Opening…');
+    try {
+      const map = await oneSign(shots, (a, image) => ({
+        id: newId(), name: nextName(current().maps, kind === 'floorplan' ? 'Floor plan' : 'Park map'), kind, folder: props.folder, image, width: a.width, height: a.height, takenAt: a.takenAt ?? shots.find((s) => s.takenAt)?.takenAt,
+        source: { image, width: a.width, height: a.height, lens: a.lens }, controlPoints: [], nodes: [], edges: [], making: STRAIGHTEN, createdAt: Date.now(),
+      }), setBusy);
+      addMap(map);
+      props.onAdded(map.id);
+    } catch (e) {
+      notify('Could not combine them', String((e as Error)?.message ?? e));
+    } finally {
+      setBusy(null);
+    }
+  }
   async function pick(from: 'camera' | 'library') {
     try {
-      await begin(await getPictures(from, !props.replace));
+      const shots = await getPictures(from, !props.replace);
+      if (shots.length > 1 && !props.replace) return setSeveral(shots);
+      setSeveral(null);
+      await begin(shots);
     } catch (e) {
       notify('Could not open that picture', String((e as Error)?.message ?? e));
     }
@@ -110,15 +133,25 @@ export function AddMapScreen(props: {
             </Pressable>
           ))}
         </View>
-        <Text style={s.label}>{props.replace ? 'Get a new picture' : 'Get the picture'}</Text>
+        {several && (
+          <>
+            <Text style={s.label}>{`${several.length} pictures chosen. What do they show?`}</Text>
+            <View style={{ gap: 8 }}>
+              <Button label="All the same sign: combine them" kind="primary" disabled={!!busy} onPress={() => void join(several)} />
+              <Button label="A different map each" disabled={!!busy} onPress={() => void begin(several)} />
+            </View>
+            <Text style={s.meta}>The same sign from two sides, against reflections, or part by part, for detail. Any order; the app tells which is which.</Text>
+          </>
+        )}
+        <Text style={s.label}>{props.replace ? 'Get a new picture' : several ? 'Or choose again' : 'Get the picture'}</Text>
         <View style={{ gap: 8 }}>
-          <Button label="Take a photo" kind="primary" disabled={!kind || !!busy} onPress={() => pick('camera')} />
+          <Button label="Take a photo" kind={several ? 'plain' : 'primary'} disabled={!kind || !!busy} onPress={() => pick('camera')} />
           <Button label={props.replace ? 'Choose a picture' : 'Choose pictures (one or many)'} disabled={!kind || !!busy} onPress={() => pick('library')} />
         </View>
         <Text style={s.meta}>
           {!kind ? 'Choose Outdoor or Indoor first.'
             : `One sharp photo of the whole map is enough. If a reflection hides something, the next step says so. ${props.replace ? 'A new picture starts this map again from step 2. Its name and folder stay.'
-              : 'Choosing several makes one map from each, one after the other: every floor of a mall, for example.'}`}
+              : 'Choose several to combine photos of one sign, or to make a map from each: every floor of a mall, for example.'}`}
         </Text>
         {!props.replace && (
           <>

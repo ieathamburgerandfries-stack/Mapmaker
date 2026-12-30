@@ -122,6 +122,13 @@ export async function tellApart(base: Photo, others: Photo[], pause: Pause = not
   });
 }
 
+/** Photos taken of one board, in no order: the one to join the others onto, the widest view there is, and what each is good for. */
+export async function together(photos: Photo[], pause: Pause = nothing): Promise<{ lead: number; kinds: ('angle' | 'closeup' | null)[] }> {
+  const at = await place(photos[0], photos.slice(1), pause), size = [photos[0].w * photos[0].h, ...at.map((h, i) => (h ? area(outline(photos[i + 1].w, photos[i + 1].h).map((p) => applyH(h, p))) : 0))], widest = size.indexOf(Math.max(...size)), lead = size[widest] > 1.4 * size[0] ? widest : 0;
+  const rest = photos.filter((_, i) => i !== lead), kinds = await tellApart(photos[lead], rest, pause);
+  return { lead, kinds: photos.map((_, i) => (i === lead ? null : kinds[i - (i > lead ? 1 : 0)])) };
+}
+
 export type JoinOptions = {
   mode: 'angles' | 'closeups';
   /** The picture's own frame: from pixels of the first photo to it, and its size. For close-ups: the straightened board. */ frame?: { h: H; w: number; h2: number };

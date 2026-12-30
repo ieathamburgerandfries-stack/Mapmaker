@@ -20,8 +20,8 @@ millimetre of a board 1 m wide, and 2 on one 2 m wide; the small print on park s
 | Picture | When | How to take it |
 | --- | --- | --- |
 | **The whole map, square-on** | Always | Stand straight in front, lens level with the middle of the map. Fill the frame, but keep the whole map and its border in shot. |
-| **The same again, one step to the side** | Only if a reflection hides print. The app says so after the first look | Same distance, about half a metre left or right, turned to face the map. Reflections shift between pictures; the print does not. One is usually enough. |
-| **Close-ups, or neighbouring parts** | Boards of 2 m and more, very small print, or a map that does not fit in one photo | Any order and distance. Each needs a few lines or names in it; plain paper cannot be matched. Four, one for each quarter, are plenty. |
+| **The same again, one step to the side** | Only if a reflection hides print. The app says so after the first look | Same distance, about half a metre left or right, turned to face the map. An angle of 15 to 45 degrees is fine; the first photo should be the straight one. Reflections shift between pictures; the print does not. One is usually enough. |
+| **Close-ups, or neighbouring parts** | Boards of 2 m and more, very small print, or a map that does not fit in one photo | Any order and distance. Each needs a few lines or names in it; plain paper cannot be matched. Four, one for each quarter, are plenty, but always with one photo of the whole map as well: corners alone come out less exact than a single photo. |
 
 Take the extra ones in the *Straighten* step under *More*, or add them there from the photo library. The app tells by itself what each is for. Do not crop
 the photo first: straightening needs to know where the middle of the lens was.

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 
 import type { MapDoc } from '../lib/types';
-import { FINISH, PATHS, PICTURE, PLACE, reached, StepBar, STRAIGHTEN, WHITEN } from '../steps';
+import { FINISH, PATHS, PICTURE, PLACE, reached, StepBar, STRAIGHTEN } from '../steps';
 import { current, fileAway, setPicture, updateMap, useMaps } from '../store';
 import { draw, fresh, hold, jobOf } from '../work';
 import { AddMapScreen } from './AddMapScreen';
@@ -18,7 +18,9 @@ import { WhitenScreen } from './WhitenScreen';
 export function MakeScreen(props: { map: MapDoc; step?: number; onMap: (id: string, step?: number) => void; onOpen: (id: string) => void; onAdd: () => void; onHome: () => void }) {
   const { map } = props;
   const { maps } = useMaps();
-  const [step, setStep] = useState(props.step ?? map.making ?? STRAIGHTEN);
+  const [step, setStep] = useState(Math.min(props.step ?? map.making ?? STRAIGHTEN, FINISH));
+  /** Beside step 4: the colours and the legend of the final picture. */
+  const [colours, setColours] = useState(false);
   const [done, setDone] = useState(false);
   const [along, setAlong] = useState<string[]>([]);
 
@@ -35,6 +37,7 @@ export function MakeScreen(props: { map: MapDoc; step?: number; onMap: (id: stri
     const m = current().maps.find((x) => x.id === map.id);
     if (m?.making && n > m.making) updateMap(map.id, (d) => ({ ...d, making: n }));
     setDone(false);
+    setColours(false);
     setStep(n);
   }
   /** Names and files it, and marks it finished. Floors cut from the same sheet were made along with it. */
@@ -61,10 +64,10 @@ export function MakeScreen(props: { map: MapDoc; step?: number; onMap: (id: stri
     );
   }
   if (step === STRAIGHTEN) return <StraightenScreen key={map.source?.image ?? 'c'} map={map} ahead={line.find((m) => m.making && m.id !== map.id && !m.plain && !jobOf(m.id))?.id} onStep={go} onNext={() => go(PLACE)} onExit={props.onHome} onReplaced={(id) => props.onMap(id, PLACE)} />;
-  if (step === WHITEN) return <WhitenScreen map={map} onStep={go} onNext={() => go(PATHS)} onExit={props.onHome} />;
+  if (step === PATHS && colours) return <WhitenScreen map={map} onStep={go} onNext={() => setColours(false)} onExit={props.onHome} />;
   if (step === PLACE || step === PATHS) {
     return (
-      <MapScreen key={step} map={map} job={step === PLACE ? 'place' : 'paths'} onNext={() => go(step === PLACE ? WHITEN : FINISH)} onBack={props.onHome} onSwitch={() => {}}
+      <MapScreen key={step} map={map} job={step === PLACE ? 'place' : 'paths'} onNext={() => go(step === PLACE ? PATHS : FINISH)} onColours={() => setColours(true)} onBack={props.onHome} onSwitch={() => {}}
         onStep={go} bar={<StepBar step={step} reached={reached(map)} onStep={go} onExit={props.onHome} title={map.name} />} />
     );
   }

@@ -10,7 +10,7 @@ import { breathe } from '../imageio';
 import { applyH, invertH } from '../lib/homography';
 import { markLegend, partAt, Role } from '../lib/plan';
 import type { MapDoc, Px } from '../lib/types';
-import { reached, StepBar, WHITEN } from '../steps';
+import { PATHS, reached, StepBar } from '../steps';
 import { imageUri, updateMap } from '../store';
 import { Button, colors, confirm } from '../ui';
 import { draw, look, measured, setParts, useJob } from '../work';
@@ -19,8 +19,8 @@ const NAMES: Partial<Record<string, string>> = { straighten: 'straightening', lo
 const NEXT: Record<Role, Role> = { map: 'legend', legend: 'out', out: 'map' };
 
 /**
- * Step 4: the clean print. It was begun when the photo had been straightened, so it is often done by the time the map is
- * placed. The finished picture is shown at its full sharpness; what the app took for the legend can be put right here.
+ * Beside step 4: the clean print, which was made by itself while the map was being placed. How it was treated, and what
+ * the app took for the legend, can be put right here.
  */
 export function WhitenScreen({ map, onStep, onNext, onExit }: { map: MapDoc; onStep: (n: number) => void; onNext: () => void; onExit: () => void }) {
   const insets = useSafeAreaInsets();
@@ -74,7 +74,7 @@ export function WhitenScreen({ map, onStep, onNext, onExit }: { map: MapDoc; onS
 
   return (
     <View style={s.screen}>
-      <StepBar step={WHITEN} reached={reached(map)} onStep={onStep} onExit={onExit} title={map.name} />
+      <StepBar step={PATHS} reached={reached(map)} onStep={onStep} onExit={onExit} title={map.name} />
       <View style={{ flex: 1 }}>
         <MapCanvas key={`${view.width}x${view.height}`} {...view} onTap={sorting ? tap : undefined}>
           {(k) => l && sorting ? (
@@ -130,7 +130,7 @@ export function WhitenScreen({ map, onStep, onNext, onExit }: { map: MapDoc; onS
                 </View>
               )}
               {!hidden && px > 0 && px < 1600 && <Text style={[s.hint, { color: colors.warn }]}>The map is small in this photo. If names are hard to read, add close-ups in step 2.</Text>}
-              <Button label="Continue" kind="primary" disabled={due} onPress={onNext} />
+              <Button label="Back to the map" kind="primary" onPress={onNext} />
               {l && <Button label="Legend and other parts" disabled={!!busy} onPress={() => setSorting(true)} />}
               {!!map.source && (
                 <View style={s.switch}>

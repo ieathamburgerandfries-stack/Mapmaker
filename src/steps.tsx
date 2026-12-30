@@ -6,12 +6,12 @@ import type { MapDoc } from './lib/types';
 import { colors, Sheet } from './ui';
 
 /** Making a map, in order. Numbers are what the user sees. */
-export const PICTURE = 1, STRAIGHTEN = 2, PLACE = 3, WHITEN = 4, PATHS = 5, FINISH = 6;
-export const stepName = (n: number) => ['', 'Picture', 'Straighten', 'Place it on the world', 'Whiten', 'Paths (optional)', 'Name and finish'][n];
+export const PICTURE = 1, STRAIGHTEN = 2, PLACE = 3, PATHS = 4, FINISH = 5;
+export const stepName = (n: number) => ['', 'Picture', 'Straighten', 'Place it on the world', 'Final map and paths', 'Name and finish'][n];
 const LAST = FINISH;
 
 /** How far this map has come: every step up to here can be gone back to. */
-export const reached = (m: MapDoc) => m.making ?? LAST;
+export const reached = (m: MapDoc) => Math.min(m.making ?? LAST, LAST);
 
 /**
  * The bar over every step: which one this is, and a list to go back to any earlier one. Going back loses nothing by

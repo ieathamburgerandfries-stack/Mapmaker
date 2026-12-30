@@ -5,10 +5,10 @@ Last updated 30 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (165 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (169 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
-- **Making a map**: six numbered steps, any of which can be redone from a dropdown: Picture, Straighten, Place, Whiten, Paths, Name and finish.
+- **Making a map**: five numbered steps, any of which can be redone from a dropdown: Picture, Straighten, Place, Final map and paths, Name and finish.
   The final picture is drawn while the map is being placed. Outdoor or Indoor is asked first. Outdoor uses the drawn roads or the park's outline; Indoor finds walls
   and fits the plan to its building. Paths are optional. Many pictures can be added at once. Using a map is separate.
 - **Pictures**: one photo, with a warning if a reflection hides part of it; published NParks maps recognised and straightened by themselves, floor plans too, other signs by the board's corners (placed under a magnifying glass,
@@ -257,13 +257,36 @@ Limits:
 - Outline data (c) OpenStreetMap contributors.
 - On signs of more than 4.5 km across, roads have no say: streets lie so close together that anything fits.
 
+## Whitening beside placing, and paths by themselves
+
+Built 30 Dec 2026. The final picture is begun as soon as the photo is straight, and matching the map to the world runs in a second thread of the hidden page (`page.ts`), so the two do not wait
+for each other. In a stand-in for the phone's web view, colours and paths came back in 1 and 2.5 s while the picture was still being drawn. If the thread cannot start, the page does both.
+
+Once a map is placed, real roads, park connectors and footpaths are laid over it (`tracks.ts`). A colour found as a band along those far more often than beside them is what paths are drawn in; what is
+drawn in it but lies on no real one (titles, buildings, insets) is dropped. Thin pale paths on green are followed by contrast. Right on the main roads and connectors of the two park connector signs; on the
+Bishan board most main paths, not all. It needs a connection.
+
+**How many photos?** Simulated 24-megapixel photos of one official map (MacRitchie, as a 1.6 m board), with reflections that move with the camera:
+
+| Photos | Lines and lettering right | Out of place, typical, per metre |
+| --- | --- | --- |
+| One, no reflection | 92.4% | 0.10 mm |
+| One, clear / blinding reflections | 91.9 / 89.7% | 0.13 / 0.14 mm |
+| Two, second one step aside, phone parallel | 90.5% | 0.15 mm |
+| Two, second turned 15, 30 or 45 degrees | 91.6, 91.3, 91.5% | 0.10 mm |
+| Two, blinding, second from 30 degrees | 91.2% | 0.12 mm |
+| The whole board and its four corners, no reflection | 93.9% | 0.14 mm |
+| Four corners, no whole view: no / clear reflections | 87.3 / 66.1% | 0.25 / 0.43 mm |
+
+So the second photo may be taken from an angle, and four corners alone are worse than one photo: small errors add up at the seams, and a corner's reflection is covered by no other photo.
+
 ## The eyedropper, and why finding paths froze the app
 
 Finding paths ran on the screen's own thread, in the engine that may not turn JavaScript into machine code: 5 to 66 s without an answer, simulated on a computer. It now runs in the
 browser engine with a quicker thinning step: 0.4 to 0.6 s, with the screen free. A tap takes what runs on beyond the finger as a band, so not the letters printed on a path.
 Known: a colour that a title or a building shares with a path is traced there too; *Edit by hand* removes it.
 
-**Sharpness.** The step where a map was checked, and placing it, showed a small preview of about 1500 pixels, and the lines on top were drawn small and enlarged. The Whiten step now shows
+**Sharpness.** The step where a map was checked, and placing it, showed a small preview of about 1500 pixels, and the lines on top were drawn small and enlarged. *Colours and legend* in step 4 shows
 the final picture and says how many pixels it has and which engine made it; lines are redrawn at every zoom. If it says "slower engine", the picture was limited to 12.5 megapixels.
 
 Still weak on the new photos: a strong band of reflection on the Ang Mo Kio Avenue 5 sign hides part of a road without a warning, and grey buildings on the faded sign come out blotchy.

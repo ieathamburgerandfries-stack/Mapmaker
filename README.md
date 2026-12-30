@@ -120,7 +120,7 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 
 ## Using it
 
-1. **Picture.** *+ Add a map*, then *Outdoor* or *Indoor*, then one or many pictures.
+1. **Picture.** *+ Add a map*, then *Outdoor* or *Indoor*, then one or many pictures. Several can be one sign, combined, or a map each.
 2. **Straighten.** Starts by itself; a few seconds. If it is not straight, *Place the corners*. *More* adds photos from the side or close up.
    *Several floors here* splits an indoor sheet.
 3. **Place it on the world.** The final picture is drawn meanwhile.
@@ -132,10 +132,9 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
    - Indoors: it places itself by its shape, from where the photo was taken or where you are now. Check that the purple line and the
      blue dot are right, then *Use this*; *Another* shows the next best. If nothing nearby fits, it asks for the building's name.
      Other floors follow the one that is placed.
-4. **Whiten.** Shows the final picture, its size in pixels and how long the work took. *Legend and other parts* changes what belongs to the map;
-   *Background is matte* skips the search for reflections.
-5. **Paths** (optional). Only needed for routes. Tap a path to pick its colour, tap more to add more; *Less* and *More* adjust. Skip it for floor plans.
-6. **Name and finish.** Name and folder are filled in where they can be; *Choose myself* to override. Then it says what the map can do, and what is still missing.
+4. **Final map and paths.** The picture turns to its final colours by itself, usually at once, and outdoors its paths are found from the real
+   ones that run there. Tap a path that is missing to add its colour. *Colours and legend* holds the rest: legend, matte background, printed colours, size in pixels.
+5. **Name and finish.** Name and folder are filled in where they can be; *Choose myself* to override. Then it says what the map can do, and what is still missing.
 
 Then **open the map.** Your dot and facing cone appear on the picture. Tap a destination and press
    *Route here* for a route.
@@ -163,7 +162,7 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
   computer, from photo to finished 24-megapixel map. If that page does not start, the app's own engine does it, slower and up to 12.5 megapixels. *Clean up*, *More* says how long each step took and where.
   After changing anything under `src/lib` or `src/engine`, `npm run engine` remakes the page (`npm start` and `npm run share` do so themselves, and a test checks it).
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (165 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (169 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
@@ -182,6 +181,7 @@ src/lib/                     pure logic, no React (unit-tested)
   join.ts                    several photos made into one, at full sharpness
   junctions.ts               placing a map by its road junctions, from a pin
   roadslide.ts               placing a sign by all its roads, from the GPS position alone
+  tracks.ts                  finding a placed map's paths from the real ones under it
   parks.ts                   placing a sign by the outline of its green areas, with its roads if it has any
   cutout.ts                  cutting an irregular board out of what is behind it
   carry.ts                   moving pins and paths onto a map's new picture

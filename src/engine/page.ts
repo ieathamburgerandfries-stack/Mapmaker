@@ -3,7 +3,7 @@ import { mapsOf } from '../lib/known';
 import { KNOWN } from '../lib/known.generated';
 import type { Reader } from '../lib/prepare';
 import type { LatLng } from '../lib/types';
-import { core, Host, PhotoRef } from './core';
+import { core, Core, Host, Op, PhotoRef } from './core';
 import { bytes, pack, PIECE, unpack } from './wire';
 
 /**
@@ -13,6 +13,8 @@ import { bytes, pack, PIECE, unpack } from './wire';
  */
 declare const window: Window & { ReactNativeWebView?: { postMessage(s: string): void }; mapmaker: unknown };
 const send = (s: string) => window.ReactNativeWebView!.postMessage(s);
+/** This same script also runs as the page's helper, a second thread: see below. */
+const helping = typeof document === 'undefined';
 
 // ---- Asking the app for something --------------------------------------------
 let asked = 0;
@@ -77,6 +79,65 @@ async function photo(p: PhotoRef, most: number): Promise<Reader> {
   };
 }
 
+// ---- A second thread ------------------------------------------------------------
+/**
+ * One thread does one thing at a time, and drawing the final picture takes seconds. What the user waits for meanwhile,
+ * finding the map's place and its paths, goes to a helper with a thread of its own. It has no photos and no app to ask:
+ * it asks the page. If there is no helper to be had, the page does it all.
+ */
+const LIGHT: Op[] = ['roads', 'parks', 'seek', 'marker', 'walls', 'colours', 'paths', 'tracks', 'together', 'align', 'junctions'];
+type Plain = { [k: string]: unknown };
+type Ask = { ask: number; what: 'photo' | 'get' | 'buildings'; args: Plain & { p?: PhotoRef; most?: number; box?: Parameters<Reader>[0]; limit?: number; url?: string; at?: LatLng; radius?: number } };
+type ToHelper = { run: number; op: Op; args: unknown } | { ask: number; ok?: unknown; no?: string };
+type FromHelper = { ready: true } | { run: number; note: number } | { run: number; ok: unknown } | { run: number; no: string } | Ask;
+const why = (e: unknown) => String((e as Error)?.message ?? e);
+
+function help() {
+  const me = globalThis as unknown as { postMessage(m: FromHelper): void; onmessage: (e: { data: ToHelper }) => void };
+  let n = 0;
+  const open = new Map<number, { ok: (v: unknown) => void; no: (e: Error) => void }>();
+  const please = <T>(what: Ask['what'], args: Ask['args']) => new Promise<T>((ok, no) => { open.set(++n, { ok: ok as (v: unknown) => void, no }); me.postMessage({ ask: n, what, args }); });
+  const mine = core({
+    photo: async (p, most) => (box, limit) => please('photo', { p, most, box, limit }), get: (url) => please('get', { url }), buildings: (at, radius) => please('buildings', { at, radius }),
+    pause: () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); }), most: 24e6, rows: 512,
+  });
+  me.onmessage = ({ data: m }) => {
+    if ('ask' in m) { const o = open.get(m.ask); open.delete(m.ask); if (m.no !== undefined) o?.no(new Error(m.no)); else o?.ok(m.ok); return; }
+    const f = mine[m.op] as (a: unknown, n: (v: number) => void) => Promise<unknown>;
+    f(m.args, (note) => me.postMessage({ run: m.run, note })).then((ok) => me.postMessage({ run: m.run, ok }), (e) => me.postMessage({ run: m.run, no: why(e) }));
+  };
+  me.postMessage({ ready: true });
+}
+
+let helper: Worker | null = null, runs = 0;
+const given = new Map<number, { ok: (v: unknown) => void; no: (e: Error) => void; note: (v: number) => void }>();
+function hire(script: string) {
+  try {
+    const w = new Worker(URL.createObjectURL(new Blob([script], { type: 'text/javascript' })));
+    // Gone: what it was doing is done here instead.
+    w.onerror = () => { if (helper === w) helper = null; const left = [...given.values()]; given.clear(); left.forEach((g) => g.no(new Error('helper'))); };
+    w.onmessage = ({ data: m }: { data: FromHelper }) => {
+      if ('ready' in m) { helper = w; return; }
+      if ('ask' in m) {
+        const { p, most, box, limit, url, at, radius } = m.args, back = (r: ToHelper) => w.postMessage(r);
+        const r: Promise<unknown> = m.what === 'photo' ? host.photo(p!, most!).then((read) => read(box!, limit!)) : m.what === 'get' ? host.get(url!) : host.buildings(at!, radius!);
+        r.then((ok) => back({ ask: m.ask, ok }), (e) => back({ ask: m.ask, no: why(e) }));
+        return;
+      }
+      const g = given.get(m.run);
+      if ('note' in m) return g?.note(m.note);
+      given.delete(m.run);
+      if ('no' in m) g?.no(new Error(m.no)); else g?.ok(m.ok);
+    };
+  } catch { /* the page alone, then */ }
+}
+async function perform(op: Op, args: unknown, note: (v: number) => void): Promise<unknown> {
+  if (helper && LIGHT.includes(op)) {
+    try { return await new Promise((ok, no) => { given.set(++runs, { ok, no, note }); helper!.postMessage({ run: runs, op, args } satisfies ToHelper); }); } catch (e) { if (why(e) !== 'helper') throw e; }
+  }
+  return (work[op] as (a: unknown, n: typeof note) => ReturnType<Core[Op]>)(args, note);
+}
+
 const host: Host = {
   photo, pause, most: 24e6, rows: 512, known: mapsOf(KNOWN),
   get: async (url) => (await ask<{ body: Uint8Array }>('get', { url })).body,
@@ -86,7 +147,8 @@ const work = core(host);
 
 // ---- Being asked by the app ----------------------------------------------------
 const parts = new Map<number, string[]>(); // text arriving in pieces
-window.mapmaker = {
+const script = helping ? '' : document.currentScript?.textContent ?? '';
+if (helping) help(); else window.mapmaker = {
   /** One more piece of text `id`. */
   piece(id: number, s: string) { const p = parts.get(id); if (p) p.push(s); else parts.set(id, [s]); },
   run(id: number, op: string, json: string) {
@@ -94,7 +156,7 @@ window.mapmaker = {
     const note = (share: number) => { if (Date.now() - told > 200) { told = Date.now(); send(`N|${id}|${share.toFixed(3)}`); } };
     void (async () => {
       try {
-        const f = (work as unknown as Record<string, (a: unknown, n: typeof note) => Promise<unknown>>)[op], r = pack(await f(unpack({ json: json || (parts.get(id) ?? []).join(''), bins: [] }), note));
+        const r = pack(await perform(op as Op, unpack({ json: json || (parts.get(id) ?? []).join(''), bins: [] }), note));
         for (const [n, b] of r.bins.entries()) for (let i = 0; i < b.length; i += PIECE) send(`B|${id}|${n}|${b.slice(i, i + PIECE)}`);
         for (let i = 0; i < r.json.length; i += PIECE) send(`J|${id}|${r.json.slice(i, i + PIECE)}`);
         send(`E|${id}`);
@@ -106,4 +168,4 @@ window.mapmaker = {
   answer(id: number, json: string) { const w = waiting.get(id); waiting.delete(id); w?.done(json, w.parts.map((p) => p.join(''))); },
   refuse(id: number, why: string) { const w = waiting.get(id); waiting.delete(id); w?.fail(why); },
 };
-send('R');
+if (!helping) { if (script) hire(script); send('R'); }

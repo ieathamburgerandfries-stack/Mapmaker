@@ -295,6 +295,15 @@ export function lineMask(r: Raster, colour: RGB, seed: Px, strict = 1): Mask | n
   return { w, h, data };
 }
 
+/** Thin pale lines on a coloured ground, as park maps draw their footpaths: found by being lighter than what is on both sides. */
+export function detectPale(r: Raster, opts: DetectOptions = {}): Detection {
+  const { w, h, data: d } = r, n = w * h, v = new Float32Array(n), R = Math.max(3, Math.round(Math.max(w, h) * 0.006)), hue = new Float32Array(n);
+  for (let p = 0, i = 0; p < n; p++, i += 4) { v[p] = (d[i] + 2 * d[i + 1] + d[i + 2]) / 4; const c = ycc(d[i], d[i + 1], d[i + 2]); hue[p] = Math.hypot(c[1], c[2]); }
+  const ground = slide(slide(v, w, h, R, false), w, h, R, true), around = slide(slide(hue, w, h, R, true), w, h, R, false), data = new Uint8Array(n);
+  for (let p = 0; p < n; p++) if (around[p] > 22 && v[p] - ground[p] > 22 && hue[p] < 0.85 * around[p]) data[p] = 1;
+  return trace(r, [[255, 255, 255]], { w, h, data }, opts);
+}
+
 /**
  * The main colours of a picture, most common first, so the user can simply
  * point at "this colour is the roads" instead of hitting a thin line with a
