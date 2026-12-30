@@ -87,6 +87,9 @@ const ready = () => new Promise<boolean>((resolve) => {
   arrivals.add(f);
 });
 
+/** Large pictures take seconds here rather than minutes. */
+export const quick = () => Platform.OS === 'web' || state === 'ready';
+
 /** How the last few operations went: shown to the user on asking, since only a real phone can tell. */
 export type Timing = { op: Op; ms: number; /** In the browser engine, not here. */ fast: boolean };
 const timings: Timing[] = [];

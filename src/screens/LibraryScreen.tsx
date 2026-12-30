@@ -7,7 +7,7 @@ import { backUp, lastBackup, mapsUnder, noteBackup, restoreFromFile, restoreFrom
 import { refOf } from '../lib/levels';
 import { filterMaps, Folder, foldersIn, outline, pathTo, within } from '../lib/library';
 import type { MapDoc } from '../lib/types';
-import { DETAILS, stepName } from '../steps';
+import { FINISH, stepName } from '../steps';
 import { addFolder, fileAway, imageUri, loadMaps, moveFolder, removeFolder, removeMap, renameFolder, updateMap, useMaps } from '../store';
 import { Button, colors, confirm, notify, Sheet } from '../ui';
 
@@ -175,7 +175,7 @@ export function LibraryScreen(props: {
           {!target.making && <Button label="Save as PDF" onPress={() => void pdf([target], [...pathTo(folders, target.folder).slice(-1).map((f) => f.name), target.name].join(' - '))} />}
           <Button label="Rename" onPress={() => setPanel({ what: 'rename', id: target.id, text: target.name })} />
           <Button label="Move to a folder" onPress={() => setPanel({ what: 'move', id: target.id })} />
-          {!target.making && <Button label="Building, floor and other details" onPress={() => { close(); props.onEdit(target.id, DETAILS); }} />}
+          {!target.making && <Button label="Building, floor and other details" onPress={() => { close(); props.onEdit(target.id, FINISH); }} />}
           {target.filed === 'user' && !target.making && (
             <Button label="Name and file it automatically" onPress={() => { updateMap(target.id, (m) => ({ ...m, filed: undefined })); fileAway(target.id); close(); }} />
           )}

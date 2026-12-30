@@ -1,27 +1,32 @@
 import { useSyncExternalStore } from 'react';
 
-import { run } from './engine';
-import type { LookInfo, PhotoRef, Sought, Work } from './engine/core';
+import { quick, run } from './engine';
+import type { LookInfo, PhotoRef, Sought, StraightInfo, Work } from './engine/core';
+import { carry } from './lib/carry';
 import { breathe, savePicture, showPicture } from './imageio';
+import { applyH, H, invertH } from './lib/homography';
 import type { Parts } from './lib/plan';
 import type { Settings } from './lib/prepare';
-import { fetchRoads } from './lib/osm';
+import { fetchParks, fetchRoads } from './lib/osm';
+import type { ParkFit } from './lib/parks';
 import type { OnStreets } from './lib/roadslide';
-import type { LatLng, MapDoc } from './lib/types';
+import type { LatLng, MapDoc, Px } from './lib/types';
 import { current, fileUri, imageUri, newId, setPicture, updateMap } from './store';
 
 /**
- * Preparing pictures in the background, one at a time, while the user goes on. Each map gets a first look (straightened,
- * cleaned, sorted; seconds), and once that is agreed, or if nobody objects, its final picture at full sharpness.
+ * Preparing pictures in the background, one at a time, while the user goes on. A photo is straightened first, which takes
+ * seconds and is all that placing it needs. Once that is agreed, the rest follows by itself behind the next step: its
+ * paper is whitened, and it is drawn at full sharpness.
  */
 export type Job = {
-  phase: 'looking' | 'ready' | 'drawing' | 'done' | 'failed';
-  /** The picture shown is being drawn anew: black and white, or in printed colours. */ painting?: boolean; /** A park map whose printed colours were recognised. */ printed?: boolean;
-  /** 0..1, while busy. */ share: number;
-  look?: LookInfo; /** The first look, to show. */ uri?: string;
+  phase: /** Not straight yet. */ 'straightening' | /** Straight; the user is asked. */ 'straight' | 'drawing' | 'done' | 'failed';
+  /** 0..1, while drawing. */ share: number;
+  straight?: StraightInfo; /** The straightened photo, to show. */ uri?: string;
+  /** The first look at the clean print, when there. */ look?: LookInfo; /** The print as it will be, small. */ clean?: string; /** That is being made anew. */ painting?: boolean;
+  /** A park map whose printed colours were recognised. */ printed?: boolean;
+  /** Found on a floor plan on the way, in pixels of the straightened photo. */ walls?: Px[]; here?: Px;
   error?: string;
-  /** Which of the two failed. */ at?: 'look' | 'draw';
-  /** Agreed to in advance: draw as soon as the look is there. */ go?: boolean;
+  /** Agreed to: draw as soon as the look is there. */ go?: boolean;
 };
 const jobs = new Map<string, Job>(), turn = new Map<string, number>(), listeners = new Set<() => void>();
 const queue: { id: string; run: () => Promise<void> }[] = [];
@@ -29,7 +34,7 @@ let running = false;
 
 function say(id: string, change: Partial<Job>) {
   const was = jobs.get(id);
-  jobs.set(id, { ...(was ?? { phase: 'looking', share: 0 }), ...change });
+  jobs.set(id, { ...(was ?? { phase: 'straightening', share: 0 }), ...change });
   listeners.forEach((l) => l());
 }
 export const jobOf = (id: string) => jobs.get(id);
@@ -37,14 +42,17 @@ export const useJob = (id: string) => useSyncExternalStore((l) => (listeners.add
 
 const mapOf = (id: string) => current().maps.find((m) => m.id === id);
 /** Everything measured on the old picture means nothing on a new one. */
-export const fresh = (m: MapDoc): MapDoc => ({ ...m, controlPoints: [], roads: undefined, outline: undefined, nodes: [], edges: [], routes: undefined, north: undefined, metersPerPx: undefined, osm: undefined, outlineBy: undefined, sheet: undefined, here: undefined, walls: undefined });
+export const fresh = (m: MapDoc): MapDoc => ({ ...m, from: undefined, next: undefined, controlPoints: [], roads: undefined, outline: undefined, nodes: [], edges: [], routes: undefined, north: undefined, metersPerPx: undefined, osm: undefined, outlineBy: undefined, sheet: undefined, here: undefined, walls: undefined });
+
+/** Something was measured on this map's picture, or drawn on it. */
+export const measured = (m: MapDoc) => m.controlPoints.length + m.nodes.length > 0 || !!m.roads || !!m.outline;
 
 /** The photo a map is made from. */
 export const photoOf = (m: MapDoc) => m.base ?? m.source ?? { image: m.image, width: m.width, height: m.height };
 /** Its photo and how to treat it, the way the engine wants them. */
 export const workOf = (m: MapDoc): Work => { const p = photoOf(m); return { photo: { uri: fileUri(p.image), width: p.width, height: p.height }, settings: settingsOf(m) }; };
-const pictureOf = (m: MapDoc): PhotoRef => ({ uri: imageUri(m), width: m.width, height: m.height });
-const settingsOf = (m: MapDoc): Settings => { const p = photoOf(m); return { width: p.width, height: p.height, lens: m.source?.lens, indoor: m.kind === 'floorplan', corners: m.corners, flat: m.base?.flat, matte: m.matte, asPhoto: m.asPhoto, cover: m.base?.cover }; };
+export const pictureOf = (m: MapDoc): PhotoRef => ({ uri: imageUri(m), width: m.width, height: m.height });
+const settingsOf = (m: MapDoc): Settings => { const p = photoOf(m); return { width: p.width, height: p.height, lens: m.source?.lens, indoor: m.kind === 'floorplan', corners: m.corners, flat: m.base?.flat, matte: m.matte, whole: m.whole, asPhoto: m.asPhoto, cover: m.base?.cover }; };
 
 async function next() {
   if (running) return;
@@ -62,82 +70,153 @@ function add(id: string, run: () => Promise<void>, first: boolean) {
   void next();
 }
 
-/** Takes a first look at a map's photo, with its present settings. `first`: the user is waiting for this one. */
-export function look(id: string, first = true) {
+/** Straightens a map's photo with its present settings, and goes on to clean a small copy. `first`: the user is waiting for this one. */
+export function look(id: string, first = true, go = false) {
   const me = (turn.get(id) ?? 0) + 1;
   turn.set(id, me);
   // Pictures in memory are large: only the last few looks are kept.
-  const old = [...jobs].filter(([k, j]) => k !== id && j.look && j.phase !== 'drawing' && !queue.some((q) => q.id === k)).map(([k]) => k);
+  const old = [...jobs].filter(([k, j]) => k !== id && j.look && j.phase !== 'drawing' && !j.go && !queue.some((q) => q.id === k)).map(([k]) => k);
   for (const k of old.slice(0, Math.max(0, old.length - 1))) jobs.delete(k);
-  say(id, { phase: 'looking', share: 0, look: undefined, uri: undefined, error: undefined, at: undefined, printed: undefined });
+  jobs.delete(id);
+  say(id, { phase: 'straightening', share: 0, go });
   add(id, async () => {
-    const m = mapOf(id);
-    if (!m || turn.get(id) !== me) return;
+    const m = mapOf(id), mine = () => turn.get(id) === me; // not asked again meanwhile, with other settings
+    if (!m || !mine()) return;
     try {
-      const { info: l, image: seen } = await run('look', workOf(m)), uri = await showPicture(seen.bytes, newId());
-      if (turn.get(id) !== me) return; // asked again meanwhile, with other settings
-      say(id, { phase: 'ready', look: l, uri });
-      if (l.known && /^Park map \d+$/.test(mapOf(id)?.name ?? '')) updateMap(id, (x) => ({ ...x, name: l.known!.name }));
-      paint(id);
-      if (jobs.get(id)?.go) draw(id);
+      const s = await run('straighten', workOf(m)), uri = await showPicture(s.image.bytes, newId());
+      if (!mine()) return;
+      say(id, { phase: 'straight', straight: s.info, uri });
+      if (s.info.known && /^Park map \d+$/.test(mapOf(id)?.name ?? '')) updateMap(id, (x) => ({ ...x, name: s.info.known!.name }));
+      const { info } = await run('look', workOf(m));
+      if (!mine()) return;
+      say(id, { look: info });
+      if (jobs.get(id)?.go) paintThenDraw(id); else paint(id);
     } catch (e) {
-      if (turn.get(id) === me) say(id, { phase: 'failed', at: 'look', error: String((e as Error)?.message ?? e) });
+      if (mine()) say(id, { phase: 'failed', error: String((e as Error)?.message ?? e) });
     }
   }, first);
 }
 
-/** What belongs to the map, to the legend, or to neither, as changed by the user. */
+/** What belongs to the map, to the legend, or to neither, as changed by the user. Drawn when the user agrees. */
 export function setParts(id: string, parts: Parts) {
   const l = jobs.get(id)?.look;
-  if (l) { say(id, { look: { ...l, parts }, phase: 'ready' }); paint(id); }
+  if (l) { say(id, { look: { ...l, parts } }); paint(id); }
 }
 
-/** Shows the first look the way the final picture will be. */
-function paint(id: string) {
+/** Shows the print the way the final picture will be. */
+function paint(id: string, then?: () => void) {
   const l = jobs.get(id)?.look;
-  if (!l || jobs.get(id)?.go) return;
+  if (!l) return;
   say(id, { painting: true });
   add(id, async () => {
     const m = mapOf(id);
     if (!m || jobs.get(id)?.look !== l) return; // changed again meanwhile
     try {
-      const { image: seen, printed } = await run('preview', { ...workOf(m), parts: l.parts }), uri = await showPicture(seen.bytes, newId());
-      if (jobs.get(id)?.look === l) say(id, { uri, painting: false, printed });
+      const { image: seen, printed, walls, here } = await run('preview', { ...workOf(m), parts: l.parts }), clean = await showPicture(seen.bytes, newId());
+      if (jobs.get(id)?.look === l) say(id, { clean, painting: false, printed, walls, here });
     } catch { say(id, { painting: false }); }
+    if (then) then(); else if (jobs.get(id)?.go) draw(id);
   }, true);
 }
+/** A floor plan's walls are found on the print, and wanted for placing it before the long work starts. */
+const paintThenDraw = (id: string) => paint(id, () => draw(id));
 
-/** Agreed: draws the final picture. If the first look is not there yet, as soon as it is. */
+/**
+ * The straightened photo is right: it becomes the map's picture for now, to be placed on, and the final one is made
+ * behind it.
+ */
+export async function agree(id: string) {
+  const j = jobs.get(id), s = j?.straight, m = mapOf(id);
+  if (!j || !s || !m) return;
+  const got = await run('straighten', workOf(m)), image = await savePicture(got.image.bytes, newId(), 'jpg'), from = { x: 0, y: 0, k: 1, w: s.w };
+  setPicture(id, { image, width: s.w, height: s.h2, plain: image, legend: undefined }, (x) => ({ ...fresh(x), from, due: true }));
+  sharpen(id);
+  say(id, { go: true });
+  if (jobs.get(id)?.look && !jobs.get(id)?.painting) draw(id);
+  // Where it belongs can be looked up right away.
+  const now = mapOf(id);
+  if (now?.kind !== 'floorplan' && now?.takenAt) void seekRoads(now, now.takenAt).catch(() => {});
+}
+/** The same picture again with more pixels, for zooming into while placing. Its coordinates stay. Only where that is quick. */
+function sharpen(id: string) {
+  const me = turn.get(id), was = mapOf(id)?.image;
+  if (!quick()) return;
+  void (async () => {
+    const m = mapOf(id);
+    if (!m) return;
+    const p = await run('sharp', { ...workOf(m), most: 8e6 }), image = await savePicture(p.bytes, newId(), 'jpg'), now = mapOf(id);
+    if (turn.get(id) !== me || !now || now.image !== was || !now.due) return;
+    setPicture(id, { image, width: now.width, height: now.height, plain: now.plain }, (x) => x);
+  })().catch(() => {});
+}
+
+/** Draws the final picture. If the first look is not there yet, as soon as it is. */
 export function draw(id: string) {
   const j = jobs.get(id), l = j?.look;
-  updateMap(id, (m) => ({ ...m, due: true }));
-  if (!l) { say(id, { go: true }); if (!j || j.phase === 'failed') look(id); return; }
+  if (!mapOf(id)?.due) updateMap(id, (m) => ({ ...m, due: true }));
+  if (!l) { say(id, { go: true }); if (!j || j.phase === 'failed') look(id, true, true); return; }
   const me = turn.get(id);
-  say(id, { phase: 'drawing', share: 0, go: false, error: undefined, at: undefined });
+  say(id, { phase: 'drawing', share: 0, go: false, error: undefined });
   add(id, async () => {
     const m = mapOf(id);
-    if (!m || turn.get(id) !== me) return;
+    if (!m || turn.get(id) !== me || jobs.get(id)?.look !== l) return;
     try {
       const d = await run('draw', { ...workOf(m), parts: l.parts }, (share) => say(id, { share })), image = await savePicture(d.map.bytes, newId(), 'png'), plain = await savePicture(d.plain.bytes, newId(), 'jpg');
       const legend = d.legend ? { image: await savePicture(d.legend.bytes, newId(), 'png'), width: d.legend.w, height: d.legend.h } : undefined;
-      if (!mapOf(id) || turn.get(id) !== me) return;
-      setPicture(id, { image, width: d.map.w, height: d.map.h, plain, legend }, (x) => ({ ...fresh(x), due: undefined, here: d.here, walls: d.outline }));
+      if (!mapOf(id) || turn.get(id) !== me || jobs.get(id)?.look !== l) return;
+      updateMap(id, (x) => ({ ...x, due: undefined, next: { image, width: d.map.w, height: d.map.h, plain, legend, from: { ...d.from, w: l.w }, here: d.here, walls: d.outline } }));
       say(id, { phase: 'done', share: 1 });
-      const now = mapOf(id);
-      // Where it belongs can be looked up while the name is being typed.
-      if (now?.kind === 'floorplan' && now.takenAt) void seek(now, now.takenAt, PHOTO_REACH).catch(() => {});
-      else if (now?.takenAt) void seekRoads(now, now.takenAt).catch(() => {});
+      if (held !== id) putInPlace(id);
     } catch (e) {
-      if (turn.get(id) === me) say(id, { phase: 'failed', at: 'draw', error: String((e as Error)?.message ?? e) });
+      if (turn.get(id) === me) say(id, { phase: 'failed', error: String((e as Error)?.message ?? e) });
     }
   }, true);
+}
+
+/**
+ * A better way to straighten the photo was found while placing it: `h` takes the present picture to a frame of w x h2.
+ * As corners on the photo, so that the final picture is made that way too. Null for a map without its photo.
+ */
+export async function cornersFor(id: string, h: number[], w: number, h2: number): Promise<MapDoc['corners'] | null> {
+  const m = mapOf(id);
+  if (!m?.source && !m?.base) return null;
+  const { info } = await run('straighten', workOf(m)), f = m.from ?? { x: 0, y: 0, k: m.width / info.w, w: info.w }, back = invertH(h as H), photo = invertH(info.h);
+  return { quad: [[0, 0], [w, 0], [w, h2], [0, h2]].map(([x, y]) => { const p = applyH(back, { x, y }); return applyH(photo, { x: p.x / f.k + f.x, y: p.y / f.k + f.y }); }), aspect: w / h2 };
+}
+
+/** What was found on a floor plan while its print was cleaned. Waits for it, for a while. */
+export async function foundOn(id: string): Promise<{ walls?: Px[]; here?: Px }> {
+  for (let i = 0; i < 240; i++) {
+    const j = jobs.get(id);
+    if (!j || j.phase === 'failed' || j.phase === 'done' || (j.clean && !j.painting)) return { walls: j?.walls, here: j?.here };
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return {};
+}
+
+/** The map whose picture must not change just now, because it is being placed. */
+let held: string | null = null;
+export function hold(id: string | null) {
+  const was = held;
+  held = id;
+  if (was && was !== id) putInPlace(was);
+  if (id === null) current().maps.forEach((m) => { if (m.next) putInPlace(m.id); });
+}
+/** The final picture takes the place of the straightened photo, and everything measured on that moves along. */
+function putInPlace(id: string) {
+  const n = mapOf(id)?.next;
+  if (!n || held === id) return;
+  setPicture(id, { image: n.image, width: n.width, height: n.height, plain: n.plain, legend: n.legend }, (m) => {
+    const c = carry(m, n.from);
+    return { ...m, ...c, next: undefined, here: n.here ?? c.here, walls: n.walls ?? c.walls };
+  });
 }
 
 /** The picture is used some other way: whatever is under way for it no longer counts. */
 export function forget(id: string) {
   turn.set(id, (turn.get(id) ?? 0) + 1);
   jobs.delete(id);
-  updateMap(id, (m) => ({ ...m, due: undefined }));
+  updateMap(id, (m) => ({ ...m, due: undefined, next: undefined }));
   listeners.forEach((l) => l());
 }
 
@@ -156,6 +235,17 @@ export function seek(m: MapDoc, at: LatLng, reach: number): Promise<Sought> {
   return done;
 }
 
+let around: { key: string; done: Promise<LatLng[][]> } | null = null;
+/** The roads round a sign, fetched once: both its roads and its park's outline are laid on them. */
+function roadsAround(at: LatLng): Promise<LatLng[][]> {
+  const key = [at.lat.toFixed(3), at.lng.toFixed(3)].join();
+  if (around?.key === key) return around.done;
+  const done = fetchRoads(at, 4500);
+  around = { key, done };
+  done.catch(() => { if (around?.key === key) around = null; });
+  return done;
+}
+
 export type OnRoads = { /** Null: the drawn roads lie nowhere beyond doubt. */ fit: OnStreets | null; lines: LatLng[][] };
 let sign: { key: string; done: Promise<OnRoads>; heard: Set<(share: number) => void> } | null = null;
 
@@ -167,10 +257,26 @@ export function seekRoads(m: MapDoc, at: LatLng, note?: (share: number) => void)
   const heard = new Set<(share: number) => void>(note ? [note] : []);
   const done = (async (): Promise<OnRoads> => {
     // Roads show best before the paper was made white.
-    const lines = await fetchRoads(at, 4500);
+    const lines = await roadsAround(at);
     return { lines, fit: await run('roads', { image: { uri: fileUri(m.plain ?? m.image), width: m.width, height: m.height }, lines, at, north: m.north === undefined ? undefined : m.north + Math.PI / 2 }, (v) => heard.forEach((h) => h(v))) };
   })();
   sign = { key, done, heard };
   done.catch(() => { if (sign?.key === key) sign = null; });
+  return done;
+}
+
+export type InParks = { fits: ParkFit[]; sure: boolean };
+let parks: { key: string; done: Promise<InParks> } | null = null;
+/** Lays the green areas of a park sign on the real parks round a position. Asked twice for the same, it is worked out once. */
+export function seekParks(m: MapDoc, at: LatLng): Promise<InParks> {
+  const key = [m.id, m.plain ?? m.image, at.lat.toFixed(3), at.lng.toFixed(3)].join();
+  if (parks?.key === key) return parks.done;
+  const done = (async () => {
+    // The few roads on it help to settle it, but it can do without.
+    const [green, lines] = await Promise.all([fetchParks(at, 2500), roadsAround(at).catch(() => [])]);
+    return run('parks', { image: { uri: fileUri(m.plain ?? m.image), width: m.width, height: m.height }, parks: green, lines, at });
+  })();
+  parks = { key, done };
+  done.catch(() => { if (parks?.key === key) parks = null; });
   return done;
 }

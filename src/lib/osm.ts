@@ -1,4 +1,5 @@
 import { haversine } from './geo';
+import { Park, parksQuery, parseParks } from './parks';
 import type { LatLng } from './types';
 
 /**
@@ -51,6 +52,11 @@ export function roadsQuery(centre: LatLng, radius: number): string {
 
 export async function fetchRoads(centre: LatLng, radius: number): Promise<LatLng[][]> {
   return parseOverpass(await overpass(roadsQuery(centre, radius)));
+}
+
+/** Parks and reserves around, as outlines. */
+export async function fetchParks(centre: LatLng, radius: number): Promise<Park[]> {
+  return parseParks(await overpass(parksQuery(centre, radius)));
 }
 
 /** Overpass JSON -> one list of points per path. */

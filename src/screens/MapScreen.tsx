@@ -1,35 +1,38 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   BackHandler,
   KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Circle, G, Line, Path, Polygon, Polyline, Text as SvgText } from 'react-native-svg';
+import { Circle, G, Path, Polygon, Polyline, Text as SvgText } from 'react-native-svg';
 
 import { BorrowPin } from '../components/BorrowPin';
 import { Legend } from '../components/Legend';
 import { useAccuracy } from '../components/Accuracy';
 import { MapCanvas, MapCanvasHandle } from '../components/MapCanvas';
 import { run } from '../engine';
-import { loadPixels, savePicture } from '../imageio';
-import { alignToOsm, Alignment, crossCheck, enoughToAlign } from '../lib/align';
+import { savePicture } from '../imageio';
+import { Alignment, crossCheck, enoughToAlign } from '../lib/align';
 import { averageFixes, Fix } from '../lib/filter';
 import { Building, Exit, fetchBuilding, findExits, findBuildings, fitOutline, NamedBuilding, OutlineFit, Stretch, stretchToOutline } from '../lib/footprint';
 import { officialOutline, ONEMAP_CREDIT } from '../lib/onemap';
 import { certain, Placement } from '../lib/slide';
 import { applyH } from '../lib/homography';
 import { floorTitle, isGround } from '../lib/library';
-import { CLEAN } from '../steps';
+import { STRAIGHTEN } from '../steps';
 import { fetchFootpaths, fetchNParks, fetchRoads, inSingapore, OSM_CREDIT, SG_CREDIT } from '../lib/osm';
-import { buildingOutline, detectWalkways, findYouAreHere, keepInside, lightLines, palette, Raster, RGB, sampleColour } from '../lib/raster';
+import type { ParkFit } from '../lib/parks';
+import { keepInside, RGB } from '../lib/raster';
 import { useLocation } from '../hooks/useLocation';
 import { compassPoint, formatDistance, formatWalkTime, haversine, parseLatLng } from '../lib/geo';
 import { bearingOnPicture, controlSpread, fitGeoRef, GeoRef, withTies, geoToPx, pxToGeo } from '../lib/georef';
@@ -40,12 +43,13 @@ import { findRoute, Route, snapToNetwork } from '../lib/routing';
 import type { ControlPoint, LatLng, MapDoc, Px } from '../lib/types';
 import { fileUri, imageUri, newId, setPicture, updateMap, useMaps } from '../store';
 import { Button, colors, confirm, notify } from '../ui';
-import { PHOTO_REACH, seek, seekRoads } from '../work';
+import { cornersFor, foundOn, look, PHOTO_REACH, pictureOf, seek, seekParks, seekRoads } from '../work';
 
 type Mode = 'navigate' | 'calibrate' | 'paths';
 
 /** Finger-sized hit radius, in screen pixels. */
 const HIT = 22;
+const rgb = (c: RGB) => `rgb(${c.map(Math.round).join(',')})`;
 const pts = (a: Px[]) => a.map((p) => `${p.x},${p.y}`).join(' ');
 
 /** On the floor buttons: the building's name is on screen already. */
@@ -99,20 +103,23 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   const [borrowing, setBorrowing] = useState(false); // taking a pin's position from another map
   const [averaging, setAveraging] = useState(0); // seconds left while averaging GPS for a pin
   const fixes = useRef<Fix[]>([]);
-  const [candidate, setCandidate] = useState<{ alignment: Alignment; osm: LatLng[][]; credit: string; roads?: RoadFit } | null>(null);
+  const [candidate, setCandidate] = useState<{ alignment: Alignment; osm: LatLng[][]; credit: string; roads?: RoadFit; park?: ParkFit } | null>(null);
+  /** Parks whose outline fits, when a sign has too few roads: the best first. */
+  const [green, setGreen] = useState<{ fits: ParkFit[]; at: number; sure: boolean } | null>(null);
   // Reading the map's own north arrow or scale bar: two taps each.
   const [tool, setTool] = useState<{ kind: 'north' | 'scale'; pts: Px[] } | null>(null);
   const [lengthText, setLengthText] = useState('');
   const [swatches, setSwatches] = useState<RGB[]>([]);
   const [naming, setNaming] = useState<{ text: string; found?: NamedBuilding[]; why?: string } | null>(null); // searching for a building by name
   const [bfit, setBfit] = useState<{ fits: (OutlineFit & { ring?: LatLng[]; official?: boolean })[]; at: number; ring: LatLng[]; name?: string; official?: boolean; credit?: string; stretch?: Stretch | null; /** Found by its shape around the phone; `sure`: nothing else comes close. */ found?: 'sure' | 'unsure' | /** By where the phone is now, which may not be where the photo is from. */ 'here' }>({ fits: [], at: 0, ring: [] });
-  const [dashed, setDashed] = useState(false); // the line being detected is dashed or dotted
   // Detected stretches with no real path under them (indices into map.edges), after a cross-check.
   const [doubt, setDoubt] = useState<number[] | null>(null);
   // Paths
   const [selected, setSelected] = useState<string | null>(null);
-  const [detect, setDetect] = useState<{ colours: RGB[]; seeds: (Px | null)[]; tolerance?: number; found?: number; inferred?: number } | null>(null);
-  const pixels = useRef<{ raster: Raster; scale: number } | null>(null);
+  const [detect, setDetect] = useState<{ colours: RGB[]; seeds: (Px | null)[]; dashed: boolean; tolerance?: number; found?: number; inferred?: number } | null>(null);
+  /** Looking for paths, in the background: the screen stays usable. Only the latest search counts. */
+  const [seeking, setSeeking] = useState(false);
+  const search = useRef(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [snap, setSnap] = useState(true);
 
@@ -257,7 +264,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       setCoordText('');
       return setPending(p);
     }
-    if (detect) return void sampleWalkway(p, k);
+    if (detect) return void pickColour(p, k);
     // Paths: tap a point to select it, tap a line to add a junction on it, tap empty map to extend.
     const r = HIT * k;
     const near = map.nodes
@@ -325,47 +332,59 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [averaging]);
 
-  // ---- Walkway detection ---------------------------------------------------
-  async function runDetect(colours: RGB[], seeds: (Px | null)[], tolerance?: number, join = dashed) {
-    setBusy('Finding walkways…');
+  // ---- Paths by colour -----------------------------------------------------
+  type Picked = { colours: RGB[]; seeds: (Px | null)[]; tolerance?: number; dashed?: boolean };
+  /** Looks for every line in the chosen colours. Goes on beside the app, so that more colours can be picked meanwhile. */
+  async function findPaths(pick: Picked) {
+    const me = ++search.current;
+    setSelected(null);
+    setDetect({ ...pick, dashed: !!pick.dashed });
+    if (!pick.colours.length) { setSeeking(false); return edit((m) => ({ ...m, nodes: [], edges: [], routes: [] })); }
+    setSeeking(true);
     try {
-      pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
-      const { raster, scale } = pixels.current;
-      // Dashed lines: close gaps of up to about 1.5% of the picture's longer side.
-      const found = detectWalkways(raster, colours, { tolerance, scale, seeds, join: join ? Math.round(Math.max(raster.w, raster.h) * 0.008) : 0 });
-      edit((m) => ({ ...m, nodes: found.nodes, edges: found.edges, routes: colours }));
-      setSelected(null);
-      setDetect({ colours, seeds, tolerance: found.tolerance, found: found.edges.length, inferred: found.edges.filter((e) => e.inferred).length });
+      const found = await run('paths', { image: pictureOf(map), ...pick });
+      if (search.current !== me) return;
+      edit((m) => ({ ...m, nodes: found.nodes, edges: found.edges, routes: pick.colours }));
+      setDetect({ ...pick, dashed: !!pick.dashed, tolerance: found.tolerance, found: found.edges.length, inferred: found.edges.filter((e) => e.inferred).length });
     } catch (e) {
-      notify('Could not read the picture', String((e as Error)?.message ?? e));
+      if (search.current === me) notify('Could not read the picture', String((e as Error)?.message ?? e));
     } finally {
-      setBusy(null);
+      if (search.current === me) setSeeking(false);
     }
   }
-  async function sampleWalkway(p: Px, k: number) {
-    setBusy('Finding walkways…');
+  /** The eyedropper: the colour under the finger, then all that is drawn in it. */
+  async function pickColour(p: Px, k: number) {
+    const now: Picked = detect ?? { colours: [], seeds: [] };
+    setSeeking(true);
     try {
-      pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
-      const { raster, scale } = pixels.current;
-      const at = { x: p.x / scale, y: p.y / scale };
-      // A fingertip's reach: about 8 points on screen, whatever the zoom.
-      const reach = Math.max(4, Math.min(24, Math.round((8 * k) / scale)));
-      // A new colour changes what "similar" means, so let the tolerance be chosen afresh.
-      await runDetect([...(detect?.colours ?? []), sampleColour(raster, at.x, at.y, reach)], [...(detect?.seeds ?? []), at]);
+      const [c] = await run('colours', { image: pictureOf(map), at: p, reach: 8 * k }); // a fingertip's reach: about 8 points on screen, whatever the zoom
+      // A new colour changes what "similar" means, so the tolerance is chosen afresh.
+      await findPaths({ colours: [...now.colours, c], seeds: [...now.seeds, p], dashed: now.dashed });
     } catch (e) {
-      setBusy(null);
+      setSeeking(false);
       notify('Could not read the picture', String((e as Error)?.message ?? e));
     }
   }
+  /** Takes up the eyedropper, and offers the picture's main colours. */
+  function startPicking() {
+    setSelected(null);
+    setDetect({ colours: [], seeds: [], dashed: false });
+    run('colours', { image: pictureOf(map) }).then(setSwatches, () => { /* only a convenience: tapping the picture still works */ });
+  }
+  // The paths step opens with it in hand.
+  useEffect(() => {
+    if (job !== 'paths' || map.edges.length) return;
+    const t = setTimeout(startPicking, 0);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on opening
+  }, []);
 
   /** Floor plans: trace the wall lines and wrap the building's outline round them. */
   async function findOutline() {
     setBusy('Finding the walls…');
     try {
-      pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
-      const { raster, scale } = pixels.current;
-      const found = map.walls ?? buildingOutline(lightLines(raster))?.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale }));
-      if (!found) return void setTrouble({ title: 'No walls found', why: 'No connected wall lines stood out on this picture. Cleaning it up again (step 2) or a sharper photo may help. You can also place it by hand.', again: () => void placeIndoor() });
+      const found = map.walls ?? (await run('walls', { image: pictureOf(map) }));
+      if (!found) return void setTrouble({ title: 'No walls found', why: 'No connected wall lines stood out on this picture. Straightening it again (step 2) or a sharper photo may help. You can also place it by hand.', again: () => void placeIndoor() });
       edit((m) => ({ ...m, outline: found }));
       return found;
     } catch (e) {
@@ -434,11 +453,11 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   }
 
   /** Previews one way of laying the plan on its building. */
-  function showFit(cur: typeof bfit, outline = map.outline) {
+  function showFit(cur: typeof bfit, outline = map.outline, ground = isGround(map.floor)) {
     const f = cur.fits[cur.at];
     if (f?.ring) cur = { ...cur, ring: f.ring, official: f.official }; // found by shape: each has its own building
     // Only the ground floor meets the outline on the map, so only its walls are pulled onto it.
-    const stretch = f && outline && isGround(map.floor) ? stretchToOutline(outline, cur.ring, f.ref, map.width, map.height) : null;
+    const stretch = f && outline && ground ? stretchToOutline(outline, cur.ring, f.ref, map.width, map.height) : null;
     const bent = stretch && withTies(stretch.pins, stretch.reach, stretch.noise);
     setBfit({ ...cur, stretch: bent ? stretch : null });
     if (!f) return setTrouble({ title: 'Could not fit', why: 'The plan’s outline and the building’s outline could not be laid on each other. The plan may show only part of the building.' });
@@ -473,10 +492,8 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   async function findMarker(quiet = false): Promise<ControlPoint | undefined> {
     setBusy('Looking for "You are here"…');
     try {
-      const { raster, scale } = await loadPixels(imageUri(map), map.width, map.height, 1600); // the pointer is thin: needs detail
-      const hit = findYouAreHere(raster);
-      if (!hit) return void setTrouble({ title: 'No “You are here” found', why: 'No red “You are here” label stood out. Zoom in and tap that spot yourself, or any spot you can point to in real life.', again: () => void placeNew() });
-      const at = { x: hit.tip.x * scale, y: hit.tip.y * scale };
+      const at = await run('marker', { image: pictureOf(map) });
+      if (!at) return void setTrouble({ title: 'No “You are here” found', why: 'No red “You are here” label stood out. Zoom in and tap that spot yourself, or any spot you can point to in real life.', again: () => void placeNew() });
       canvas.current?.centerOn(at, 3);
       // Standing at the sign, the phone knows as much as the photo would have. If the roads then do not agree, the pin goes again.
       const now = map.takenAt ?? (quiet && live.current && (live.current.accuracy ?? 99) <= 30 ? { lat: live.current.lat, lng: live.current.lng } : null);
@@ -494,16 +511,20 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     }
   }
 
-  /** Opens detection and offers the picture's main colours as swatches. */
-  async function startDetect() {
-    setSelected(null);
-    setDetect({ colours: [], seeds: [] });
+  /** Lays the sign's green areas on the parks around. `only`: just a match beyond doubt will do. */
+  async function onParks(at: LatLng, only: boolean): Promise<boolean> {
+    if (!only) setBusy('Matching the park’s outline…');
     try {
-      pixels.current ??= await loadPixels(imageUri(map), map.width, map.height, 1000);
-      setSwatches(palette(pixels.current.raster));
-    } catch {
-      /* swatches are a convenience; tapping the picture still works */
-    }
+      const got = await seekParks(map, at);
+      if (only ? !got.sure : !got.fits[0] || got.fits[0].match < 0.72) return false;
+      showPark({ ...got, at: 0 });
+      return true;
+    } catch { return false; /* no connection */ } finally { if (!only) setBusy(null); }
+  }
+  function showPark(g: NonNullable<typeof green>) {
+    const f = g.fits[g.at];
+    setGreen(g); setPending(null); setTrouble(null);
+    setCandidate({ alignment: { controlPoints: map.controlPoints, ref: (f.roads ?? f).ref, match: f.match, meanError: 0 }, osm: f.rings, credit: OSM_CREDIT, park: f });
   }
 
   /** Where the sign's own roads put it, going only by roughly where it stands. Shows the placement, if one is beyond doubt. */
@@ -525,7 +546,13 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     setTrouble(null);
     if (!map.takenAt) setBusy('Waiting for GPS…');
     const here = await position();
-    if (here && (await onStreets(here.at, map.controlPoints))) return;
+    if (here) {
+      setBusy('Looking for the park’s outline and the roads around…');
+      // Green areas that both find their park settle it at once: many park signs show hardly any roads.
+      if (await onParks(here.at, true)) return setBusy(null);
+      if (await onStreets(here.at, map.controlPoints)) return;
+      if (await onParks(here.at, false)) return;
+    }
     const pin = await findMarker(true);
     if (!pin || (await alignRoads([pin])) || map.takenAt) return;
     // Only a guess that the photo was taken here just now, and the roads say otherwise: ask.
@@ -537,12 +564,21 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   /** A new floor plan: its walls give an outline, and its building, by name or by where the photo was taken, the real one. */
   async function placeIndoor() {
     setTrouble(null);
+    let doc = map;
+    if (map.due && !map.walls) {
+      // Its walls are being found on the clean print just now.
+      setBusy('Finding the walls…');
+      const f = await foundOn(map.id);
+      doc = { ...map, walls: f.walls, here: f.here };
+      if (f.walls) edit((m) => ({ ...m, walls: f.walls, here: f.here, outline: f.walls }));
+      setBusy(null);
+    }
     // Its shape, slid over what is built around the phone. No name or pin needed.
     const underground = /\b(mrt|lrt|station|interchange)\b/i.test(map.building ?? '');
     if (!underground && !(twin && !isGround(map.floor))) {
       setBusy(map.takenAt ? 'Matching its shape to the buildings where the photo was taken…' : 'Matching its shape to the buildings around you…');
       try {
-        const here = await position(), got = here && (await seek(map, here.at, here.reach));
+        const here = await position(), got = here && (await seek(doc, here.at, here.reach));
         if (got?.outline) edit((m) => ({ ...m, outline: got.outline! }));
         // From where the phone is now, only a match beyond doubt counts: the photo may be from somewhere else.
         if (got?.outline && got.places[0]?.match >= (map.takenAt ? 0.8 : 0.89) && (map.takenAt || certain(got.places) || !map.building)) return offer(got.places, got.outline, map.building);
@@ -550,7 +586,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         if (got?.outline && !map.building) return setNaming({ text: '', why: `No building ${map.takenAt ? 'where the photo was taken' : 'around you'} clearly has this shape. ${map.takenAt ? '' : 'If the photo is from somewhere else, that is why. '}Its name will find it.` });
       } catch { /* no connection to that map: by name, below */ } finally { setBusy(null); }
     }
-    const outline = await findOutline();
+    const outline = doc.walls ?? (await findOutline());
     if (!outline) return;
     // On another floor's lifts it can be placed better than on an outline that is not this floor's.
     if (twin && !isGround(map.floor)) return void likeFloorBelow(outline);
@@ -645,8 +681,10 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     const main = { image: await savePicture(r.image.bytes, newId(), 'png'), width: r.image.w, height: r.image.h }, plain = await savePicture(r.plain.bytes, newId(), 'jpg'), k = r.image.w / w;
     const move = (p: Px) => { const q = applyH(h, p); return { x: q.x * k, y: q.y * k }; };
     const moved = pins.map((c) => ({ ...c, px: move(c.px) })), roads = fit.pins.map((c) => ({ ...c, px: { x: c.px.x * k, y: c.px.y * k } }));
-    pixels.current = null;
-    setPicture(map.id, { ...main, plain, legend: map.legend }, (m) => ({ ...m, controlPoints: moved, roads: undefined, north: undefined, metersPerPx: undefined, nodes: m.nodes.map((n) => ({ ...n, ...move(n) })), outline: m.outline?.map(move) }));
+    // The final picture is made anew the same way, from the photo.
+    const corners = await cornersFor(map.id, h, w, hh).catch(() => null);
+    setPicture(map.id, { ...main, plain, legend: map.legend }, (m) => ({ ...m, ...(corners ? { corners, due: true, next: undefined, from: undefined } : {}), controlPoints: moved, roads: undefined, north: undefined, metersPerPx: undefined, nodes: m.nodes.map((n) => ({ ...n, ...move(n) })), outline: m.outline?.map(move) }));
+    if (corners) look(map.id, true, true);
     const ref = roads.length >= 6 ? withTies(roads, fit.reach * k, fit.noise * k) : fitGeoRef(roads);
     if (!ref) throw new Error('The straightened picture could not be placed.');
     setPending(null);
@@ -665,7 +703,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   async function alignWith(source: 'osm' | 'osm-roads' | 'nparks') {
     const pins = map.controlPoints;
     if (!enoughToAlign(map, map.width, map.height)) {
-      return notify('Find more walkways first', 'Too little of the path network has been found to line this map up reliably. In step 5, tap more walkways or add another colour (roads count too).');
+      return notify('Find more walkways first', 'Too little of the path network has been found to line this map up reliably. In step 5, pick more colours or add another colour (roads count too).');
     }
     setBusy(source === 'nparks' ? 'Fetching paths from NParks (27 MB)…' : 'Fetching paths from OpenStreetMap…');
     try {
@@ -685,8 +723,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       const kept = [...osm].sort((a, b) => away(a) - away(b)).slice(0, 2500); // nearest first, if there are very many
       if (!osm.length) return notify('Nothing found', 'No reference paths are mapped around your pins.');
       setBusy('Lining the map up with the real paths…');
-      await new Promise((r) => setTimeout(r, 50)); // let the message paint before the heavy search
-      const alignment = alignToOsm({ network: { nodes: map.nodes, edges: map.edges }, width: map.width, height: map.height, osm: kept, pins, hints });
+      const alignment = await run('align', { network: { nodes: map.nodes, edges: map.edges }, width: map.width, height: map.height, osm: kept, pins, hints });
       if (!alignment || alignment.match < 0.5) {
         return notify(
           'No convincing match',
@@ -713,19 +750,27 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     () => (mode === 'calibrate' && georef && osmLines ? osmLines.map((l) => pts(l.map((g) => geoToPx(georef, g)))) : null),
     [mode, georef, osmLines],
   );
-  const nodeById = useMemo(() => new Map(map.nodes.map((n) => [n.id, n])), [map.nodes]);
+  // The whole network as a few shapes, one per colour: hundreds of separate lines make the phone stutter.
+  const lines = useMemo(() => {
+    const at = new Map(map.nodes.map((n) => [n.id, n])), out = new Map<string, { d: string; colour: string; dashed: boolean }>(), odd = new Set(doubt), r = (v: number) => v.toFixed(1);
+    map.edges.forEach((e, i) => {
+      const a = at.get(e.a), b = at.get(e.b);
+      if (!a || !b) return;
+      const colour = odd.has(i) ? colors.danger : routeColours[e.route ?? -1] ?? colors.path, key = colour + (e.inferred ? '-' : ''), l = out.get(key) ?? { d: '', colour, dashed: !!e.inferred };
+      l.d += `M${r(a.x)} ${r(a.y)}L${r(b.x)} ${r(b.y)}`;
+      out.set(key, l);
+    });
+    return [...out.values()];
+  }, [map.nodes, map.edges, routeColours, doubt]);
+  const dots = useMemo(() => (mode === 'paths' && !detect ? map.nodes.map((n) => `M${n.x.toFixed(1)} ${n.y.toFixed(1)}h0.01`).join('') : ''), [mode, detect, map.nodes]);
+  const chosen = selected && map.nodes.find((n) => n.id === selected);
   const overlay = (k: number) => (
     <>
       {/* Path network: bold while editing, a faint hint otherwise */}
       <G opacity={mode === 'paths' ? 1 : 0.35}>
-        {map.edges.map((e, i) => {
-          const a = nodeById.get(e.a), b = nodeById.get(e.b);
-          return a && b ? (
-            <Line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={doubt?.includes(i) ? colors.danger : routeColours[e.route ?? -1] ?? colors.path}
-              strokeWidth={(mode === 'paths' ? 4 : 2.5) * k} strokeLinecap="round"
-              strokeDasharray={e.inferred ? `${6 * k} ${7 * k}` : undefined} />
-          ) : null;
-        })}
+        {lines.map((l) => (
+          <Path key={l.colour + l.dashed} d={l.d} stroke={l.colour} fill="none" strokeWidth={(mode === 'paths' ? 4 : 2.5) * k} strokeLinecap="round" strokeDasharray={l.dashed ? `${6 * k} ${7 * k}` : undefined} />
+        ))}
       </G>
       {map.outline && (
         <Polyline points={pts([...map.outline, map.outline[0]])} fill="none" stroke="#7a2e8e" strokeWidth={2.5 * k}
@@ -735,12 +780,9 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       {osmPx?.map((p, i) => (
         <Polyline key={`o${i}`} points={p} fill="none" stroke="#7a2e8e" strokeWidth={2 * k} opacity={0.85} />
       ))}
-      {mode === 'paths' && !detect &&
-        map.nodes.map((n) => (
-          <Circle key={n.id} cx={n.x} cy={n.y} r={(n.id === selected ? 9 : 6) * k}
-            fill={n.id === selected ? colors.path : '#fff'} stroke={n.id === selected ? '#fff' : colors.path}
-            strokeWidth={2.5 * k} />
-        ))}
+      {!!dots && <Path d={dots} stroke={colors.path} strokeWidth={14.5 * k} strokeLinecap="round" fill="none" />}
+      {!!dots && <Path d={dots} stroke="#fff" strokeWidth={9.5 * k} strokeLinecap="round" fill="none" />}
+      {!!dots && chosen && <Circle cx={chosen.x} cy={chosen.y} r={9 * k} fill={colors.path} stroke="#fff" strokeWidth={2.5 * k} />}
 
       {/* Where a more detailed map takes over */}
       {mode !== 'paths' && !candidate && savedRef && closer.map((n) => {
@@ -888,7 +930,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       <View style={s.grow}>
         {trouble.harder && <Button label="Straighten by the roads" kind="primary" style={s.wide} onPress={() => void alignRoads(map.controlPoints, true)} />}
         {trouble.again && <Button label="Try again" kind={trouble.harder ? 'plain' : 'primary'} style={s.wide} onPress={trouble.again} />}
-        {onStep && <Button label="Redo the clean-up" style={s.wide} onPress={() => onStep(CLEAN)} />}
+        {onStep && <Button label="Straighten it again" style={s.wide} onPress={() => onStep(STRAIGHTEN)} />}
         <Button label="Do it by hand" style={s.wide} onPress={() => { setTrouble(null); setByHand(true); }} />
       </View>
     </>
@@ -898,6 +940,8 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       <Text style={s.panelTitle}>
         {candidate.osm[0] === bfit.ring
           ? `${bfit.found === 'sure' && !bfit.at ? 'Placed by itself' : bfit.name ?? (bfit.found ? 'Is it this one?' : 'This building')} · outlines agree ${Math.round(candidate.alignment.match * 100)}%`
+          : candidate.park
+            ? green?.sure && !green.at ? (candidate.park.roads ? 'Placed by the park’s outline and the roads by it' : `Placed by the park’s outline · ${Math.round(candidate.park.match * 100)}% overlap`) : `Is it ${candidate.park.name ?? 'this park'}?`
           : candidate.roads
             ? candidate.roads.ties.length ? `Placed by ${candidate.roads.ties.length} road junctions` : `Placed by its roads · ${Math.round(candidate.roads.match * 100)}% lie on real ones`
             : `Proposed alignment · ${Math.round(candidate.alignment.match * 100)}% of walkways match`}
@@ -907,16 +951,24 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
           ? `The purple line is the ${bfit.credit ? 'floor that is placed already' : 'real building'}${bfit.stretch ? `, and the walls have been stretched onto it (by ${bfit.stretch.meters.toFixed(1)} m typically)` : ''}. ${bfit.found === 'here' && !bfit.name ? 'The photo does not say where it was taken, so this was looked for around you. ' : ''}${bfit.found === 'unsure' ? 'Another place or way round fits nearly as well, so check that the blue dot and the entrances are where they should be. ' : 'If the entrances are on the right sides, use it. '}${
               isGround(map.floor) || bfit.credit ? '' : `The map only has the outline at ground level, so ${map.floor ? floorTitle(map.floor) : 'this floor'} may not match it exactly and is not stretched. `}${
               bfit.fits.length > 1 ? `Showing ${bfit.at + 1} of ${bfit.fits.length}${bfit.found ? '' : ' ways to turn it'}. ` : ''}`
+          : candidate.park
+            ? `The purple line is the real outline of ${candidate.park.name ?? 'the park'}. If it lies round the green on the sign, use it. `
           : candidate.roads
             ? 'The purple lines are real roads. If they lie on the drawn ones, use it. '
             : `The purple lines are real footpaths. If they sit on the picture's walkways, use it. Typical offset ${candidate.alignment.meanError.toFixed(1)} m. `}
         {candidate.credit}
       </Text>
+      {indoor && candidate.osm[0] === bfit.ring && !bfit.credit && (
+        <View style={[s.row, { marginTop: 8 }]}>
+          <Text style={[s.chipText, { flex: 1 }]}>This is the ground floor</Text>
+          <Switch accessibilityLabel="This is the ground floor" value={isGround(map.floor)} onValueChange={(v) => { edit((m) => ({ ...m, floor: v ? '1' : undefined })); showFit(bfit, map.outline, v); }} />
+        </View>
+      )}
       <View style={[s.row, { marginTop: 8 }]}>
         <Button label="Use this" kind="primary" style={{ flex: 1 }}
           onPress={() => {
             // Roads leave the pins alone: they are what found the roads, and can do so again.
-            const roads = candidate.roads && { pins: candidate.roads.pins, reach: candidate.roads.reach, noise: candidate.roads.noise };
+            const by = candidate.roads ?? candidate.park?.roads ?? candidate.park, roads = by && { pins: by.pins, reach: by.reach, noise: by.noise };
             const walls = candidate.osm[0] === bfit.ring && bfit.stretch ? { pins: bfit.stretch.pins, reach: bfit.stretch.reach, noise: bfit.stretch.noise } : undefined;
             const outlineBy = candidate.osm[0] === bfit.ring && bfit.official ? 'onemap' as const : undefined;
             edit((m) => ({ ...(walls ? { ...m, controlPoints: candidate.alignment.controlPoints, roads: walls, osm: candidate.osm } : roads ? { ...m, roads, osm: candidate.osm } : { ...m, controlPoints: candidate.alignment.controlPoints, roads: undefined, osm: candidate.osm }), outlineBy }));
@@ -927,6 +979,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         {bfit.fits.length > 1 && candidate.osm[0] === bfit.ring && (
           <Button label={bfit.found ? 'Another' : 'Turn it'} style={{ flex: 1 }} onPress={() => showFit({ ...bfit, at: (bfit.at + 1) % bfit.fits.length })} />
         )}
+        {candidate.park && green && green.fits.length > 1 && <Button label="Another" style={{ flex: 1 }} onPress={() => showPark({ ...green, at: (green.at + 1) % green.fits.length })} />}
         <Button label="Discard" style={{ flex: 1 }} onPress={() => setCandidate(null)} />
       </View>
     </>
@@ -1073,7 +1126,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             : floors.length > 1
             ? 'For a station, tap two exits on this plan and pick them by name: far apart is best. The other floors follow. For an ordinary building, fit the plan to its outline instead.'
             : 'It is placed by its shape, from where the photo was taken or where you are now. If that finds nothing, search for the building by name, or tap two spots on the plan you can find in real life and stand on each.'
-          : 'A sign is placed by its roads, from where the photo was taken or where you are now. If that finds nothing, start with the "You are here" marker, or tap a spot you can find in real life. Two pins far apart are enough; four or more, spread out, correct a distorted drawing.'}
+          : 'A sign is placed by its roads, or by the outline of its park, from where the photo was taken or where you are now. If that finds nothing, start with the "You are here" marker, or tap a spot you can find in real life. Two pins far apart are enough; four or more, spread out, correct a distorted drawing.'}
         {georef && map.controlPoints.length > 1 && spread < 50 ? ` Your pins are only ${Math.round(spread)} m apart: spread them out for a steadier fit.` : ''}
       </Text>
       {!byHand && !!georef && !busy && <Button label="Improve it, or place it again" style={{ marginTop: 8 }} onPress={() => setByHand(true)} />}
@@ -1091,7 +1144,8 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         </>
       ) : (
         <View style={[s.grow, { marginTop: 8 }]}>
-          {!map.controlPoints.length && <Button label="Match its roads here" kind={georef ? 'plain' : 'primary'} style={s.wide} disabled={!!busy} onPress={() => void placeNew()} />}
+          {!map.controlPoints.length && <Button label="Match it to the real map" kind={georef ? 'plain' : 'primary'} style={s.wide} disabled={!!busy} onPress={() => void placeNew()} />}
+          <Button label="By the park’s outline" style={s.wide} disabled={!!busy} onPress={async () => { const at = map.controlPoints[0] ? { at: map.controlPoints[0].geo } : await position(); if (!at) return notify('Where is it?', 'Add a pin first, or wait for GPS.'); if (!(await onParks(at.at, false))) setTrouble({ title: 'No park fits', why: 'None of the parks around has the shape of the green on this sign.' }); }} />
           <Button label={'Find "You are here"'} style={s.wide} disabled={!!busy} onPress={() => findMarker()} />
         </View>
       )}
@@ -1117,7 +1171,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       {!indoor && map.roads && (
         <View style={[s.row, { marginTop: 8 }]}>
           <Pressable style={s.chip} onPress={() => edit((m) => ({ ...m, roads: undefined }))}>
-            <Text style={s.chipText}>Placed by its roads  ✕</Text>
+            <Text style={s.chipText}>{map.osm && map.osm.length < 7 && map.roads.pins[0]?.id.startsWith('auto-park') ? 'Placed by the park’s outline' : 'Placed by its roads'}  ✕</Text>
           </Pressable>
         </View>
       )}
@@ -1149,42 +1203,39 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   const pathsPanel = detect ? (
     <>
       <Text style={s.panelTitle}>
-        {detect.found === undefined
-          ? 'Tap a walkway on the picture'
-          : `Found ${detect.found} segment${detect.found === 1 ? '' : 's'}${detect.inferred ? ` · ${detect.inferred} gap${detect.inferred === 1 ? "" : "s"} bridged (dashed)` : ''}`}
+        {detect.found === undefined || !detect.colours.length
+          ? 'Tap a path to pick its colour'
+          : !detect.found ? 'No path in that colour'
+          : `Found ${detect.found} segment${detect.found === 1 ? '' : 's'}${detect.inferred ? ` · ${detect.inferred} gap${detect.inferred === 1 ? '' : 's'} bridged (dashed)` : ''}`}
       </Text>
       <Text style={s.hint}>
-        {detect.found === undefined
-          ? 'Tap a walkway, or pick its colour below. Tap several spots along it if the first tap misses; lettering and filled areas in the same colour are left out.'
-          : 'Missing some? Tap a walkway that was missed to add its colour, or choose More. Picked up something else? Undo, or choose Less.'}
+        {!detect.colours.length
+          ? 'Everything drawn in that colour is traced. Zoom in for thin ones. Not needed for your position, only for planned routes.'
+          : 'Tap another path to add its colour. Tap a colour below to take it out again.'}
       </Text>
-      {swatches.length > 0 && (
+      {detect.colours.length > 0 && (
+        <View style={[s.row, { marginTop: 8, flexWrap: 'wrap' }]}>
+          {detect.colours.map((c, i) => (
+            <Pressable key={i} accessibilityLabel={`Take out colour ${i + 1}`} onPress={() => void findPaths({ ...detect, tolerance: undefined, colours: detect.colours.filter((_, j) => j !== i), seeds: detect.seeds.filter((_, j) => j !== i) })}
+              style={[s.picked, { backgroundColor: rgb(c), borderColor: routeColours[i] ?? colors.path }]}>
+              <Text style={[s.pickedText, { color: c[0] + 2 * c[1] + c[2] > 520 ? colors.ink : '#fff' }]}>✕</Text>
+            </Pressable>
+          ))}
+          {seeking && <ActivityIndicator color={colors.accent} />}
+        </View>
+      )}
+      {!detect.colours.length && swatches.length > 0 && (
         <View style={[s.row, { marginTop: 8, flexWrap: 'wrap' }]}>
           {swatches.map((c, i) => (
-            <Pressable key={i} accessibilityLabel={`Use colour ${i + 1}`} disabled={!!busy}
-              onPress={() => runDetect([...detect.colours, c], [...detect.seeds, null])}
-              style={[s.swatch, { backgroundColor: `rgb(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])})` }]} />
+            <Pressable key={i} accessibilityLabel={`Use colour ${i + 1}`} onPress={() => void findPaths({ colours: [c], seeds: [null], dashed: detect.dashed })} style={[s.swatch, { backgroundColor: rgb(c) }]} />
           ))}
         </View>
       )}
       <View style={[s.grow, { marginTop: 8 }]}>
-        <Button label="Less" style={s.wide} disabled={!detect.tolerance || !!busy}
-          onPress={() => runDetect(detect.colours, detect.seeds, detect.tolerance! * 0.8)} />
-        <Button label="More" style={s.wide} disabled={!detect.tolerance || !!busy}
-          onPress={() => runDetect(detect.colours, detect.seeds, detect.tolerance! * 1.25)} />
-        <Button label={dashed ? 'Dashed line ✓' : 'Dashed line'} style={s.wide} disabled={!!busy}
-          onPress={() => { setDashed(!dashed); if (detect.colours.length) void runDetect(detect.colours, detect.seeds, detect.tolerance, !dashed); }} />
-        <Button label="Undo" style={s.wide} disabled={!detect.colours.length || !!busy}
-          onPress={() => {
-            // Takes back the last tap; taking back the first leaves a clean picture.
-            if (detect.colours.length > 1) return void runDetect(detect.colours.slice(0, -1), detect.seeds.slice(0, -1));
-            edit((m) => ({ ...m, nodes: [], edges: [], routes: [] }));
-            setDetect({ colours: [], seeds: [] });
-          }} />
-        <Button label="Done" kind="primary" style={s.wide}
-          onPress={() => {
-            setDetect(null);
-          }} />
+        {detect.colours.length > 0 && <Button label="Less" style={s.wide} disabled={!detect.tolerance} onPress={() => void findPaths({ ...detect, tolerance: detect.tolerance! * 0.8 })} />}
+        {detect.colours.length > 0 && <Button label="More" style={s.wide} disabled={!detect.tolerance} onPress={() => void findPaths({ ...detect, tolerance: detect.tolerance! * 1.25 })} />}
+        <Button label={detect.dashed ? 'Dashed line ✓' : 'Dashed line'} style={s.wide} onPress={() => { if (detect.colours.length) void findPaths({ ...detect, dashed: !detect.dashed }); else setDetect({ ...detect, dashed: !detect.dashed }); }} />
+        <Button label={detect.colours.length ? 'Edit by hand' : 'Draw by hand'} style={s.wide} onPress={() => { search.current++; setSeeking(false); setDetect(null); }} />
       </View>
     </>
   ) : (
@@ -1198,11 +1249,10 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
           : 'Only needed for planned routes: your position shows without them. '}
         To draw, tap along a walkway. Tap a point to carry on from it or to join two paths; tap a line to add a junction.
       </Text>
-      <Button label="Detect from picture" kind="primary" style={{ marginTop: 8 }}
+      <Button label="Pick path colours" kind="primary" style={{ marginTop: 8 }}
         onPress={() => {
-          const go = () => void startDetect();
-          if (map.edges.length) confirm('Replace the current paths?', 'Detection redraws the whole path network from the picture.', 'Replace', go);
-          else go();
+          if (map.edges.length) confirm('Replace the current paths?', 'Picking a colour draws the whole path network anew from the picture.', 'Replace', startPicking);
+          else startPicking();
         }} />
       <View style={[s.grow, { marginTop: 8 }]}>
         <Button label="Finish line" disabled={!selected} style={s.wide} onPress={() => setSelected(null)} />
@@ -1290,11 +1340,11 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
           )}
         </View>
         )}
-        {onNext && !candidate && !tool && !detect && !averaging && (
+        {onNext && !candidate && !tool && !averaging && (
           <View style={s.foot}>
             {job === 'place'
               ? <Button label={savedRef ? 'Continue' : 'Skip: leave it unplaced'} kind={savedRef ? 'primary' : 'plain'} disabled={!!busy} style={{ flex: 1 }} onPress={onNext} />
-              : <Button label={map.edges.length ? 'Continue' : 'Skip: no paths needed'} kind="primary" disabled={!!busy} style={{ flex: 1 }} onPress={onNext} />}
+              : <Button label={map.edges.length ? 'Continue' : 'Skip: no paths needed'} kind="primary" disabled={!!busy || seeking} style={{ flex: 1 }} onPress={onNext} />}
           </View>
         )}
       </View>
@@ -1337,6 +1387,8 @@ const s = StyleSheet.create({
     flex: 1, minWidth: 0, minHeight: 44, borderWidth: 1, borderColor: colors.line, borderRadius: 10, paddingHorizontal: 12,
     fontSize: 15, color: colors.ink,
   },
+  picked: { width: 44, height: 40, borderRadius: 8, borderWidth: 3, alignItems: 'center', justifyContent: 'center' },
+  pickedText: { fontSize: 15, fontWeight: '700' },
   swatch: { width: 40, height: 40, borderRadius: 8, borderWidth: 2, borderColor: colors.line },
   result: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.line },
   chip: { paddingHorizontal: 12, minHeight: 36, justifyContent: 'center', borderRadius: 18, backgroundColor: colors.bg, borderWidth: 1, borderColor: colors.line },

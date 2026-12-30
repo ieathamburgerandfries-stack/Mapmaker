@@ -18,6 +18,9 @@ export type PathEdge = {
   route?: number;
 };
 
+/** A pixel p of the straightened photo (`w` wide) is at (p - (x, y)) * k. */
+export type From = { x: number; y: number; k: number; w: number };
+
 export type MapKind = 'outdoor' | 'floorplan';
 
 export type MapDoc = {
@@ -77,9 +80,15 @@ export type MapDoc = {
   /** Where "You are here" pointed on the plan, in picture pixels. */
   here?: Px;
   /** Corners of the board on the photo, if placed by hand. */
-  corners?: { quad: Px[]; openBottom?: boolean };
-  /** Its final picture is still being drawn. */
+  corners?: { quad: Px[]; openBottom?: boolean; aspect?: number };
+  /** A board of its own shape: keep what is around it. */
+  whole?: boolean;
+  /** Its final picture is still being drawn. `image` is the straightened photo until then. */
   due?: boolean;
+  /** The final picture, drawn but not yet put in place: the user is working on the other one. */
+  next?: { image: string; width: number; height: number; plain: string; legend?: { image: string; width: number; height: number }; from: From; walls?: Px[]; here?: Px };
+  /** How `image` lies on the straightened photo. */
+  from?: From;
   createdAt: number;
   /** Last change, so that a backup never replaces newer work. Missing on maps made before backups existed. */
   changedAt?: number;

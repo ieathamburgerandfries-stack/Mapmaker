@@ -5,18 +5,19 @@ Last updated 30 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (160 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (165 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
-- **Making a map**: six numbered steps, any of which can be redone from a dropdown, ending in a Finish screen. Using a map is separate.
-  Outdoor or Indoor is asked first. Outdoor slides the drawn roads over real ones; Indoor finds walls and fits the plan to
-  its building. Paths are optional. Many pictures can be added at once. See "Making a map in steps" below.
+- **Making a map**: six numbered steps, any of which can be redone from a dropdown: Picture, Straighten, Place, Whiten, Paths, Name and finish.
+  The final picture is drawn while the map is being placed. Outdoor or Indoor is asked first. Outdoor uses the drawn roads or the park's outline; Indoor finds walls
+  and fits the plan to its building. Paths are optional. Many pictures can be added at once. Using a map is separate.
 - **Pictures**: one photo, with a warning if a reflection hides part of it; published NParks maps recognised and straightened by themselves, floor plans too, other signs by the board's corners (placed under a magnifying glass,
   with slow movement geared down; the bottom may be cut off), reflections out and paper to pure white from one photo or several,
   everything around the plan to white, joining overlapping photos.
 - **PDF** out and back in.
 - **Placing**: "You are here" finder, pins, north + scale + one pin, automatic alignment
   (OpenStreetMap or NParks), building fit by location or name, cross-check against real paths.
+- **Placing by the park's outline** when a sign shows few roads.
 - **Placing by roads, with no pin**, and **stations with several floors**: see the two sections below.
 - **Levels of detail**: maps of one place find each other. See "Maps inside maps" below.
 - **Zooming**: two fingers (buttons only in a browser).
@@ -27,10 +28,8 @@ Stays an **Expo Go** build for now; function comes before publication. Expo Go o
 (58.0.9) matches this project's SDK 58, so it can be opened on an iPhone today.
 
 First used on an iPhone on 28 Dec 2026, in the version before the numbered steps. Not done yet: Apple's iOS Simulator (needs Xcode on the
-Mac; it is not installed). The Overpass server (roads, footpaths, building near me) has not been seen to work:
-a hand-made query from a browser was refused (406). The app now names itself in its requests, which that
-service asks for; check *Line up with real roads* early on the phone, since
-road placement depends on it (all road tests used saved OpenStreetMap data). Tried live: building search by name (Nominatim) and both NParks files.
+Mac; it is not installed). The Overpass servers (roads, parks,
+footpaths) answered hand-made queries on 30 Dec 2026, though often only at the second or third try, so placing may need *Try again*. Tried live: building search by name (Nominatim) and both NParks files.
 
 ## Materials needed (to collect)
 
@@ -238,6 +237,37 @@ Next:
 - Trails, park connectors and water as well as roads, for signs like MacRitchie.
 - The last 65 m in the corner of a hand-drawn sign.
 
+## Placing a park sign by its outline
+
+Built 30 Dec 2026 (`src/lib/parks.ts`), for signs that show hardly any roads. Flat printed green areas are outlined (leaves and grass are never flat) and laid on the
+real parks within 2.5 km: every turn is tried, then size and slant are fitted. Whatever roads the sign has then settle the placement, while the park's edge keeps its say.
+
+| Sign | Roads alone | Outline, with roads |
+| --- | --- | --- |
+| Bishan-Ang Mo Kio Park, irregular board, no roads | nothing | both halves of the park, 95% overlap, by itself |
+| Kallang Park Connector, badly faded | nothing | two parks and the roads by them, by itself |
+| Ang Mo Kio Avenue 5 (four photos) | found | found |
+
+Each of 14 pictures was also tried at five places, four of them wrong: no wrong place was ever called certain. On the Bishan board the outline fits to about 6 m. The real
+footpaths, which were not used, lie on the drawn ones in River Plains and drift by 10 to 20 pixels towards the far end of Pond Gardens, where OpenStreetMap's park stops short of the drawn one.
+
+Limits:
+- A single small or oval park proves nothing: the app then asks "Is it ...?".
+- Green that is not a park on OpenStreetMap (school fields, verges) does not count.
+- Outline data (c) OpenStreetMap contributors.
+- On signs of more than 4.5 km across, roads have no say: streets lie so close together that anything fits.
+
+## The eyedropper, and why finding paths froze the app
+
+Finding paths ran on the screen's own thread, in the engine that may not turn JavaScript into machine code: 5 to 66 s without an answer, simulated on a computer. It now runs in the
+browser engine with a quicker thinning step: 0.4 to 0.6 s, with the screen free. A tap takes what runs on beyond the finger as a band, so not the letters printed on a path.
+Known: a colour that a title or a building shares with a path is traced there too; *Edit by hand* removes it.
+
+**Sharpness.** The step where a map was checked, and placing it, showed a small preview of about 1500 pixels, and the lines on top were drawn small and enlarged. The Whiten step now shows
+the final picture and says how many pixels it has and which engine made it; lines are redrawn at every zoom. If it says "slower engine", the picture was limited to 12.5 megapixels.
+
+Still weak on the new photos: a strong band of reflection on the Ang Mo Kio Avenue 5 sign hides part of a road without a warning, and grey buildings on the faded sign come out blotchy.
+
 ## Roads from a pin
 
 Built 28 Dec 2026 (`junctions.ts`). From one rough pin, usually "You are here", the app fetches the real roads, tries every
@@ -344,7 +374,7 @@ Next:
 
 ## Heavy work in the browser engine
 
-Built 29 Dec 2026 (`src/engine`), after feedback that step 4 lagged and maps came out coarser than their photos. Expo Go may not turn JavaScript into machine code; the browser
+Built 29 Dec 2026 (`src/engine`), after feedback that placing lagged and maps came out coarser than their photos. Expo Go may not turn JavaScript into machine code; the browser
 engine in every phone may. So the same code runs in a hidden web page, in a process of its own. The app is free meanwhile, and there is time and memory for full resolution.
 
 Seconds on this computer. A phone may be faster or slower, by up to a factor of two or so. Energy: assuming 3 W for one core at full speed, and a battery of about 50 kJ.
@@ -364,7 +394,7 @@ So it does not need a computer. A server would add an upload of 10-25 MB per pho
 If the page does not start within 8 s, or dies, the app's own engine takes over, at up to 12.5 megapixels. Tested with a stand-in for the web view: working, killed halfway, and never starting.
 Not tested in a real one on a phone.
 
-**Moving the map** now follows the fingers on the phone's drawing thread (Reanimated and Gesture Handler, both in Expo Go). In step 4 a tap counts at once, since it no longer waits for a
+**Moving the map** now follows the fingers on the phone's drawing thread (Reanimated and Gesture Handler, both in Expo Go). When placing, a tap counts at once, since it no longer waits for a
 second one, and the compass redraws the screen at most once a second.
 
 ### Joining photos

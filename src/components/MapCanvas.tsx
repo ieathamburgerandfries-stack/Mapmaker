@@ -73,7 +73,8 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
   ref,
 ) {
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
-  const [zoom, setZoom] = useState(1);
+  /** Where the map came to rest: what is drawn over it is drawn anew for that. */
+  const [rest, setRest] = useState<Place>({ s: 1, x: 0, y: 0 });
 
   // The picture is laid out once, to fit the view as first measured. Later size
   // changes (the bottom panel growing, the keyboard opening) must not reset the
@@ -91,7 +92,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
   useEffect(() => { geom.value = g; }, [g, geom]);
 
   const api = useMemo(() => {
-    const go = (p: Place, glide = false) => { here.current = p; at.value = glide ? withTiming(p, { duration: 180 }) : p; setZoom(p.s); };
+    const go = (p: Place, glide = false) => { here.current = p; at.value = glide ? withTiming(p, { duration: 180 }) : p; setRest(p); };
     return {
       go,
       zoomBy: (g: Geom, factor: number) => go(about(g, here.current.s * factor, toLocal(g, here.current, g.bw / 2, g.bh / 2), g.bw / 2, g.bh / 2)),
@@ -114,7 +115,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
 
   const slack = edges ? 40 : 0;
   const gesture = useMemo(() => {
-    const settled = (p: Place) => { here.current = p; setZoom(p.s); };
+    const settled = (p: Place) => { here.current = p; setRest(p); };
     const tapped = (vx: number, vy: number, p: Place, g: Geom) => {
       const l = toLocal(g, p, vx, vy), W = g.w / g.fit, H = g.h / g.fit, off = slack / (g.fit * p.s), x = l.x / g.fit, y = l.y / g.fit;
       if (x < -off || y < -off || x > W + off || y > H + off) return;
@@ -140,6 +141,13 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
   }, [at, geom, slack]);
 
   const moved = useAnimatedStyle(() => ({ transform: [{ translateX: at.value.x }, { translateY: at.value.y }, { scale: at.value.s }] }));
+  // The overlay is as large as the view (and a bit), not as the zoomed map, so that its lines are sharp at any zoom. While
+  // fingers move the map it is moved along, as it is.
+  const mx = Math.round(g.bw * 0.3), my = Math.round(g.bh * 0.3), S = rest.s * g.fit, left = rest.x + (g.w / 2) * (1 - rest.s), top = rest.y + (g.h / 2) * (1 - rest.s);
+  const along = useAnimatedStyle(() => {
+    const p = at.value, r = p.s / rest.s, cx = g.bw / 2, cy = g.bh / 2;
+    return { transform: [{ translateX: p.x + (g.w / 2) * (1 - p.s) - r * left - cx + r * cx }, { translateY: p.y + (g.h / 2) * (1 - p.s) - r * top - cy + r * cy }, { scale: r }] };
+  }, [rest, g, left, top]);
   const onLayout = (e: LayoutChangeEvent) => {
     const { width: w, height: h } = e.nativeEvent.layout;
     setBox((b) => (b && b.w === w && b.h === h ? b : { w, h }));
@@ -158,8 +166,12 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
             {/* Laid out at its full size and scaled down to fit: phones keep only as many pixels as a
                 picture's layout asks for, so one laid out small would be a blur when zoomed into. */}
             {picture}
-            <Svg style={StyleSheet.absoluteFill} width={g.w} height={g.h} viewBox={`0 0 ${width} ${height}`}>
-              {children?.(1 / (fit * zoom))}
+          </Animated.View>
+        )}
+        {first && children && (
+          <Animated.View style={[{ position: 'absolute', left: -mx, top: -my, width: g.bw + 2 * mx, height: g.bh + 2 * my, pointerEvents: 'none' }, along]}>
+            <Svg width={g.bw + 2 * mx} height={g.bh + 2 * my} viewBox={`${(-mx - left) / S} ${(-my - top) / S} ${(g.bw + 2 * mx) / S} ${(g.bh + 2 * my) / S}`}>
+              {children(1 / S)}
             </Svg>
           </Animated.View>
         )}

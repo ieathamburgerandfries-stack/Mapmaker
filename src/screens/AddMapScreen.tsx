@@ -6,7 +6,7 @@ import { restoreFromFile } from '../keep';
 import { nextName, parseFloor } from '../lib/library';
 import type { MapDoc, MapKind } from '../lib/types';
 import { getPictures, Shot } from '../pick';
-import { CLEAN, PICTURE, StepBar } from '../steps';
+import { STRAIGHTEN, PICTURE, StepBar } from '../steps';
 import { addMap, current, importImage, newId } from '../store';
 import { Button, colors, notify } from '../ui';
 
@@ -54,7 +54,7 @@ export function AddMapScreen(props: {
           id, name: nextName(current().maps, kind === 'floorplan' ? 'Floor plan' : 'Park map'), kind, folder: props.folder, image, width, height, takenAt: a.takenAt,
           floor: kind === 'floorplan' && a.fileName ? parseFloor(a.fileName.replace(/\.\w+$/, '')) ?? undefined : undefined,
           source: { image, width, height, lens: a.lens },
-          controlPoints: [], nodes: [], edges: [], making: CLEAN, batch, createdAt: now - i,
+          controlPoints: [], nodes: [], edges: [], making: STRAIGHTEN, batch, createdAt: now - i,
         });
         first ||= id;
       }

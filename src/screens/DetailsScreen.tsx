@@ -5,15 +5,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { autoFile, floorTitle, isGround, nextFloor, outline, parseFloor, pathTo, sameBuilding } from '../lib/library';
 import { onParkConnector } from '../lib/pcn';
 import type { MapDoc } from '../lib/types';
-import { DETAILS, reached, StepBar } from '../steps';
+import { FINISH, reached, StepBar } from '../steps';
 import { addFolder, imageUri, updateMap, useMaps } from '../store';
-import { jobOf } from '../work';
 import { Button, colors } from '../ui';
 
 const FLOORS = ['B3', 'B2', 'B1', '1', '2', '3', '4', '5', '6'];
 
 /**
- * Step 3: what it is called and where it is kept. A floor plan needs only its building and floor: the name and folder
+ * Step 6, first half: what it is called and where it is kept. A floor plan needs only its building and floor: the name and folder
  * follow from those. A sign on the Park Connector Network goes into the PCN folder. Either can be set by hand instead.
  */
 export function DetailsScreen({ map, onStep, onNext, onExit }: { map: MapDoc; onStep: (n: number) => void; onNext: () => void; onExit: () => void }) {
@@ -60,9 +59,9 @@ export function DetailsScreen({ map, onStep, onNext, onExit }: { map: MapDoc; on
 
   return (
     <KeyboardAvoidingView style={s.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <StepBar step={DETAILS} reached={reached(map)} onStep={(n) => { commit(); onStep(n); }} onExit={() => { commit(); onExit(); }} title={map.name} />
+      <StepBar step={FINISH} reached={reached(map)} onStep={(n) => { commit(); onStep(n); }} onExit={() => { commit(); onExit(); }} title={map.name} />
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24 }} keyboardShouldPersistTaps="handled">
-        <Image source={{ uri: (map.due && jobOf(map.id)?.uri) || imageUri(map) }} style={s.preview} resizeMode="contain" />
+        <Image source={{ uri: imageUri(map) }} style={s.preview} resizeMode="contain" />
         {indoor && (
           <>
             <Text style={s.label}>Building</Text>
@@ -112,7 +111,7 @@ export function DetailsScreen({ map, onStep, onNext, onExit }: { map: MapDoc; on
         {plan && <Text style={s.meta}>{plan}</Text>}
       </ScrollView>
       <View style={[s.foot, { paddingBottom: insets.bottom + 12 }]}>
-        <Button label="Continue" kind="primary" disabled={!byHand && !indoor && !map.name.trim()} onPress={() => { commit(); onNext(); }} />
+        <Button label={map.making ? 'Finish' : 'Save'} kind="primary" disabled={!byHand && !indoor && !map.name.trim()} onPress={() => { commit(); onNext(); }} />
       </View>
     </KeyboardAvoidingView>
   );

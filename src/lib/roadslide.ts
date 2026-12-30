@@ -1,4 +1,4 @@
-import { fitGeoRef, GeoRef, withTies } from './georef';
+import { geoToPx, fitGeoRef, GeoRef, withTies } from './georef';
 import { applyH, H, homography, isConvexQuad } from './homography';
 import type { Raster } from './raster';
 import type { ControlPoint, LatLng, Px } from './types';
@@ -8,7 +8,7 @@ import type { ControlPoint, LatLng, Px } from './types';
  * turn and size, with the phone's own spot anywhere on the sign. A sign leaves many streets out, so "is every real street
  * drawn here?" is the wrong question; "is there a real street under every drawn one, running the same way?" is the right one.
  */
-export type Stroke = { x: number; y: number; /** Which way it runs, 0..pi. */ a: number };
+export type Stroke = { x: number; y: number; /** Which way it runs, 0..pi. */ a: number; /** Not a road but the edge of a park, to be laid on the real edge. */ e?: true };
 
 /**
  * Spots along the drawn roads, evenly spread, with the way the road runs there: any band darker than what lies on both sides
@@ -200,9 +200,9 @@ export type Laid = { /** Pins all over the sign, for a placement that bends with
  * From a guess to the exact placement: first the sign is let tilt, as a photo taken at an angle does; then each part of it
  * is let shift a little by itself, since signs are drawings and not surveys.
  */
-export async function layDown(r: { w: number; h: number }, strokes: Stroke[], phone: LatLng, lines: LatLng[][], g: Guess, scale: number, pause: () => Promise<void> = async () => {}): Promise<Laid> {
-  const { w, h } = r, side = Math.max(w, h), kx = 111320 * Math.cos((phone.lat * Math.PI) / 180), roads = lines.map((l) => l.map((q) => ({ x: (q.lng - phone.lng) * kx, y: -(q.lat - phone.lat) * 111320 })));
-  const cell = (side / 500) * g.m, reach = 0.65 * Math.hypot(w, h) * g.m, middle = applyH(asH(g), { x: w / 2, y: h / 2 }), known = 0.9 * Math.max(1, ...roads.map((l) => Math.hypot(l[0].x, l[0].y))), nets = [1, 2, 4, 7, 11].map((R) => netOf(roads, reach, cell, R, known, middle));
+export async function layDown(r: { w: number; h: number }, strokes: Stroke[], phone: LatLng, lines: LatLng[][], g: Guess, scale: number, pause: () => Promise<void> = async () => {}, edges: LatLng[][] = []): Promise<Laid> {
+  const { w, h } = r, side = Math.max(w, h), kx = 111320 * Math.cos((phone.lat * Math.PI) / 180), roads = lines.map((l) => l.map((q) => ({ x: (q.lng - phone.lng) * kx, y: -(q.lat - phone.lat) * 111320 }))), rims = edges.map((l) => l.map((q) => ({ x: (q.lng - phone.lng) * kx, y: -(q.lat - phone.lat) * 111320 })));
+  const cell = (side / 500) * g.m, reach = 0.65 * Math.hypot(w, h) * g.m, middle = applyH(asH(g), { x: w / 2, y: h / 2 }), known = 0.9 * Math.max(1, ...roads.map((l) => Math.hypot(l[0].x, l[0].y))), nets = [1, 2, 4, 7, 11].map((R) => netOf(roads, reach, cell, R, known, middle)), rimNets = rims.length ? [1, 2, 4, 7, 11].map((R) => netOf(rims, reach, cell, R, known, middle)) : nets;
   // Moves as corners of the picture on the ground: eight numbers, all metres.
   const box = [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }], base = asH(g), corners = box.map((p) => applyH(base, p));
   const hits = (H_: H, list: Stroke[], dx = 0, dy = 0, only?: number) => {
@@ -215,8 +215,8 @@ export async function layDown(r: { w: number; h: number }, strokes: Stroke[], ph
       // Which way the stroke runs once it is on the ground.
       const C = Math.cos(p.a), S = Math.sin(p.a), k = g_ * C + h_ * S;
       let t = Math.atan2(d * C + e * S - y * k, a * C + b * S - x * k); if (t < 0) t += Math.PI;
-      const bit = 1 << wayOf(t % Math.PI), at = v * size + u;
-      if (only !== undefined) { if (nets[only].m[at] & bit) z++; } else for (let j = 0; j < nets.length; j++) if (nets[j].m[at] & bit) { z += nets.length - j; break; }
+      const bit = 1 << wayOf(t % Math.PI), at = v * size + u, on = p.e ? rimNets : nets;
+      if (only !== undefined) { if (on[only].m[at] & bit) z++; } else for (let j = 0; j < on.length; j++) if (on[j].m[at] & bit) { z += on.length - j; break; }
     }
     return z / list.length;
   };
@@ -272,7 +272,7 @@ export async function layDown(r: { w: number; h: number }, strokes: Stroke[], ph
       break;
     }
   }
-  const share = hits(H_, strokes, 0, 0, 2), pins: ControlPoint[] = wish(H_, 0.015 * side * g.m).map((v, i) => ({ id: `road${i}`, px: { x: v.from.x * scale, y: v.from.y * scale }, geo: { lat: phone.lat - v.to.y / 111320, lng: phone.lng + v.to.x / kx } }));
+  const share = hits(H_, edges.length ? strokes.filter((p) => !p.e) : strokes, 0, 0, 2), pins: ControlPoint[] = wish(H_, 0.015 * side * g.m).map((v, i) => ({ id: `road${i}`, px: { x: v.from.x * scale, y: v.from.y * scale }, geo: { lat: phone.lat - v.to.y / 111320, lng: phone.lng + v.to.x / kx } }));
   return { pins, share };
 }
 
@@ -296,4 +296,31 @@ export async function placeByStreets(r: Raster, scale: number, lines: LatLng[][]
   if (laid.some((o) => o.share > best.share - 0.06 && apart(o) > 0.15 * across)) return null;
   const reach = 0.15 * side * scale, noise = 0.003 * side * scale, ref = best.pins.length >= 6 ? withTies(best.pins, reach, noise) : fitGeoRef(best.pins);
   return ref && { ref, pins: best.pins, reach, noise, match: best.share };
+}
+
+/**
+ * A placement from elsewhere (a park's outline), settled by whatever roads the sign shows: null where those say nothing.
+ * The edge of the park keeps its say, so that a few roads cannot pull the sign off it. `drawn`, `rings`: the green areas as
+ * drawn, in raster pixels, and the real parks they were found to be.
+ */
+export async function roadsUnder(r: Raster, strokes: Stroke[], scale: number, lines: LatLng[][], phone: LatLng, by: GeoRef, drawn: Px[][], rings: LatLng[][], pause: () => Promise<void> = async () => {}): Promise<OnStreets | null> {
+  if (strokes.length < 60 || !lines.length) return null;
+  const o = geoToPx(by, phone), n = geoToPx(by, { lat: phone.lat + 0.001, lng: phone.lng }), side = Math.max(r.w, r.h), rim: Stroke[] = [];
+  drawn.forEach((d, i) => {
+    const real = rings[i].map((q) => { const p = geoToPx(by, q); return { x: p.x / scale, y: p.y / scale }; });
+    for (let k = 0; k < d.length; k++) {
+      const a = d[k], b = d[(k + 1) % d.length], x = (a.x + b.x) / 2, y = (a.y + b.y) / 2;
+      // Where the sign ends, a park is cut off: no edge of it runs there.
+      const near = real.some((p, j) => { const q = real[(j + 1) % real.length], dx = q.x - p.x, dy = q.y - p.y, t = Math.max(0, Math.min(1, ((x - p.x) * dx + (y - p.y) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(p.x + t * dx - x, p.y + t * dy - y) < 0.03 * side; });
+      if (near) { const t = Math.atan2(b.y - a.y, b.x - a.x); rim.push({ x, y, a: ((t % Math.PI) + Math.PI) % Math.PI, e: true }); }
+    }
+  });
+  // Evenly mixed: the first tries go by part of them only.
+  const every = Math.max(1, strokes.length / Math.max(1, rim.length)), all: Stroke[] = [];
+  let used = 0;
+  strokes.forEach((p, i) => { all.push(p); while (used < rim.length && used * every <= i) all.push(rim[used++]); });
+  const l = await layDown(r, all, phone, lines, { x: o.x / scale, y: o.y / scale, m: 111.32 / (Math.hypot(n.x - o.x, n.y - o.y) / scale), turn: Math.atan2(n.x - o.x, o.y - n.y), z: 0, share: 0 }, scale, pause, rings);
+  if (l.pins.length < 6) return null;
+  const reach = 0.15 * side * scale, noise = 0.003 * side * scale, ref = withTies(l.pins, reach, noise);
+  return ref && { ref, pins: l.pins, reach, noise, match: l.share };
 }

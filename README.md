@@ -22,7 +22,7 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Angled photos | Floor plans are straightened by themselves, from their own right angles. Park signs have none, so for those drag four handles onto the board's corners; a magnifying glass shows the spot under your finger. If the bottom is cut off, the top and two sides are enough. |
 | Overview and detail | Maps of the same place find each other. The overview outlines the detailed one; *Closer* and *Wider* switch between them, keeping your position and destination. |
 | One photo is enough | For the park maps NParks publishes, the sign itself is recognised on the photo: it is then straightened, cut out, coloured and named without a tap. |
-| Glare and reflections | Cleaning starts by itself and goes on while you fill in the name. It finds the walls and lines first and protects them, then takes reflections out of a single photo: they add light but leave the ink's colour, so the print can be told from them. If a reflection still covers part of the board, the app says so and takes another photo from one step to the side: reflections move and the print does not. |
+| Glare and reflections | Cleaning goes on by itself while you place the map. It finds the walls and lines first and protects them, then takes reflections out of a single photo: they add light but leave the ink's colour, so the print can be told from them. If a reflection still covers part of the board, the app says so and takes another photo from one step to the side: reflections move and the print does not. |
 | Everything around the plan | Turned to plain white. Tap a part to change what it is: map, legend or left out. |
 | Legend | Found and set apart: shown under the map, where it can be hidden, and under the map in the PDF. |
 | Sharp photos | The finished map is drawn from the original photo, up to 24 megapixels (6000 px on its long side), and goes into the PDF pixel for pixel. |
@@ -35,8 +35,10 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Live position and facing direction | **Calibrate** ties the picture to the world: by pins, by the map's own north arrow + scale bar + one pin, or automatically against real path data. |
 | Signs place themselves by their roads | From the photo's location or the phone's, the drawn roads are slid, turned and scaled over the real ones, then tilted and bent to fit. No pin needed. It takes a sign with a good many streets on it; if nothing fits beyond doubt, the app says so and asks for a pin. |
 | Several floors, stations | Box each floor on the sheet and tap a lift they share. Place one floor by two named exits and the others follow. |
+| Signs without roads: by the park's outline | The green areas on the sign are laid on the outlines of the real parks around, and whatever roads it shows settle the rest. If two parks look alike it asks which one, instead of guessing. |
+| Irregular boards | A board that is not a rectangle is cut out of the trees and buildings behind it. |
 | "You are here" | The photo's location (from its EXIF tag, or the phone's position when taken in-app) can be dropped on the marker as a pin in one tap. *Find "You are here"* looks for the red label and its pointer. |
-| Walkway detection | **Paths → Detect from picture**: tap a walkway, roughly. Thin coloured trails are followed by how they differ from the ground on both sides, so shade and print changes along the way do not break them. Swatches of the picture's main colours work too. |
+| Paths by eyedropper | Tap a path, roughly: everything in its colour is traced, in under a second and without holding up the screen. It takes the path, not the name printed on it. Thin coloured trails are followed by how they differ from the ground on both sides, so shade and print changes do not break them. Swatches of the picture's main colours work too. |
 | Colour-coded routes | Pick several colours; each stretch remembers which colour it was drawn in. |
 | Maps partly covered (moss, stickers, wear) | Detected paths that stop dead are joined to the path they most plausibly continued into (dashed lines). |
 | Floor plans | Placed by themselves: the plan's shape is turned, sized and slid over every building around the phone until it fits, and the outer walls are laid on that building's outline: in Singapore the one on OneMap, elsewhere OpenStreetMap's. On the ground floor the walls can then be stretched to meet it. Both have only the outline at the ground, so other floors follow by a lift or stair they share. GPS that lands just outside the plan is pulled back inside it; *I'm here* places you by hand. |
@@ -119,20 +121,21 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
 ## Using it
 
 1. **Picture.** *+ Add a map*, then *Outdoor* or *Indoor*, then one or many pictures.
-2. **Clean up.** Starts by itself. Look at the result and tap *Use this*, or put it right: *Place the corners*, tap a part, or
-   *Several floors here*. *Background is matte* skips the search for reflections.
-3. **Name and folder.** For a building, its name and the floor; the rest is filled in. *Choose myself* to override.
-4. **Place it on the world.**
-   - Outdoors: it places itself by its roads, from where the photo was taken or where you are now. Check that the purple lines lie
-     on the drawn roads, then *Use this*. If nothing fits, "You are here" or a spot you tap makes the first pin.
+2. **Straighten.** Starts by itself; a few seconds. If it is not straight, *Place the corners*. *More* adds photos from the side or close up.
+   *Several floors here* splits an indoor sheet.
+3. **Place it on the world.** The final picture is drawn meanwhile.
+   - Outdoors: it places itself by its roads or its park's outline, from where the photo was taken or where you are now. Check that the purple lines lie
+     on the drawn roads or round the printed park, then *Use this*. *Another* shows the next best. If nothing fits, "You are here" or a spot you tap makes the first pin.
      If the photo was at an angle and no match is found, *Straighten by the roads*.
    - By hand: two or more pins, far apart. Stand on each spot or paste its coordinates
      (long-press the spot in a maps app to copy them).
    - Indoors: it places itself by its shape, from where the photo was taken or where you are now. Check that the purple line and the
      blue dot are right, then *Use this*; *Another* shows the next best. If nothing nearby fits, it asks for the building's name.
      Other floors follow the one that is placed.
-5. **Paths** (optional). Only needed for routes. Tap a walkway; *Undo*, *More* and *Less* adjust. Skip it for floor plans.
-6. **Finish.** Says what the map can do, and what is still missing.
+4. **Whiten.** Shows the final picture, its size in pixels and how long the work took. *Legend and other parts* changes what belongs to the map;
+   *Background is matte* skips the search for reflections.
+5. **Paths** (optional). Only needed for routes. Tap a path to pick its colour, tap more to add more; *Less* and *More* adjust. Skip it for floor plans.
+6. **Name and finish.** Name and folder are filled in where they can be; *Choose myself* to override. Then it says what the map can do, and what is still missing.
 
 Then **open the map.** Your dot and facing cone appear on the picture. Tap a destination and press
    *Route here* for a route.
@@ -160,7 +163,7 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
   computer, from photo to finished 24-megapixel map. If that page does not start, the app's own engine does it, slower and up to 12.5 megapixels. *Clean up*, *More* says how long each step took and where.
   After changing anything under `src/lib` or `src/engine`, `npm run engine` remakes the page (`npm start` and `npm run share` do so themselves, and a test checks it).
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (160 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (165 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
@@ -179,6 +182,9 @@ src/lib/                     pure logic, no React (unit-tested)
   join.ts                    several photos made into one, at full sharpness
   junctions.ts               placing a map by its road junctions, from a pin
   roadslide.ts               placing a sign by all its roads, from the GPS position alone
+  parks.ts                   placing a sign by the outline of its green areas, with its roads if it has any
+  cutout.ts                  cutting an irregular board out of what is behind it
+  carry.ts                   moving pins and paths onto a map's new picture
   align.ts                   automatic alignment against OpenStreetMap footpaths
   osm.ts                     reference paths: OpenStreetMap (Overpass), NParks (data.gov.sg); photo location
   filter.ts                  GPS smoothing, facing direction, pin averaging
@@ -206,7 +212,7 @@ src/engine/                  heavy work in the phone's browser engine: the opera
 src/work.ts                  looking at and drawing pictures in the background, one at a time
 src/once.ts                  one system screen (picker, camera, share sheet) at a time
 src/steps.tsx                the numbered steps and their dropdown
-src/screens/                 LibraryScreen (home), MakeScreen (the steps: AddMap, Clean, Floors, Details, Done), CornersScreen (straighten by hand), MapScreen (place, paths, use)
+src/screens/                 LibraryScreen (home), MakeScreen (the steps: AddMap, Straighten, Floors, Map, Whiten, Details, Done), CornersScreen (straighten by hand), MapScreen (place, paths, use)
 src/components/Accuracy.tsx  checking how far off a map is, on the spot (sums in src/lib/checks.ts, kept by src/checks.ts)
 src/hooks/useLocation.ts     smoothed GPS + facing direction
 src/store.ts                 maps saved to AsyncStorage, images to the document directory

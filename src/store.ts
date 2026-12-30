@@ -158,7 +158,7 @@ export function fileAway(id: string): string | undefined {
   return r.into;
 }
 
-const filesOf = (m: MapDoc) => [m.image, m.plain, m.source?.image, m.base?.image, m.legend?.image];
+const filesOf = (m: MapDoc) => [m.image, m.plain, m.source?.image, m.base?.image, m.legend?.image, m.next?.image, m.next?.plain, m.next?.legend?.image];
 /** Deletes a picture file, unless some map still uses it. */
 function dropFile(name: string | undefined) {
   if (!name || Platform.OS === 'web' || name.includes(':')) return;

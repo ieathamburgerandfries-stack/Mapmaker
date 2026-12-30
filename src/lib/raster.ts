@@ -9,6 +9,42 @@ export type RGB = [number, number, number];
 // ---- Colour ----------------------------------------------------------------
 
 /**
+ * The colour of the path under a finger. Of everything drawn within `radius`, it takes what runs on beyond the finger as a
+ * band: names printed along a path are short, and lawns, water and paper are broad. Failing that, whatever stands out.
+ */
+export function pathColour(r: Raster, x: number, y: number, radius: number): RGB {
+  const { w, h, data } = r, side = Math.max(w, h), cx = Math.round(x), cy = Math.round(y), R = Math.round(0.11 * side), D = 2 * R + 1, kinds: { c: number[]; n: number; near: number; from: [number, number][] }[] = [];
+  const x0 = cx - R, y0 = cy - R, inside = (u: number, v: number) => u >= 0 && v >= 0 && u < w && v < h;
+  for (let v = -radius; v <= radius; v++) for (let u = -radius; u <= radius; u++) {
+    const away = Math.hypot(u, v);
+    if (away > radius || !inside(cx + u, cy + v)) continue;
+    const i = ((cy + v) * w + cx + u) * 4, k = kinds.find((q) => Math.abs(q.c[0] / q.n - data[i]) + Math.abs(q.c[1] / q.n - data[i + 1]) + Math.abs(q.c[2] / q.n - data[i + 2]) < 60);
+    if (k) { k.c[0] += data[i]; k.c[1] += data[i + 1]; k.c[2] += data[i + 2]; k.n++; k.near = Math.min(k.near, away); k.from.push([u + R, v + R]); } else kinds.push({ c: [data[i], data[i + 1], data[i + 2]], n: 1, near: away, from: [[u + R, v + R]] });
+  }
+  let best: { c: RGB; v: number } | null = null;
+  for (const k of kinds) {
+    if (k.n < 6) continue;
+    const c = k.c.map((q) => q / k.n) as unknown as RGB, seen = new Uint8Array(D * D), todo: number[] = [];
+    const like = (u: number, v: number) => { if (!inside(x0 + u, y0 + v)) return false; const i = ((y0 + v) * w + x0 + u) * 4; return Math.abs(data[i] - c[0]) + Math.abs(data[i + 1] - c[1]) + Math.abs(data[i + 2] - c[2]) < 75; };
+    for (const [u, v] of k.from) if (like(u, v) && !seen[v * D + u]) { seen[v * D + u] = 1; todo.push(v * D + u); }
+    let far = 0;
+    for (let q = 0; q < todo.length; q++) {
+      const p = todo[q], u = p % D, v = (p - u) / D;
+      far = Math.max(far, Math.hypot(u - R, v - R));
+      for (const [a, b] of [[u + 1, v], [u - 1, v], [u, v + 1], [u, v - 1]]) if (a >= 0 && b >= 0 && a < D && b < D && !seen[b * D + a] && like(a, b)) { seen[b * D + a] = 1; todo.push(b * D + a); }
+    }
+    // Its area over its length: how broad it is.
+    const broad = todo.length / Math.max(1, far) / side;
+    if (far < 0.06 * side || broad > 0.085) continue;
+    // Blue is a river, white mostly the paper showing between letters: only where there is nothing better.
+    const last = c[2] > c[0] + 50 && c[2] > c[1] + 12 || Math.min(...c) > 235 ? 0.35 : 1;
+    const v = last * (1 - (0.6 * k.near) / radius) * Math.min(1, far / (0.1 * side)) * (1 - 5 * Math.max(0, broad - 0.03));
+    if (!best || v > best.v) best = { c: [Math.round(c[0]), Math.round(c[1]), Math.round(c[2])], v };
+  }
+  return best?.c ?? sampleColour(r, x, y, radius);
+}
+
+/**
  * The colour of the line under a tap. A walkway on a map is often only a few pixels wide and a
  * finger is not, so an average would mostly pick up the ground beside it. Instead, look for the
  * pixel within the finger's reach (`radius`) that stands out most as a line: one that differs from
@@ -370,29 +406,29 @@ export function thin(m: Mask): Mask {
   for (let x = 0; x < w; x++) d[x] = d[(h - 1) * w + x] = 0;
   for (let y = 0; y < h; y++) d[y * w] = d[y * w + w - 1] = 0;
   const off = [-w, -w + 1, 1, w + 1, w, w - 1, -1, -w - 1]; // N, NE, E, SE, S, SW, W, NW
-  let changed = true;
-  const kill: number[] = [];
-  while (changed) {
-    changed = false;
-    for (let pass = 0; pass < 2; pass++) {
-      kill.length = 0;
-      for (let y = 1; y < h - 1; y++)
-        for (let x = 1; x < w - 1; x++) {
-          const p = y * w + x;
-          if (!d[p]) continue;
-          let n = 0, t = 0;
-          for (let k = 0; k < 8; k++) {
-            const a = d[p + off[k]], b = d[p + off[(k + 1) & 7]];
-            n += a;
-            if (!a && b) t++;
-          }
-          if (n < 2 || n > 6 || t !== 1) continue;
-          const N = d[p + off[0]], E = d[p + off[2]], S = d[p + off[4]], W = d[p + off[6]];
-          if (pass === 0 ? N * E * S === 0 && E * S * W === 0 : N * E * W === 0 && N * S * W === 0) kill.push(p);
-        }
-      for (const p of kill) d[p] = 0;
-      if (kill.length) changed = true;
+  // A pixel can only go once something next to it has: after the first round, only those are looked at again.
+  const next: number[][] = [[], []];
+  for (let p = 0; p < d.length; p++) if (d[p] && !(d[p - w] && d[p + 1] && d[p + w] && d[p - 1] && d[p - w + 1] && d[p + w + 1] && d[p + w - 1] && d[p - w - 1])) { next[0].push(p); next[1].push(p); }
+  const listed = [new Uint8Array(d.length), new Uint8Array(d.length)], kill: number[] = [];
+  for (let pass = 0, still = 0; still < 2; pass = 1 - pass) {
+    const now = next[pass], marks = listed[pass];
+    next[pass] = []; kill.length = 0;
+    for (const p of now) {
+      marks[p] = 0;
+      if (!d[p]) continue;
+      let n = 0, t = 0;
+      for (let k = 0; k < 8; k++) {
+        const a = d[p + off[k]], b = d[p + off[(k + 1) & 7]];
+        n += a;
+        if (!a && b) t++;
+      }
+      if (n < 2 || n > 6 || t !== 1) continue;
+      const N = d[p + off[0]], E = d[p + off[2]], S = d[p + off[4]], W = d[p + off[6]];
+      if (pass === 0 ? N * E * S === 0 && E * S * W === 0 : N * E * W === 0 && N * S * W === 0) kill.push(p);
     }
+    for (const p of kill) d[p] = 0;
+    for (const p of kill) for (const o of off) if (d[p + o]) for (const i of [0, 1]) if (!listed[i][p + o]) { listed[i][p + o] = 1; next[i].push(p + o); }
+    still = kill.length ? 0 : still + 1;
   }
   return { w, h, data: d };
 }

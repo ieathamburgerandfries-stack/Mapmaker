@@ -7,6 +7,8 @@ millimetre of a board 1 m wide, and 2 on one 2 m wide; the small print on park s
 
 - Wipe the glass or board if it is dirty or wet.
 - Use the best camera and full resolution. The app keeps up to 24 megapixels of the map itself.
+- For the sharpest result, take the photo with the **Camera app** and choose it from the library: that gives all 24 megapixels.
+  *Take a photo* inside Mapmaker gives 12 at most.
 - Turn off the flash. It puts a white spot in the middle of the map.
 - Hold the phone upright (portrait) or sideways to match the map's shape. Do not zoom; step
   closer or further instead.
@@ -21,8 +23,10 @@ millimetre of a board 1 m wide, and 2 on one 2 m wide; the small print on park s
 | **The same again, one step to the side** | Only if a reflection hides print. The app says so after the first look | Same distance, about half a metre left or right, turned to face the map. Reflections shift between pictures; the print does not. One is usually enough. |
 | **Close-ups, or neighbouring parts** | Boards of 2 m and more, very small print, or a map that does not fit in one photo | Any order and distance. Each needs a few lines or names in it; plain paper cannot be matched. Four, one for each quarter, are plenty. |
 
-Take the extra ones from the *Clean up* step, or add them there from the photo library. The app tells by itself what each is for. Do not crop
+Take the extra ones in the *Straighten* step under *More*, or add them there from the photo library. The app tells by itself what each is for. Do not crop
 the photo first: straightening needs to know where the middle of the lens was.
+
+A park sign with hardly any roads on it is placed by the outline of the park, so keep all of the green area in the picture.
 
 ## What to look for on the map
 
@@ -37,6 +41,7 @@ The app will ask you to point these out; make sure they are sharp in at least on
 
 | Problem | Fix |
 | --- | --- |
+| Faded or stained board | Usually fine: pale print is brought back. Avoid direct sun on it, which washes out what is left. |
 | Reflections of trees, sky or buildings in the glass | Stand so that something dark and plain (your own shadow, a wall) is reflected instead. Or take one more from the side. |
 | Sun directly on the map | Shade it with your body or wait for cloud. |
 | Photo taken from below or from the side | Fine for floor plans, which are straightened by themselves. For park signs, include all four corners of the board, unless NParks publishes that map: then the app knows it. |
