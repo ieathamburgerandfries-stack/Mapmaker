@@ -28,8 +28,8 @@ describe('folders inside folders', () => {
     const r = merge({ maps: [], folders: [{ id: 'x', name: 'PCN' }] }, { maps: [map('1', { folder: 'c' })], folders: F.slice(0, 2) });
     expect(pathTo(r.folders, r.maps[0].folder).map((f) => f.id)).toEqual(['x', 'c']);
   });
-  test('files that exist only on this phone stay out of a backup', () => {
-    expect(portable(map('1', { source: { image: 'raw.jpg', width: 1, height: 1 }, plain: 'p.jpg', floor: '2' }))).toEqual(map('1', { floor: '2' }));
+  test('files that exist only on this phone stay out of a backup, which only names its photos', () => {
+    expect(portable(map('1', { source: { image: 'raw.jpg', width: 1, height: 1 }, plain: 'p.jpg', floor: '2' }))).toEqual({ ...map('1', { floor: '2' }), made: { photos: [{ id: 'raw', width: 1, height: 1 }] } });
   });
 });
 
