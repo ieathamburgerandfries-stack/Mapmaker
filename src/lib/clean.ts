@@ -1,6 +1,7 @@
-import { invertH } from './homography';
+import { applyH, H, homographyLsq, invertH } from './homography';
 import type { Registration } from './match';
 import { isDark, Raster } from './raster';
+import type { Px } from './types';
 
 /**
  * Turning a photo of a board into a clean print of it: reflections taken out, and the paper made pure white.
@@ -16,10 +17,10 @@ import { isDark, Raster } from './raster';
 const WORK = 900;
 const PAPER = 250;
 
-type Grid = { gw: number; gh: number; size: number; v: Float32Array };
+export type Grid = { gw: number; gh: number; size: number; v: Float32Array };
 
 /** One value per cell of a coarse grid, read back smoothly. */
-function read(g: Grid, x: number, y: number): number {
+export function read(g: Grid, x: number, y: number): number {
   const fy = Math.min(g.gh - 1, Math.max(0, y / g.size - 0.5)), y0 = fy | 0, y1 = Math.min(g.gh - 1, y0 + 1), ay = fy - y0;
   const fx = Math.min(g.gw - 1, Math.max(0, x / g.size - 0.5)), x0 = fx | 0, x1 = Math.min(g.gw - 1, x0 + 1), ax = fx - x0;
   const a = y0 * g.gw, b = y1 * g.gw;
@@ -499,32 +500,8 @@ export function lay(g: { w: number; h: number; v: Float32Array }, w: number, h: 
  * How far photo `b`, already laid on `a`, is out of place, piece by piece. One transform for the whole board leaves a few
  * pixels of error where few points matched or the board is not flat, and a line that is a few pixels out shows up twice.
  */
-export function settle(a: Float32Array, b: Float32Array, has: Float32Array, w: number, h: number): Shift {
-  const edge = Math.max(w, h), cell = Math.max(24, Math.round(edge / 16)), reach = Math.max(3, Math.round(edge / 130));
-  // Only detail counts: light and shade differ between the photos.
-  const sharp = (v: Float32Array) => { const m = blur(v, w, h, Math.max(3, Math.round(edge / 150))); for (let p = 0; p < v.length; p++) m[p] = v[p] - m[p]; return m; };
-  const A = sharp(a), B = sharp(b), gw = Math.ceil(w / cell), gh = Math.ceil(h / cell);
-  const found: ([number, number] | null)[] = [], at = new Int32Array(1200);
-  const most = Array.from(A, Math.abs).filter((_, i) => i % 61 === 0).sort((x, y) => x - y), telling = Math.max(3, most[Math.floor(most.length * 0.7)] ?? 3);
-  for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
-    const o = cell >> 1, x0 = Math.max(reach + 1, gx * cell - o), x1 = Math.min(w - reach - 1, (gx + 1) * cell + o), y0 = Math.max(reach + 1, gy * cell - o), y1 = Math.min(h - reach - 1, (gy + 1) * cell + o);
-    // Only places with something on them can tell: lines, and the paper right beside them.
-    let n = 0, seen = 0;
-    for (let y = y0; y < y1; y++) for (let x = x0 + (y & 1); x < x1; x += 2) { const p = y * w + x; if (has[p] && Math.abs(A[p]) > telling) { if (n < at.length) at[n++] = p; else at[(seen * 7919) % n] = p; seen++; } }
-    if (n < 40) { found.push(null); continue; }
-    const score = (dx: number, dy: number) => {
-      let ab = 0, aa = 0, bb = 0;
-      const m = dy * w + dx;
-      for (let i = 0; i < n; i++) { const p = at[i], u = A[p], v = B[p + m]; ab += u * v; aa += u * u; bb += v * v; }
-      return aa && bb ? ab / Math.sqrt(aa * bb) : 0;
-    };
-    let best = 0, bx = 0, by = 0;
-    for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) { const s = score(dx, dy); if (s > best) { best = s; bx = dx; by = dy; } }
-    if (best < 0.45) { found.push(null); continue; }
-    // Between whole pixels: the top of the curve through the three best.
-    const top = (l: number, r: number) => { const k = l - 2 * best + r; return k < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (l - r)) / k)) : 0; };
-    found.push([bx + top(score(bx - 1, by), score(bx + 1, by)), by + top(score(bx, by - 1), score(bx, by + 1))]);
-  }
+export function settle(a: Float32Array, b: Float32Array, has: Float32Array, w: number, h: number): Shift & { trust: Grid } {
+  const edge = Math.max(w, h), cell = Math.max(24, Math.round(edge / 16)), { found, gw, gh, sure } = offsets(a, b, has, w, h, cell, Math.max(3, Math.round(edge / 130)));
   // The middle value of the cells around: one cell fooled by a repeating pattern does not count.
   const mid = (v: number[]) => v.sort((p, q) => p - q)[v.length >> 1] ?? 0;
   const gx = new Float32Array(gw * gh), gy = new Float32Array(gw * gh);
@@ -534,7 +511,70 @@ export function settle(a: Float32Array, b: Float32Array, has: Float32Array, w: n
     gx[y * gw + x] = mid(near.map((n) => n[0])); gy[y * gw + x] = mid(near.map((n) => n[1]));
   }
   const X: Grid = { gw, gh, size: cell, v: gx }, Y: Grid = { gw, gh, size: cell, v: gy };
-  return (x, y) => ({ x: read(X, x, y), y: read(Y, x, y) });
+  return Object.assign((x: number, y: number) => ({ x: read(X, x, y), y: read(Y, x, y) }), { trust: { gw, gh, size: cell, v: sure } });
+}
+
+/** Cell by cell, how far `b` is out of place on `a`, where there is enough to tell. `sure`: 0 where both show something and it is not the same. */
+function offsets(a: Float32Array, b: Float32Array, has: Float32Array, w: number, h: number, cell: number, reach: number) {
+  const edge = Math.max(w, h);
+  // Only detail counts: light and shade differ between the photos.
+  const sharp = (v: Float32Array) => { const m = blur(v, w, h, Math.max(3, Math.round(edge / 150))); for (let p = 0; p < v.length; p++) m[p] = v[p] - m[p]; return m; };
+  const A = sharp(a), B = sharp(b), gw = Math.ceil(w / cell), gh = Math.ceil(h / cell), sure = new Float32Array(gw * gh).fill(1);
+  const found: ([number, number] | null)[] = [], at = new Int32Array(1200);
+  const tell = (V: Float32Array) => { const most = Array.from(V, Math.abs).filter((_, i) => i % 61 === 0).sort((x, y) => x - y); return Math.max(3, most[Math.floor(most.length * 0.7)] ?? 3); }, telling = tell(A), tellingB = tell(B);
+  for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
+    const o = cell >> 1, x0 = Math.max(reach + 1, gx * cell - o), x1 = Math.min(w - reach - 1, (gx + 1) * cell + o), y0 = Math.max(reach + 1, gy * cell - o), y1 = Math.min(h - reach - 1, (gy + 1) * cell + o);
+    // Only places with something on them can tell: lines, and the paper right beside them.
+    let n = 0, seen = 0, also = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0 + (y & 1); x < x1; x += 2) { const p = y * w + x; if (!has[p]) continue; if (Math.abs(B[p]) > 2 * tellingB) also++; if (Math.abs(A[p]) > telling) { if (n < at.length) at[n++] = p; else at[(seen * 7919) % n] = p; seen++; } }
+    if (n < 40) { found.push(null); continue; }
+    const score = (dx: number, dy: number, every = 1) => {
+      let ab = 0, aa = 0, bb = 0;
+      const m = dy * w + dx;
+      for (let i = 0; i < n; i += every) { const p = at[i], u = A[p], v = B[p + m]; ab += u * v; aa += u * u; bb += v * v; }
+      return aa && bb ? ab / Math.sqrt(aa * bb) : 0;
+    };
+    let best = 0, bx = 0, by = 0; const every = reach > 8 ? 3 : 1;
+    for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) { const s = score(dx, dy, every); if (s > best) { best = s; bx = dx; by = dy; } }
+    if (every > 1) best = score(bx, by);
+    if (best < 0.45) { if (best < 0.33 && also > 40) sure[gy * gw + gx] = 0; found.push(null); continue; }
+    // Between whole pixels: the top of the curve through the three best.
+    const top = (l: number, r: number) => { const k = l - 2 * best + r; return k < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (l - r)) / k)) : 0; };
+    found.push([bx + top(score(bx - 1, by), score(bx + 1, by)), by + top(score(bx, by - 1), score(bx, by + 1))]);
+  }
+  return { found, gw, gh, sure };
+}
+
+/**
+ * One transform for the whole board, corrected with the whole board. It was found from the spots that stood out, mostly on the
+ * map itself; drawn out from there to a title at the top it can be far off. Here every part that shows something has a say.
+ * `h`: from `a` to `b`, both in pixels of the copies given.
+ */
+export function realign(a: { v: Float32Array; w: number; h: number }, b: { v: Float32Array; w: number; h: number }, h: H): H {
+  // On copies of about 400 pixels a search of 16 covers an error of 4% of the board.
+  const s = Math.max(1, Math.max(a.w, a.h) / 420), w = Math.round(a.w / s), t = Math.round(a.h / s), cell = 28;
+  const small = (r: typeof a, W: number, H_: number) => { const o = new Float32Array(W * H_), kx = r.w / W, ky = r.h / H_; for (let y = 0; y < H_; y++) for (let x = 0; x < W; x++) { let v = 0, n = 0; for (let Y = Math.floor(y * ky); Y < Math.min(r.h, (y + 1) * ky); Y++) for (let X = Math.floor(x * kx); X < Math.min(r.w, (x + 1) * kx); X++) { v += r.v[Y * r.w + X]; n++; } o[y * W + x] = n ? v / n : 0; } return o; };
+  const A = small(a, w, t), bw = Math.max(2, Math.round(b.w / s)), bh = Math.max(2, Math.round(b.h / s)), B = { v: small(b, bw, bh), w: bw, h: bh }, kx = b.w / bw, ky = b.h / bh;
+  let now = h;
+  for (const reach of [16, 7]) {
+    const go = (x: number, y: number) => applyH(now, { x: (x + 0.5) * s, y: (y + 0.5) * s }), l = lay(B, w, t, (x, y) => { const q = go(x, y); return { x: q.x / kx - 0.5, y: q.y / ky - 0.5 }; });
+    const { found, gw } = offsets(A, l.v, l.has, w, t, cell, reach), from: Px[] = [], to: Px[] = [];
+    found.forEach((f, i) => { if (!f) return; const x = ((i % gw) + 0.5) * cell, y = (Math.floor(i / gw) + 0.5) * cell; if (x >= w || y >= t) return; from.push({ x: (x + 0.5) * s, y: (y + 0.5) * s }); to.push(go(x + f[0], y + f[1])); });
+    if (from.length < 12) return now;
+    // Fitted to all, then to those that agree.
+    let use = from.map((_, i) => i), fit: H | null = null;
+    for (const share of [0.7, 0.8, 0.85, 1]) {
+      fit = homographyLsq(use.map((i) => from[i]), use.map((i) => to[i]));
+      if (!fit) return now;
+      const off = from.map((p, i) => { const q = applyH(fit!, p); return Math.hypot(q.x - to[i].x, q.y - to[i].y) / kx; }), limit = Math.max(1.2, [...off].sort((p, q) => p - q)[Math.floor((off.length - 1) * Math.min(share, 0.85))] * (share === 1 ? 1.5 : 1));
+      use = use.length && share === 1 ? use : from.map((_, i) => i).filter((i) => off[i] <= limit);
+      if (use.length < 10) return now;
+    }
+    // Taken only if it lines up more of the board than before.
+    const good = (m: H) => from.filter((p, i) => { const q = applyH(m, p); return Math.hypot(q.x - to[i].x, q.y - to[i].y) / kx < 1.5; }).length;
+    if (good(fit!) > good(now)) now = fit!;
+  }
+  return now;
 }
 
 /**
@@ -551,7 +591,9 @@ export function weighAngles(a: Raster, others: { raster: Raster; reg: Pick<Regis
   const base = blur(rough.v, sw, sh, R);
   const layers: (Layer & { low: Float32Array })[] = [];
   for (const { raster: b, reg } of others) {
-    const H = invertH(reg.h), g = greyAt(b, half);
+    const g = greyAt(b, half), scale = (m: H, from: number, to: number): H => m.map((v, i) => v * (i % 3 < 2 ? from : 1) / (i < 6 ? to : 1)) as H;
+    // From a pixel of the base to one of this photo; worked on in the copies' pixels.
+    const H = scale(realign(fine, g, scale(invertH(reg.h), half, half)), 1 / half, 1 / half);
     const straight = (x: number, y: number) => { const q = H[6] * x + H[7] * y + H[8]; return { x: (H[0] * x + H[1] * y + H[2]) / q, y: (H[3] * x + H[4] * y + H[5]) / q }; };
     /** From pixel numbers in a copy of `a` at 1/s size to those in a copy of `b` at 1/t size. */
     const between = (s: number, t: number, f: Shift): Shift => (x, y) => { const q = f((x + 0.5) * s, (y + 0.5) * s); return { x: q.x / t - 0.5, y: q.y / t - 0.5 }; };
@@ -567,7 +609,7 @@ export function weighAngles(a: Raster, others: { raster: Raster; reg: Pick<Regis
     }
     const gain = q.map((v) => { v.sort((x, y) => x - y); return v.length ? Math.min(3, Math.max(0.33, v[v.length >> 1])) : 1; });
     const seen = lay(g, sw, sh, between(k, half, to)), full = blur(seen.has, sw, sh, R), low = blur(seen.v, sw, sh, R), bright = 0.299 * gain[0] + 0.587 * gain[1] + 0.114 * gain[2];
-    for (let p = 0; p < low.length; p++) low[p] = full[p] > 0.98 ? (low[p] / full[p]) * bright : 1e6; // near this photo's edge it has no say
+    for (let p = 0; p < low.length; p++) low[p] = full[p] > 0.98 && read(move.trust, ((p % sw) * k) / half, (((p / sw) | 0) * k) / half) > 0.7 ? (low[p] / full[p]) * bright : 1e6; // near this photo's edge it has no say
     layers.push({ to: between(1, 1, to), gain, low, share: new Float32Array(low.length) });
   }
   // A little light is taken out of a single photo well enough. Only where the base has clearly more is another worth its softer lines.

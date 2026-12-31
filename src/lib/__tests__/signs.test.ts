@@ -5,7 +5,7 @@ import jpeg from 'jpeg-js';
 
 import { alignToOsm, crossCheck, enoughToAlign } from '../align';
 import { fitOutline, nominatimQuery, overpassBuildings, parseBuildings, parseNamed, pickBuilding, plainName } from '../footprint';
-import { covers, levels, placed } from '../levels';
+import { covers, levels, placed, twinsOf } from '../levels';
 import { filterMaps, nextName } from '../library';
 import { compassPoint, haversine, offset } from '../geo';
 import { bearingOnPicture, fitGeoRef, geoToPx, pxToGeo } from '../georef';
@@ -411,6 +411,12 @@ describe('maps of one place at different levels of detail', () => {
     expect(ids(pond)).toEqual([[], ['park', 'town']]);
     expect(ids(away)).toEqual([[], []]);
     expect(ids(loose)).toEqual([[], []]);
+  });
+  it('tells the same map again from one beside it, and from one inside it', () => {
+    const again = make('again', 1900, 2450), next = make('next', 2000, 3700), ids = (l: { map: { id: string } }[]) => l.map((n) => n.map.id);
+    expect(ids(twinsOf(park, [...all, again, next]))).toEqual(['again']);
+    expect(ids(levels(park, [...all, again, next]).beside).sort()).toEqual(['again', 'next']);
+    expect(twinsOf(loose, all)).toEqual([]);
   });
   it('knows when you walk into the detailed one', () => {
     expect(covers(placed(park)!, offset(o, 90, 2000))).toBe(true);

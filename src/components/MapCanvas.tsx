@@ -1,11 +1,13 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Image, LayoutChangeEvent, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, LayoutChangeEvent, PixelRatio, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { cancelAnimation, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import Svg from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
 
+import { tilesFor } from '../lib/tiling';
 import type { Px } from '../lib/types';
+import { useTiles } from '../tiles';
 import { colors } from '../ui';
 
 export type MapCanvasHandle = {
@@ -152,10 +154,11 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
     const { width: w, height: h } = e.nativeEvent.layout;
     setBox((b) => (b && b.w === w && b.h === h ? b : { w, h }));
   };
-  const picture = useMemo(() => (
-    <Image source={{ uri }} resizeMode="stretch" resizeMethod="scale"
-      style={{ position: 'absolute', left: (g.w - width) / 2, top: (g.h - height) / 2, width, height, transform: [{ scale: fit }] }} />
-  ), [uri, g.w, g.h, width, height, fit]);
+  // The picture laid out to fit: right for the whole map, and there at once. Closer by, its squares are drawn over it (see tiles.ts).
+  const picture = useMemo(() => <Image source={{ uri }} resizeMode="stretch" resizeMethod="scale" style={{ position: 'absolute', left: 0, top: 0, width: g.w, height: g.h }} />, [uri, g.w, g.h]);
+  const ratio = PixelRatio.get(), large = !!first && Math.max(width, height) > 1.25 * ratio * Math.max(g.w, g.h);
+  const tiles = useTiles(uri, width, height, large);
+  const squares = tiles && rest.s > 1.05 ? tilesFor(tiles.levels, S, left, top, { x0: -mx / 2, y0: -my / 2, x1: g.bw + mx / 2, y1: g.bh + my / 2 }, ratio) : [];
 
   return (
     <View style={styles.wrap}>
@@ -163,9 +166,15 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
         <View style={[styles.surface, webNoBrowserGestures]} onLayout={onLayout} collapsable={false}>
         {first && (
           <Animated.View style={[{ position: 'absolute', left: 0, top: 0, width: g.w, height: g.h, pointerEvents: 'none' }, moved]}>
-            {/* Laid out at its full size and scaled down to fit: phones keep only as many pixels as a
-                picture's layout asks for, so one laid out small would be a blur when zoomed into. */}
             {picture}
+          </Animated.View>
+        )}
+        {squares.length > 0 && (
+          <Animated.View style={[{ position: 'absolute', left: 0, top: 0, width: g.bw, height: g.bh, pointerEvents: 'none' }, along]}>
+            {squares.map((t) => {
+              const src = tiles!.uris[t.level][t.n];
+              return src && <Image key={t.key} source={{ uri: src }} resizeMode="stretch" resizeMethod="scale" fadeDuration={0} style={{ position: 'absolute', left: t.left, top: t.top, width: t.width, height: t.height }} />;
+            })}
           </Animated.View>
         )}
         {first && children && (

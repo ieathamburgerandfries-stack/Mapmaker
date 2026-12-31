@@ -1,11 +1,11 @@
 # Mapmaker: limitations and future work
 
 One list, so nothing is forgotten. Update it whenever something is finished, found or deferred.
-Last updated 30 Dec 2026.
+Last updated 31 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (173 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (174 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: five numbered steps, any of which can be redone from a dropdown: Picture, Straighten, Place, Final map and paths, Name and finish.
@@ -158,8 +158,9 @@ What it led to:
 ## Maps inside maps
 
 Built 28 Dec 2026. Once two maps are placed on the world, the app knows which lies inside which. The
-overview shows the detailed map's area as a dashed outline; *Closer* and *Wider* buttons switch, and
-light up when you walk into the detailed area or off its edge. Position and destination carry over.
+overview shows the detailed map's area as a dashed outline. Tapping inside it, or on its name, offers *Open this map*
+beside *Route here*; a map that shows more of the surroundings, or lies over nearly all of this one, is a button in the corner
+instead of an outline. Position and destination carry over.
 A new map can also be placed by pointing at the same spot on one that is placed already.
 
 Checked on the Central Urban Loop and Ang Mo Kio Ave 5 signs, placed by the real positions of parks
@@ -209,6 +210,18 @@ from the signs measured so far, and pin errors per axis of 3.3 m (open sky), 7 m
 | Mall | 4 building corners | 1 / 2 m |
 
 These are errors in placing the map. The phone's own position error comes on top.
+
+**The same ground twice.** When a new map has been placed, and one of about the same size covers most of the same ground, the
+app asks: keep both, replace the old one, or drop this one. Checked only once a map is placed: before that the app knows where
+the photo was taken, not what it shows. Two different signs of one spot are asked about too, and can both be kept.
+
+## Full sharpness on the screen
+
+Built 31 Dec 2026. The files were always full size; the display was not. An iPhone shows a large picture that is scaled down
+from a shrunken copy, so a 24-megapixel map looked like one of about half a megapixel. The map is now cut into squares of 1024 pixels at full and
+half size (`tiling.ts`, `tiles.ts`), and those in view are laid out at exactly the size they have on the screen. Cutting happens
+once for each map, when it is first opened, and takes some seconds; until then the plain picture shows. Seen in Safari's
+engine, not yet on a phone.
 
 ## Placing a sign by its roads alone
 
@@ -441,6 +454,12 @@ Where photos overlap the finest wins, the light is evened out, and what no photo
 | Photos of different signs (152 pairs) | not counted | none matched |
 
 Reflections cannot help to join photos: they move with the camera. Nor were borders needed.
+
+**Doubled titles (31 Dec 2026).** The two photos were lined up on the map itself, and the title above it was carried along by
+extrapolation; photos from the side made that miss by more than the fine adjustment could reach. The whole board is now lined up
+once more before mixing, and where the two still do not agree only the first photo is used. Two signs of one area drawn
+different ways up are no longer mistaken for one sign. Stretches that need no mixing are copied straight across, and
+24-megapixel photos are no longer resized for want of half a megapixel.
 
 ## Floor plans: true black, true white, the rest untouched
 

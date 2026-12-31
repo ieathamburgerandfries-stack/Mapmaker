@@ -279,10 +279,7 @@ function BackupSheet({ count, onClose }: { count: number; onClose: () => void })
 
   return (
     <Sheet title="Backup" onClose={onClose}>
-      <Text style={s.note}>
-        Updating the app keeps your maps. Deleting Expo Go, or losing the phone, does not, so keep a backup file somewhere else.
-        {last ? ` Last backup file: ${new Date(last).toLocaleString()}.` : ''}
-      </Text>
+      {last && <Text style={s.note}>{`Last backup file: ${new Date(last).toLocaleString()}.`}</Text>}
       {mac.at !== 'off' && (
         <Text style={[s.note, { color: mac.at === 'failed' || mac.at === 'away' ? colors.warn : colors.ok }]}>
           {mac.at === 'saving' ? 'Copying to your computer…'
@@ -308,7 +305,7 @@ function BackupSheet({ count, onClose }: { count: number; onClose: () => void })
       {canPair && !mac.paired && !pairing && <Button label="Sync with my computer" disabled={!!busy} onPress={() => setPairing({ address: '', code: '' })} />}
       {pairing && (
         <>
-          <Text style={s.note}>On the computer, in the Mapmaker folder, run npm run sync. It shows an address and a code. Both have to be on the same Wi-Fi.</Text>
+          <Text style={s.note}>Run npm run sync in the Mapmaker folder on the computer, on the same Wi-Fi. Then type what it shows.</Text>
           <TextInput style={s.input} value={pairing.address} onChangeText={(address) => setPairing({ ...pairing, address })} placeholder="Address, such as 192.168.1.20" placeholderTextColor={colors.mute} autoCapitalize="none" autoCorrect={false} />
           <TextInput style={s.input} value={pairing.code} onChangeText={(code) => setPairing({ ...pairing, code })} placeholder="Code" placeholderTextColor={colors.mute} keyboardType="number-pad" />
           <Button label={busy === 'pair' ? 'Pairing…' : 'Pair'} kind="primary" disabled={!!busy || !pairing.address.trim() || pairing.code.replace(/\D/g, '').length !== 6}

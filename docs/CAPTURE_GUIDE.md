@@ -23,12 +23,13 @@ right place, and name it. The app does the rest while you do that. One sharp pho
 
 - **Straight on:** lens level with the middle of the map, phone parallel to it. Fill the frame, but keep the whole board and its border in the picture.
 - **From the side:** about half a metre left or right, turned to face the map. Any angle from 15 to 45 degrees is fine. Reflections move, the print does not.
+- **For joining, straight on is best.** Photos from the side are bent to fit the first one. Where one does not fit exactly, the first photo's print is kept.
 - **Close-ups:** any order and distance. Each needs some lines or names in it, since bare paper cannot be matched. Tilt or shift until that spot has no
   reflection on your screen: every close-up brings reflections of its own. They repair glare too, but one photo from the side does it better.
 
 ### Settings
 
-- Use the **Camera app** and choose the photo from the library afterwards: that gives all 24 megapixels. *Take a photo* inside Mapmaker gives 12 at most.
+- Use the phone's own **Camera app**, then choose the photo in Mapmaker: that gives all 24 megapixels.
 - No flash, no zoom: step closer or further instead.
 - Keep location switched on. The photo then records where the sign stands, which is how the app finds the map's place in the world.
 - Do not crop: straightening needs to know where the middle of the lens was.
@@ -63,9 +64,9 @@ The picture shows the invented sample map; step 3, placing, is not in it.
 
 | Step | What you do | What the app does meanwhile |
 | --- | --- | --- |
-| **1. Picture** | *+ Add a map*, *Outdoor* or *Indoor*, then choose the photos. If there are several: *All the same sign: combine them*, or *A different map each* | Tells by itself which photo is the whole map, which is from the side and which is a close-up |
+| **1. Picture** | *+ Add a map*, *Outdoor* or *Indoor*, then *Choose picture(s)*. The **i** beside it opens this guide. If there are several: *All the same sign: combine them*, or *A different map each* | Tells by itself which photo is the whole map, which is from the side and which is a close-up |
 | **2. Straighten** | Look whether it is straight, then *Continue*. If not, *Place the corners*. *More* adds photos you forgot | Straightens, cuts the board out, and starts on the final picture |
-| **3. Place it on the world** | Check that the purple lines lie on the printed roads, or round the printed park, then *Use this*. *Another* shows the next best | Lays the roads and parks of the sign on the real ones nearby, or a floor plan on its building. Whitens the paper and restores the colours in the background |
+| **3. Place it on the world** | Check that the purple lines lie on the printed roads, or round the printed park, then *Use this*. *Another* shows the next best. If you already have a map of the same ground, the app says so: keep both, replace the old one, or drop this one | Lays the roads and parks of the sign on the real ones nearby, or a floor plan on its building. Whitens the paper and restores the colours in the background |
 | **4. Final map and paths** | Usually just *Continue*. Tap a path that is missing to add its colour. *Colours and legend* is for corrections | Shows the final picture, and outdoors finds the paths by itself |
 | **5. Name and finish** | Check the name and folder, *Finish* | Files it with others of the same building or network |
 

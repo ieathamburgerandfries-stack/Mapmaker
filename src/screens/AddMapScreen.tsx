@@ -3,6 +3,7 @@ import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { oneSign } from '../addPhotos';
+import { InfoButton, useGuide } from '../components/Guide';
 import { restoreFromFile } from '../keep';
 import { nextName, parseFloor } from '../lib/library';
 import type { MapDoc, MapKind } from '../lib/types';
@@ -12,17 +13,16 @@ import { addMap, current, importImage, newId } from '../store';
 import { Button, colors, notify } from '../ui';
 
 /** What each kind of place means for the rest of the process. Shown when choosing, so it is clear why it is asked. */
-const KINDS: { id: MapKind; title: string; what: string; scan: string }[] = [
-  { id: 'outdoor', title: 'Outdoor', what: 'Park, trail, campus or theme park sign', scan: 'Finds the roads and lines them up with real ones.' },
-  { id: 'floorplan', title: 'Indoor', what: 'Mall, hotel, station or office floor plan', scan: 'Finds the walls and fits the plan to its building.' },
+const KINDS: { id: MapKind; title: string; what: string }[] = [
+  { id: 'outdoor', title: 'Outdoor', what: 'Park, trail, campus or theme park sign' },
+  { id: 'floorplan', title: 'Indoor', what: 'Mall, hotel, station or office floor plan' },
 ];
 
 /**
  * Step 1, for a new map: indoor or outdoor, and the picture. Several pictures chosen together become several maps, made
  * one after the other. With `replace`, the same screen gets a new picture for a map already being made.
  *
- * One screen rather than a stack of pop-ups, because iOS will not open one pop-up while another is still closing, nor
- * the camera on top of a closing one.
+ * One screen rather than a stack of pop-ups, because iOS will not open one pop-up while another is still closing.
  */
 export function AddMapScreen(props: {
   folder?: string;
@@ -34,7 +34,7 @@ export function AddMapScreen(props: {
   onStep?: (n: number) => void;
   reached?: number;
 }) {
-  const insets = useSafeAreaInsets();
+  const insets = useSafeAreaInsets(), guide = useGuide();
   const [kind, setKind] = useState<MapKind | null>(props.replace?.kind ?? null);
   const [busy, setBusy] = useState<string | null>(null);
   /** Several pictures were chosen: are they one sign, or a map each? */
@@ -85,9 +85,9 @@ export function AddMapScreen(props: {
       setBusy(null);
     }
   }
-  async function pick(from: 'camera' | 'library') {
+  async function pick() {
     try {
-      const shots = await getPictures(from, !props.replace);
+      const shots = await getPictures(!props.replace);
       if (shots.length > 1 && !props.replace) return setSeveral(shots);
       setSeveral(null);
       await begin(shots);
@@ -129,40 +129,31 @@ export function AddMapScreen(props: {
               onPress={() => setKind(k.id)} style={[s.choice, kind === k.id && s.choiceOn]}>
               <Text style={s.choiceTitle}>{k.title}</Text>
               <Text style={s.choiceText}>{k.what}</Text>
-              <Text style={s.meta}>{k.scan}</Text>
             </Pressable>
           ))}
         </View>
-        {several && (
+        {busy ? (
+          <View style={s.busy}><ActivityIndicator color="#fff" /><Text style={s.busyText}>{busy}</Text></View>
+        ) : several ? (
           <>
             <Text style={s.label}>{`${several.length} pictures chosen. What do they show?`}</Text>
             <View style={{ gap: 8 }}>
-              <Button label="All the same sign: combine them" kind="primary" disabled={!!busy} onPress={() => void join(several)} />
-              <Button label="A different map each" disabled={!!busy} onPress={() => void begin(several)} />
+              <Button label="All the same sign: combine them" kind="primary" onPress={() => void join(several)} />
+              <Button label="A different map each" onPress={() => void begin(several)} />
+              <Button label="Choose again" onPress={() => void pick()} />
             </View>
-            <Text style={s.meta}>The same sign from two sides, against reflections, or part by part, for detail. Any order; the app tells which is which.</Text>
           </>
-        )}
-        <Text style={s.label}>{props.replace ? 'Get a new picture' : several ? 'Or choose again' : 'Get the picture'}</Text>
-        <View style={{ gap: 8 }}>
-          <Button label="Take a photo" kind={several ? 'plain' : 'primary'} disabled={!kind || !!busy} onPress={() => pick('camera')} />
-          <Button label={props.replace ? 'Choose a picture' : 'Choose pictures (one or many)'} disabled={!kind || !!busy} onPress={() => pick('library')} />
-        </View>
-        <Text style={s.meta}>
-          {!kind ? 'Choose Outdoor or Indoor first.'
-            : `One sharp photo of the whole map is enough. If a reflection hides something, the next step says so. ${props.replace ? 'A new picture starts this map again from step 2. Its name and folder stay.'
-              : 'Choose several to combine photos of one sign, or to make a map from each: every floor of a mall, for example.'}`}
-        </Text>
-        {!props.replace && (
+        ) : (
           <>
-            <Text style={s.label}>Already have it?</Text>
-            <Button label="Open a Mapmaker PDF or backup" disabled={!!busy} onPress={openPdf} />
+            <View style={s.get}>
+              <Button label={props.replace ? 'Choose a picture' : 'Choose picture(s)'} kind="primary" disabled={!kind} style={{ flex: 1 }} onPress={() => void pick()} />
+              <InfoButton onOpen={guide.open} />
+            </View>
+            {!props.replace && <Button label="Open a Mapmaker PDF or backup" style={{ marginTop: 8 }} onPress={openPdf} />}
           </>
         )}
       </ScrollView>
-      {busy && (
-        <View style={s.busy}><ActivityIndicator color="#fff" /><Text style={s.busyText}>{busy}</Text></View>
-      )}
+      {guide.view}
     </View>
   );
 }
@@ -170,11 +161,11 @@ export function AddMapScreen(props: {
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   label: { fontSize: 14, fontWeight: '600', color: colors.ink, marginTop: 22, marginBottom: 8 },
-  meta: { fontSize: 13, lineHeight: 18, color: colors.mute, marginTop: 6 },
+  get: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 22 },
   choice: { backgroundColor: colors.card, borderRadius: 12, borderWidth: 2, borderColor: colors.line, padding: 14 },
   choiceOn: { borderColor: colors.accent },
   choiceTitle: { fontSize: 17, fontWeight: '600', color: colors.ink },
   choiceText: { fontSize: 15, lineHeight: 20, color: colors.ink, marginTop: 3 },
-  busy: { position: 'absolute', left: 16, right: 16, bottom: 40, minHeight: 48, borderRadius: 12, backgroundColor: 'rgba(31,41,51,0.94)', flexDirection: 'row', gap: 10, alignItems: 'center', justifyContent: 'center' },
+  busy: { marginTop: 22, minHeight: 48, paddingHorizontal: 14, borderRadius: 12, backgroundColor: 'rgba(31,41,51,0.94)', flexDirection: 'row', gap: 10, alignItems: 'center', justifyContent: 'center' },
   busyText: { color: '#fff', fontSize: 15, fontWeight: '600' },
 });

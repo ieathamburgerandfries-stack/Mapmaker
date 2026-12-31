@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { autoFile, floorTitle, isGround, nextFloor, outline, parseFloor, pathTo, sameBuilding } from '../lib/library';
+import { autoFile, floorTitle, nextFloor, outline, parseFloor, pathTo, sameBuilding } from '../lib/library';
 import { onParkConnector } from '../lib/pcn';
 import type { MapDoc } from '../lib/types';
 import { FINISH, reached, StepBar } from '../steps';
@@ -85,11 +85,6 @@ export function DetailsScreen({ map, onStep, onNext, onExit }: { map: MapDoc; on
                   onEndEditing={(e) => { const t = e.nativeEvent.text.trim(); if (t) edit((m) => ({ ...m, floor: parseFloor(t) ?? t })); }} />
               </>
             )}
-            <Text style={s.meta}>
-              {isGround(floor)
-                ? 'Floor 1 is taken as the ground floor: its walls will be stretched onto the building’s real outline.'
-                : 'OpenStreetMap only has a building’s outline where it meets the ground, so floors above or below may not match it.'}
-            </Text>
           </>
         )}
 

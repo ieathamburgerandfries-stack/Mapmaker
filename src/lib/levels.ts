@@ -77,21 +77,30 @@ export function covers(n: Neighbour, g: LatLng): boolean {
   return p.x >= 0 && p.y >= 0 && p.x <= n.map.width && p.y <= n.map.height;
 }
 
-const middle = (n: Neighbour) => pxToGeo(n.ref, { x: n.map.width / 2, y: n.map.height / 2 });
-
+/** How much of map `a`'s picture lies on that of `b`. */
+export function shareOn(a: Neighbour, b: Neighbour): number {
+  let n = 0;
+  for (let y = 1; y < 16; y += 2) for (let x = 1; x < 16; x += 2) if (covers(b, pxToGeo(a.ref, { x: (x / 16) * a.map.width, y: (y / 16) * a.map.height }))) n++;
+  return n / 64;
+}
 /** Less than this fraction of the other's size counts as a closer look, rather than the same map again. */
-const CLOSER = 0.7;
+const CLOSER = 0.7, INSIDE = 0.8;
 
 /**
- * The maps that show part of this one more closely (smallest first), and those that show it in
- * its wider surroundings (the next step out first).
+ * The maps that show part of this one more closely (smallest first), those that show it in its wider surroundings (the next
+ * step out first), and those that lie beside it and share some ground.
  */
-export function levels(map: MapDoc, all: MapDoc[]): { closer: Neighbour[]; wider: Neighbour[] } {
+export function levels(map: MapDoc, all: MapDoc[]): { closer: Neighbour[]; wider: Neighbour[]; beside: Neighbour[] } {
   const me = placed(map, all);
-  if (!me) return { closer: [], wider: [] };
+  if (!me) return { closer: [], wider: [], beside: [] };
   const others = all.filter((m) => m.id !== map.id && !sameHouse(map, m)).map((m) => placed(m, all)).filter((n): n is Neighbour => !!n).sort((a, b) => a.size - b.size);
-  return {
-    closer: others.filter((n) => n.size < CLOSER * me.size && covers(me, middle(n))),
-    wider: others.filter((n) => me.size < CLOSER * n.size && covers(n, middle(me))),
-  };
+  const closer = others.filter((n) => n.size < CLOSER * me.size && shareOn(n, me) >= INSIDE), wider = others.filter((n) => me.size < CLOSER * n.size && shareOn(me, n) >= INSIDE);
+  return { closer, wider, beside: others.filter((n) => !closer.includes(n) && !wider.includes(n) && Math.max(shareOn(n, me), shareOn(me, n)) > 0.15) };
+}
+
+/** Maps of the very same ground at about the same scale: most likely the same sign once more. */
+export function twinsOf(map: MapDoc, all: MapDoc[]): Neighbour[] {
+  const me = placed(map, all);
+  if (!me || map.kind === 'floorplan') return [];
+  return all.filter((m) => m.id !== map.id && m.kind === map.kind).map((m) => placed(m, all)).filter((n): n is Neighbour => !!n && Math.min(n.size, me.size) > 0.6 * Math.max(n.size, me.size) && Math.min(shareOn(n, me), shareOn(me, n)) > 0.5);
 }

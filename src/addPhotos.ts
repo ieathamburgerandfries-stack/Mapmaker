@@ -13,8 +13,8 @@ type Joined = Pick<MapDoc, 'base' | 'corners'>;
  * More photos of the same board, as many as wanted: from the side against reflections, close-ups for detail, neighbouring
  * parts. The app tells which is which. Null: none were chosen. `say`: what is going on.
  */
-export async function addPhotos(map: MapDoc, from: 'camera' | 'library', say: (what: string) => void): Promise<Joined | null> {
-  const shots = await getPictures(from, true);
+export async function addPhotos(map: MapDoc, say: (what: string) => void): Promise<Joined | null> {
+  const shots = await getPictures(true);
   return shots.length ? joinOnto(map, shots, say) : null;
 }
 

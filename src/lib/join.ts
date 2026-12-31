@@ -1,4 +1,4 @@
-import { blur, greyAt, Layer, lay, settle, Shift, weighAngles } from './clean';
+import { blur, greyAt, Layer, lay, read, realign, settle, Shift, weighAngles } from './clean';
 import { applyH, H, invertH, warp } from './homography';
 import { alike, Fingerprint, fingerprint, prints, registerAny, registerPart, Shade, shadeOf, sureness } from './match';
 import type { Reader } from './prepare';
@@ -99,6 +99,9 @@ export async function place(base: Photo, others: Photo[], pause: Pause = nothing
     if (!r || !sure) return null;
     const h = j < 0 ? r.h : mul(at[j]!, r.h), n = h[8] || 1, m = h.map((v) => v / n), q = outline(others[i].w, others[i].h).map((p) => applyH(m, p));
     // A photo that would be hundreds of times larger or smaller, or turned inside out, was not matched.
+    // People hold a phone upright, and photos know which way up they are: two of one sign are never upside down to each other.
+    const turn = Math.abs(Math.atan2(q[1].y - q[0].y + q[2].y - q[3].y, q[1].x - q[0].x + q[2].x - q[3].x));
+    if (turn > 1) return null;
     const f = area(q) / (base.w * base.h);
     return f > 0.0002 && f < 60 && q.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)) ? m : null;
   };
@@ -124,7 +127,7 @@ export async function tellApart(base: Photo, others: Photo[], pause: Pause = not
 
 /** Photos taken of one board, in no order: the one to join the others onto, the widest view there is, and what each is good for. */
 export async function together(photos: Photo[], pause: Pause = nothing): Promise<{ lead: number; kinds: ('angle' | 'closeup' | null)[] }> {
-  const at = await place(photos[0], photos.slice(1), pause), size = [photos[0].w * photos[0].h, ...at.map((h, i) => (h ? area(outline(photos[i + 1].w, photos[i + 1].h).map((p) => applyH(h, p))) : 0))], widest = size.indexOf(Math.max(...size)), lead = size[widest] > 1.4 * size[0] ? widest : 0;
+  const at = await place(photos[0], photos.slice(1), pause), size = [photos[0].w * photos[0].h, ...at.map((h, i) => (h ? area(outline(photos[i + 1].w, photos[i + 1].h).map((p) => applyH(h, p))) : 0))], widest = size.indexOf(Math.max(...size)), lead = size[widest] > 2.2 * size[0] ? widest : 0; // about the same view: the first, which is to be the straight one
   const rest = photos.filter((_, i) => i !== lead), kinds = await tellApart(photos[lead], rest, pause);
   return { lead, kinds: photos.map((_, i) => (i === lead ? null : kinds[i - (i > lead ? 1 : 0)])) };
 }
@@ -155,7 +158,7 @@ export async function join(base: Photo, others: Photo[], o: JoinOptions): Promis
   const fw = x1 - x0, fh = y1 - y0;
   // Photo pixels to one unit of the frame, in the middle of the photo.
   const fine = all.map(({ p, quad }) => Math.sqrt((p.w * p.h) / Math.max(1, area(quad)))), best = o.mode === 'angles' ? fine[0] : Math.max(...fine);
-  const g = Math.min(best, o.longest / Math.max(fw, fh), Math.sqrt(o.most / (fw * fh))), W = Math.round(fw * g), H_ = Math.round(fh * g);
+  const g = Math.min(best, o.longest / Math.max(fw, fh), Math.sqrt((1.03 * o.most) / (fw * fh))) /* a "24 megapixel" photo has 24.5 */, W = Math.round(fw * g), H_ = Math.round(fh * g);
 
   // The small copies, all in the frame of the result.
   const d = Math.min(1, DECIDE / Math.max(W, H_)), sw = Math.max(1, Math.round(W * d)), sh = Math.max(1, Math.round(H_ * d)), small: { r: Raster; k: number }[] = [], toSmall = mul(zoom(g * d), zoom(1, -x0, -y0));
@@ -180,8 +183,14 @@ export async function join(base: Photo, others: Photo[], o: JoinOptions): Promis
   } else layers = await stack(front, small.map((s) => s.r), back, fine, sw, sh, pause);
   note(0.5);
 
-  // And the picture itself.
-  const out = new Uint8ClampedArray(W * H_ * 4), N = Math.max(16, o.rows ?? 384);
+  // And the picture itself. Where only the first photo is used it is copied as it is: most of the board, when it is about a reflection.
+  const same = o.mode === 'angles' && W === base.w && H_ === base.h && !o.frame, B = 16, mixed = same ? new Uint8Array(Math.ceil(W / B) * Math.ceil(H_ / B)) : null, across = Math.ceil(W / B);
+  if (mixed) for (let Y = 0; Y < gh; Y++) for (let X = 0; X < gw; X++) {
+    if (!layers.some((l) => l.i && l.share[Y * gw + X] > 0)) continue;
+    const s = k / d, bx1 = Math.min(across - 1, Math.floor(((X + 1.6) * s) / B)), by1 = Math.min(Math.ceil(H_ / B) - 1, Math.floor(((Y + 1.6) * s) / B));
+    for (let y = Math.max(0, Math.floor(((Y - 0.6) * s) / B)); y <= by1; y++) for (let x = Math.max(0, Math.floor(((X - 0.6) * s) / B)); x <= bx1; x++) mixed[y * across + x] = 1;
+  }
+  const out = new Uint8ClampedArray(W * H_ * 4), N = Math.max(16, (o.rows ?? 384) - ((o.rows ?? 384) % B));
   for (let y = 0; y < H_; y += N) {
     const n = Math.min(N, H_ - y), took = new Float32Array(W * n), add = new Float32Array(W * n * 3);
     for (const { i, to, gain, share, light } of layers as (Layer & { i: number; light?: Float32Array })[]) {
@@ -194,9 +203,13 @@ export async function join(base: Photo, others: Photo[], o: JoinOptions): Promis
       for (let t = 0; t <= 8; t++) pts.push(sees(X0 + ((X1 - X0) * t) / 8, y), sees(X0 + ((X1 - X0) * t) / 8, y + n));
       const box = { x0: Math.max(0, Math.floor(Math.min(...pts.map((q) => q.x)) - 12)), y0: Math.max(0, Math.floor(Math.min(...pts.map((q) => q.y)) - 12)), x1: Math.min(p.w, Math.ceil(Math.max(...pts.map((q) => q.x)) + 12)), y1: Math.min(p.h, Math.ceil(Math.max(...pts.map((q) => q.y)) + 12)) };
       if (box.x1 - box.x0 < 2 || box.y1 - box.y0 < 2) continue;
+      if (mixed && !i) { box.x0 = 0; box.y0 = y; box.x1 = W; box.y1 = y + n; }
       // No finer than the result can show.
-      const piece = await p.read(box, Math.max(4e4, ((box.x1 - box.x0) * (box.y1 - box.y0)) / Math.max(1, (fine[i] / g) ** 2 / 1.3))), s = piece.raster.data, bw = piece.raster.w, mx = bw - 1.001, my = piece.raster.h - 1.001, B = 16;
+      const piece = await p.read(box, Math.max(4e4, ((box.x1 - box.x0) * (box.y1 - box.y0)) / Math.max(1, (fine[i] / g) ** 2 / 1.3))), s = piece.raster.data, bw = piece.raster.w, mx = bw - 1.001, my = piece.raster.h - 1.001;
+      const copy = !!mixed && !i && bw === W && piece.raster.h === n;
+      if (copy) out.set(s.subarray(0, W * n * 4), y * W * 4);
       for (let Y0 = 0; Y0 < n; Y0 += B) for (let Xb = X0 - (X0 % B); Xb < X1; Xb += B) {
+        if (mixed && !mixed[((y + Y0) / B) * across + Xb / B] && (copy || i)) continue;
         const q = [sees(Xb, y + Y0), sees(Xb + B, y + Y0), sees(Xb, y + Y0 + B), sees(Xb + B, y + Y0 + B)].map((v) => ({ x: (v.x - piece.x) / piece.k - 0.5, y: (v.y - piece.y) / piece.k - 0.5 })), [a, b, c, e] = q;
         for (let Y = Y0; Y < Math.min(n, Y0 + B); Y++) {
           const t = (Y - Y0) / B, lx = a.x + (c.x - a.x) * t, ly = a.y + (c.y - a.y) * t, stepX = (b.x + (e.x - b.x) * t - lx) / B, stepY = (b.y + (e.y - b.y) * t - ly) / B, fy = Math.min(gh - 1.001, Math.max(0, ((y + Y + 0.5) * d) / k - 0.5)), cy = fy | 0, v = fy - cy;
@@ -251,7 +264,8 @@ async function stack(front: Raster, small: Raster[], back: H[], fine: number[], 
     const share = (i: number) => { let t = 0, a = 0; const f = through(back[i]); for (let y = 5; y < h; y += 12) for (let x = 5; x < w; x += 12) { const q = f(x, y); if (q.x > 0 && q.y > 0 && q.x < small[i].w && q.y < small[i].h) { a++; t += has[y * w + x]; } } return a ? t / a : 0; };
     const ready = rest.filter((i) => share(i) > 0.02), i = (ready.length ? ready : rest).sort((a, b) => fine[a] - fine[b])[0];
     rest.splice(rest.indexOf(i), 1);
-    const straight = through(back[i]), g = greyAt(small[i], 1), first = lay(g, w, h, straight), both = first.has.map((v, p) => v * has[p]);
+    const g = greyAt(small[i], 1); back[i] = realign({ v: so, w, h }, g, back[i]);
+    const straight = through(back[i]), first = lay(g, w, h, straight), both = first.has.map((v, p) => v * has[p]);
     const move = settle(so, first.v, both, w, h), to: Shift = (x, y) => { const m = move(x, y); return straight(x + m.x, y + m.y); };
     const now = lay(g, w, h, to), over = now.has.map((v, p) => v * has[p]);
     // One exposure for the whole photo, each colour by itself; then a slow correction for uneven light.
@@ -274,7 +288,7 @@ async function stack(front: Raster, small: Raster[], back: H[], fine: number[], 
       const p = y * w + x; if (!now.has[p]) continue;
       const s = to(x, y), t = Math.max(0, Math.min(1, Math.min(s.x, s.y, W - 1 - s.x, H_ - 1 - s.y) / per / soft)), smooth = t * t * (3 - 2 * t);
       // Over something as fine as itself it adds nothing but a second line a hair beside the first.
-      const m = has[p] ? smooth * (1 - glare[p]) * (fine[i] > finest[p] * 1.12 || a[p] / Math.max(1e-6, wide[p]) - (b[p] / Math.max(1e-6, wide[p])) * bright > 30 ? 1 : 0) : 1;
+      const m = has[p] ? (read(move.trust, x, y) > 0.7 ? 1 : 0) * smooth * (1 - glare[p]) * (fine[i] > finest[p] * 1.12 || a[p] / Math.max(1e-6, wide[p]) - (b[p] / Math.max(1e-6, wide[p])) * bright > 30 ? 1 : 0) : 1;
       share_[p] = has[p] ? Math.max(m, 0) : 1;
       if (m > 0.5) finest[p] = fine[i];
     }

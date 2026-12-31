@@ -34,11 +34,11 @@ export function WhitenScreen({ map, onStep, onNext, onExit }: { map: MapDoc; onS
   const due = !!map.due, failed = trouble ?? (job?.phase === 'failed' ? job.error ?? 'Something went wrong.' : null);
   /** Cleans the photo again with other settings. Its shape stays, so the placement does too. */
   const again = (change: Partial<MapDoc>) => { updateMap(map.id, (m) => ({ ...m, ...change, due: true })); setSorting(false); look(map.id, true, true); };
-  async function more(from: 'camera' | 'library') {
+  async function more() {
     setTrouble(null); setBusy('Opening…');
     await breathe();
     try {
-      const r = await addPhotos(map, from, setBusy);
+      const r = await addPhotos(map, setBusy);
       if (r) { updateMap(map.id, (m) => ({ ...m, ...r })); look(map.id); onStep(2); }
     } catch (e) { setTrouble(String((e as Error)?.message ?? e)); } finally { setBusy(null); }
   }
@@ -67,8 +67,7 @@ export function WhitenScreen({ map, onStep, onNext, onExit }: { map: MapDoc; onS
   const spent = lastTimings().filter((t) => NAMES[t.op]).slice(-4), n = (v: number) => Math.round(v).toLocaleString('en');
   const morePhotos = (
     <View style={s.row}>
-      <Button label="Take another photo" style={s.half} disabled={!!busy} onPress={guard(() => void more('camera'))} />
-      <Button label="Add photos" style={s.half} disabled={!!busy} onPress={guard(() => void more('library'))} />
+      <Button label="Add photos" style={s.half} disabled={!!busy} onPress={guard(() => void more())} />
     </View>
   );
 
@@ -106,7 +105,7 @@ export function WhitenScreen({ map, onStep, onNext, onExit }: { map: MapDoc; onS
           ) : sorting ? (
             <>
               <Text style={s.title}>What belongs to the map?</Text>
-              <Text style={s.hint}>Tap a part to change what it is. Green is the legend: it is shown under the map, not on it. Dashed parts are left out.</Text>
+              <Text style={s.hint}>Tap a part to change what it is. Green: legend. Dashed: left out.</Text>
               <Button label="Draw it like this" kind="primary" disabled={!has('map')} onPress={() => { setSorting(false); draw(map.id); }} />
               <View style={s.row}>
                 <Button label="Mark the legend myself" style={s.half} onPress={() => setMark({})} />
@@ -136,7 +135,6 @@ export function WhitenScreen({ map, onStep, onNext, onExit }: { map: MapDoc; onS
                 <View style={s.switch}>
                   <View style={{ flex: 1 }}>
                     <Text style={s.switchText}>Background is matte</Text>
-                    <Text style={s.small}>Skips the search for reflections and glare.</Text>
                   </View>
                   <Switch accessibilityLabel="Background is matte" value={!!map.matte} disabled={!!busy} onValueChange={(v) => again({ matte: v || undefined })} />
                 </View>
@@ -145,7 +143,6 @@ export function WhitenScreen({ map, onStep, onNext, onExit }: { map: MapDoc; onS
                 <View style={s.switch}>
                   <View style={{ flex: 1 }}>
                     <Text style={s.switchText}>NParks’ printed colours</Text>
-                    <Text style={s.small}>Recognised on this sign. Off keeps the photo’s colours.</Text>
                   </View>
                   <Switch accessibilityLabel="NParks’ printed colours" value={!map.asPhoto} disabled={!!busy} onValueChange={(v) => again({ asPhoto: v ? undefined : true })} />
                 </View>

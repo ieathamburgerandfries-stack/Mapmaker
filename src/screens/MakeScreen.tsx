@@ -67,7 +67,7 @@ export function MakeScreen(props: { map: MapDoc; step?: number; onMap: (id: stri
   if (step === PATHS && colours) return <WhitenScreen map={map} onStep={go} onNext={() => setColours(false)} onExit={props.onHome} />;
   if (step === PLACE || step === PATHS) {
     return (
-      <MapScreen key={step} map={map} job={step === PLACE ? 'place' : 'paths'} onNext={() => go(step === PLACE ? PATHS : FINISH)} onColours={() => setColours(true)} onBack={props.onHome} onSwitch={() => {}}
+      <MapScreen key={step} map={map} job={step === PLACE ? 'place' : 'paths'} onNext={() => go(step === PLACE ? PATHS : FINISH)} onColours={() => setColours(true)} onBack={props.onHome} onSwitch={() => {}} onKeepOld={props.onOpen}
         onStep={go} bar={<StepBar step={step} reached={reached(map)} onStep={go} onExit={props.onHome} title={map.name} />} />
     );
   }

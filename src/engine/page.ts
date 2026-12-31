@@ -139,6 +139,15 @@ async function perform(op: Op, args: unknown, note: (v: number) => void): Promis
 }
 
 const host: Host = {
+  jpeg: async (r, quality) => {
+    const c = document.createElement('canvas'); c.width = r.w; c.height = r.h;
+    const x = c.getContext('2d'); if (!x) return null;
+    x.putImageData(new ImageData(r.data as unknown as Uint8ClampedArray<ArrayBuffer>, r.w, r.h), 0, 0);
+    // Too large a canvas stays empty without a word.
+    if ([[0, 0], [r.w - 1, r.h - 1], [r.w >> 1, r.h >> 1]].some(([X, Y]) => x.getImageData(X, Y, 1, 1).data[3] !== 255)) { c.width = c.height = 1; return null; }
+    const b = await new Promise<Blob | null>((ok) => c.toBlob(ok, 'image/jpeg', quality / 100)); c.width = c.height = 1;
+    return b && b.type === 'image/jpeg' ? new Uint8Array(await b.arrayBuffer()) : null;
+  },
   photo, pause, most: 24e6, rows: 512, known: mapsOf(KNOWN),
   get: async (url) => (await ask<{ body: Uint8Array }>('get', { url })).body,
   buildings: (at: LatLng, radius: number) => ask<Building[]>('buildings', { at, radius }),

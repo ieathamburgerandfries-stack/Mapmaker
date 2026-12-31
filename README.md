@@ -20,7 +20,7 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | PDF | Any map or folder saves as a PDF on pure white, with its scale bar, north arrow and position. The same PDF opens in Mapmaker again with nothing lost. |
 | Outdoor or indoor | Asked when adding. *Outdoor* slides the drawn roads over the real ones until they fit; *Indoor* finds the walls and fits the plan to its building. |
 | Angled photos | Floor plans are straightened by themselves, from their own right angles. Park signs have none, so for those drag four handles onto the board's corners; a magnifying glass shows the spot under your finger. If the bottom is cut off, the top and two sides are enough. |
-| Overview and detail | Maps of the same place find each other. The overview outlines the detailed one; *Closer* and *Wider* switch between them, keeping your position and destination. |
+| Overview and detail | Maps of the same place find each other. The overview outlines the detailed one: tap inside the outline to route there or open that map. A button in the corner goes back out to the bigger map. Your position and destination come along. A second map of the same ground is noticed when it is placed. |
 | One photo is enough | For the park maps NParks publishes, the sign itself is recognised on the photo: it is then straightened, cut out, coloured and named without a tap. |
 | Glare and reflections | Cleaning goes on by itself while you place the map. It finds the walls and lines first and protects them, then takes reflections out of a single photo: they add light but leave the ink's colour, so the print can be told from them. If a reflection still covers part of the board, the app says so and takes another photo from one step to the side: reflections move and the print does not. |
 | Everything around the plan | Turned to plain white. Tap a part to change what it is: map, legend or left out. |
@@ -166,7 +166,7 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
   computer, from photo to finished 24-megapixel map. If that page does not start, the app's own engine does it, slower and up to 12.5 megapixels. *Clean up*, *More* says how long each step took and where.
   After changing anything under `src/lib` or `src/engine`, `npm run engine` remakes the page (`npm start` and `npm run share` do so themselves, and a test checks it).
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (173 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (174 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
@@ -215,7 +215,7 @@ src/imageio.ts               picture pixels in and out (expo-image-manipulator +
 src/components/MapCanvas.tsx pan / pinch / tap picture with an SVG overlay
 src/engine/                  heavy work in the phone's browser engine: the operations (core.ts), the page (page.ts), the app's side (index.tsx)
 src/work.ts                  looking at and drawing pictures in the background, one at a time
-src/once.ts                  one system screen (picker, camera, share sheet) at a time
+src/once.ts                  one system screen (picker, file chooser, share sheet) at a time
 src/steps.tsx                the numbered steps and their dropdown
 src/screens/                 LibraryScreen (home), MakeScreen (the steps: AddMap, Straighten, Floors, Map, Whiten, Details, Done), CornersScreen (straighten by hand), MapScreen (place, paths, use)
 src/components/Accuracy.tsx  checking how far off a map is, on the spot (sums in src/lib/checks.ts, kept by src/checks.ts)

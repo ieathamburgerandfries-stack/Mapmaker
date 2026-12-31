@@ -29,6 +29,7 @@ export type Host = {
   /** From the internet. */ get(url: string): Promise<Uint8Array>;
   buildings(at: LatLng, radius: number): Promise<Building[]>;
   pause(): Promise<void>;
+  /** A quicker way to a JPEG than the one written in JavaScript. */ jpeg?(r: Raster, quality: number): Promise<Uint8Array | null>;
   /** Published park maps that can be recognised. */ known?: KnownMap[];
   /** Most pixels of a finished picture, and rows worked on at a time when joining. */ most: number; rows: number;
 };
@@ -129,7 +130,7 @@ export function core(host: Host) {
       const j = await join(await asPhoto(a.base, host.most), await Promise.all(a.others.map((p) => asPhoto(p, mostOfClose))), {
         mode: a.mode, frame: straight ? { h: l!.h, w: l!.clean.w, h2: l!.clean.h } : undefined, most: host.most, longest: 6000, rows: host.rows, pause: host.pause, note,
       });
-      return j && { image: pic(j.raster, 95), used: j.used, cover: j.cover, flat: straight };
+      return j && { image: { bytes: (await host.jpeg?.(j.raster, 95).catch(() => null)) ?? jpegOf(j.raster, 95), w: j.raster.w, h: j.raster.h }, used: j.used, cover: j.cover, flat: straight };
     },
     /** Slides a floor plan over everything built around a position. */
     async seek(a: { image: PhotoRef; walls?: Px[]; here?: Px; takenHere: boolean; at: LatLng; reach: number }): Promise<Sought> {

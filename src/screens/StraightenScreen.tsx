@@ -47,7 +47,7 @@ export function StraightenScreen({ map, ahead, onStep, onNext, onExit, onReplace
     try { await go(); } catch (e) { setTrouble(String((e as Error)?.message ?? e)); } finally { setBusy(null); }
   }
   const again = (change: Partial<MapDoc>) => { updateMap(map.id, (m) => ({ ...m, ...change })); look(map.id); };
-  const more_ = (from: 'camera' | 'library') => attempt('Opening…', async () => { const r = await addPhotos(map, from, setBusy); if (r) again(r); });
+  const more_ = () => attempt('Opening…', async () => { const r = await addPhotos(map, setBusy); if (r) again(r); });
 
   /** Cuts the sheet into one map per floor, tied together by the marks made on each. All keep the sheet's own scale. */
   const saveFloors = (floors: Floor[]) => {
@@ -117,16 +117,15 @@ export function StraightenScreen({ map, ahead, onStep, onNext, onExit, onReplace
           ) : old ? (
             <>
               <Text style={s.title}>This is the picture now</Text>
-              <Text style={s.hint}>Go on, or start again from the photo.</Text>
               <Button label="Continue" kind="primary" onPress={onNext} />
               {map.source && <Button label="Straighten it again" onPress={guard(() => look(map.id))} />}
             </>
           ) : l ? (
             <>
               <Text style={s.title}>Is it straight?</Text>
-              <Text style={s.hint}>{`${how} The paper is whitened by itself, while you go on.`}</Text>
+              <Text style={s.hint}>{how}</Text>
               {!map.matte && (job?.look?.shine ?? 0) > 0.06 && (
-                <Text style={[s.hint, { color: colors.warn }]}>{`A reflection covers about ${Math.round(job!.look!.shine * 100)}% of the board. If print is missing there, take another photo from a step to the side: under More.`}</Text>
+                <Text style={[s.hint, { color: colors.warn }]}>{`A reflection covers about ${Math.round(job!.look!.shine * 100)}% of the board. If print is missing there, add one taken from a step to the side: More.`}</Text>
               )}
               {second && <Text style={[s.hint, { color: colors.warn }]}>There seems to be another floor on this sheet.</Text>}
               {unsure && <Button label="Place the corners" kind="primary" disabled={!!busy} onPress={guard(() => setOpen('corners'))} />}
@@ -140,10 +139,8 @@ export function StraightenScreen({ map, ahead, onStep, onNext, onExit, onReplace
               {more ? (
                 <>
                   <View style={s.row}>
-                    <Button label="Take another photo" style={s.half} disabled={!!busy} onPress={guard(() => void more_('camera'))} />
-                    <Button label="Add photos" style={s.half} disabled={!!busy} onPress={guard(() => void more_('library'))} />
+                    <Button label="Add photos" style={s.half} disabled={!!busy} onPress={guard(() => void more_())} />
                   </View>
-                  <Text style={s.small}>From the side against reflections, close up for detail, or of a part that did not fit. The app tells which is which.</Text>
                   {(l.cut || map.whole) && <Button label={map.whole ? 'Cut the board out' : 'Keep what is around the board'} disabled={!!busy} onPress={guard(() => again({ whole: map.whole ? undefined : true }))} />}
                   {(map.corners || map.base) && <Button label="Start again from the original photo" disabled={!!busy} onPress={guard(() => again({ corners: undefined, base: undefined, matte: undefined, whole: undefined }))} />}
                   <Button label="Use the photo exactly as it is" disabled={!!busy} onPress={guard(() => { const o = map.source; forget(map.id); if (o) updateMap(map.id, (m) => ({ ...fresh(m), image: o.image, width: o.width, height: o.height, plain: undefined, legend: undefined })); onNext(); })} />

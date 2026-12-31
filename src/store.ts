@@ -4,6 +4,7 @@ import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 
 import { Backup, merge, legendOf } from './lib/backup';
+import { dropTiles } from './tiles';
 import { pxToGeo } from './lib/georef';
 import { refOf } from './lib/levels';
 import { autoFile, Folder, within } from './lib/library';
@@ -166,6 +167,7 @@ function dropFile(name: string | undefined) {
   try {
     const f = new File(Paths.document, name);
     if (f.exists) f.delete();
+    dropTiles(name);
   } catch (e) {
     console.warn('Mapmaker: could not delete image', e);
   }

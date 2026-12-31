@@ -59,6 +59,8 @@ export type MapDoc = {
   floor?: string;
   /** 'user' once its name or folder was chosen by hand: then neither is changed by itself. */
   filed?: 'user';
+  /** The user said this is not the same map as another of the same ground. */
+  apart?: true;
   /** Still being made: the furthest step reached. Gone once finished. */
   making?: number;
   /** Pictures added together, to be made one after the other. */

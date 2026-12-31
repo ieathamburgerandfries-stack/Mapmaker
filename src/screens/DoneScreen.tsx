@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { savePdf } from '../keep';
 import { refOf } from '../lib/levels';
-import { isGround, pathTo } from '../lib/library';
+import { pathTo } from '../lib/library';
 import type { MapDoc } from '../lib/types';
 import { imageUri, useMaps } from '../store';
 import { Button, colors, notify } from '../ui';
@@ -31,7 +31,6 @@ export function DoneScreen(props: {
       <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 24 }}>
         <View style={s.tick}><Text style={s.tickText}>✓</Text></View>
         <Text style={s.title}>{along.length ? `${along.length + 1} maps finished` : 'Map finished'}</Text>
-        <Text style={s.thanks}>Thanks for contributing. It is saved on this phone and ready to use.</Text>
         <Image source={{ uri: imageUri(map) }} style={s.preview} resizeMode="contain" />
         <Text style={s.name}>{map.name}</Text>
         <Text style={s.where}>{where ? `In ${where}` : 'Not in a folder'}</Text>
@@ -41,13 +40,6 @@ export function DoneScreen(props: {
           {map.legend && line(true, 'Its legend is kept apart: under the map, and on the PDF')}
           {line(map.edges.length > 0, map.edges.length ? 'Paths drawn: it can plan routes' : 'No paths: it shows your position but plans no routes')}
         </View>
-        {map.kind === 'floorplan' && placed && (
-          <Text style={s.note}>
-            {isGround(map.floor)
-              ? `The outline from ${map.outlineBy === 'onemap' ? 'OneMap' : 'OpenStreetMap'} is the building at ground level, which is this floor.`
-              : `Bear in mind: ${map.outlineBy === 'onemap' ? 'OneMap' : 'OpenStreetMap'} only shows the building’s outline at ground level. If this floor is larger or smaller than that, it may be a few metres off.`}
-          </Text>
-        )}
       </ScrollView>
       <View style={[s.foot, { paddingBottom: insets.bottom + 12 }]}>
         {next && <Button label={`Next picture (${next.at} of ${next.of})`} kind="primary" onPress={props.onNext} />}

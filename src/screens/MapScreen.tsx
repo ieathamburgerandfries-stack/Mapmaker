@@ -10,6 +10,7 @@ import {
   Switch,
   Text,
   TextInput,
+  Image,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -37,12 +38,12 @@ import { useLocation } from '../hooks/useLocation';
 import { compassPoint, formatDistance, formatWalkTime, haversine, parseLatLng } from '../lib/geo';
 import { bearingOnPicture, controlSpread, fitGeoRef, GeoRef, withTies, geoToPx, pxToGeo } from '../lib/georef';
 import type { RoadFit } from '../lib/junctions';
-import { covers, floorsOf, levels, Neighbour, placed, refOf, sameHouse, toOtherFloor } from '../lib/levels';
+import { covers, floorsOf, levels, Neighbour, placed, refOf, sameHouse, shareOn, toOtherFloor, twinsOf } from '../lib/levels';
 import { dist, progressAlong } from '../lib/polyline';
 import { findRoute, Route, snapToNetwork } from '../lib/routing';
 import type { ControlPoint, LatLng, MapDoc, Px } from '../lib/types';
-import { fileUri, imageUri, newId, setPicture, updateMap, useMaps } from '../store';
-import { Button, colors, confirm, notify } from '../ui';
+import { fileUri, imageUri, newId, removeMap, setPicture, updateMap, useMaps } from '../store';
+import { Button, colors, confirm, notify, Sheet } from '../ui';
 import { replaceRoute } from '../lib/tracks';
 import { cornersFor, draw, foundOn, look, PHOTO_REACH, pictureOf, seek, seekParks, seekRoads, tracksAhead, tracksOn, useJob } from '../work';
 
@@ -67,8 +68,9 @@ export type Arrival = {
  * One map. `use` shows it: where the user is, and routes. The other two are steps in making it, under the step bar:
  * `place` puts it on the world (starting by itself on a map that is not placed yet) and `paths` traces the walkways.
  */
-export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onEdit, onStep, onColours }: {
+export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onEdit, onStep, onColours, onKeepOld }: {
   map: MapDoc; job: 'use' | 'place' | 'paths'; bar?: React.ReactNode; arrive?: Arrival; onBack: () => void; onSwitch: (id: string, arrive: Arrival) => void;
+  /** Making: this turned out to be a map the user has already; on to that one. */ onKeepOld?: (id: string) => void;
   /** Making: on to the next step. */ onNext?: () => void; onStep?: (n: number) => void; /** Making: the colours and legend of the final picture. */ onColours?: () => void;
   /** Using: change something about this map. */ onEdit?: () => void;
 }) {
@@ -172,12 +174,25 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   }, [offMap, georef, gpsPx, loc.coords, map.width, map.height]);
 
   // ---- Other maps of the same place, closer up or further out ------------
-  const { closer, wider } = useMemo(() => levels(map, maps), [map, maps]);
+  const { closer, wider, beside } = useMemo(() => levels(map, maps), [map, maps]);
   // Other floors of this building first: their lifts stand on the very same spots.
   const lenders = useMemo(() => maps.filter((m) => m.id !== map.id).map((m) => placed(m, maps)).filter((n) => !!n).sort((a, b) => Number(sameHouse(map, b.map)) - Number(sameHouse(map, a.map))), [maps, map]);
   const twin = lenders[0] && sameHouse(map, lenders[0].map) ? lenders[0].map : undefined;
   const hereGeo: LatLng | null = manualPx && georef ? pxToGeo(georef, manualPx) : loc.coords;
-  const inside = hereGeo ? closer.find((n) => covers(n, hereGeo)) : undefined; // the closest look at where the user is
+  // Outlined on this map, to be tapped. One that would lie over nearly all of it goes with the buttons instead.
+  const me = useMemo(() => placed(map, maps), [map, maps]);
+  const { outlined, over } = useMemo(() => ({ outlined: [...closer, ...beside.filter((n) => me && shareOn(me, n) < 0.6)], over: beside.filter((n) => me && shareOn(me, n) >= 0.6) }), [closer, beside, me]);
+  const [named, setNamed] = useState<string | null>(null); // the one whose name was tapped, which stands above its outline
+  const nameAt = (n: Neighbour, k: number) => { const ring = n.ring.map((g) => geoToPx(savedRef!, g)); return { ring, x: ring.reduce((t, p) => t + p.x, 0) / 4, y: Math.max(Math.min(...ring.map((p) => p.y)) - 6 * k, 14 * k) }; };
+  const under = tapped && savedRef ? outlined.filter((n) => n.map.id === named || covers(n, pxToGeo(savedRef, tapped))).sort((a, b) => Number(b.map.id === named) - Number(a.map.id === named)).slice(0, 3) : [];
+  const [twins, setTwins] = useState<Neighbour[] | null>(null);
+  const placedNow = useRef(() => {});
+  useEffect(() => { placedNow.current = placedNext; });
+  /** On from placing it, unless there is a map of the very same ground already. */
+  function placedNext() {
+    const same = job === 'place' && !map.apart ? twinsOf(map, maps) : [];
+    if (same.length) setTwins(same); else onNext?.();
+  }
   function step(n: Neighbour, isCloser: boolean) {
     if (!savedRef) return;
     const seen = pxToGeo(savedRef, canvas.current?.center() ?? { x: map.width / 2, y: map.height / 2 });
@@ -250,7 +265,10 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   function onTap(p: Px, k: number) {
     if (busy) return;
     if (check.on) return check.tap(p);
-    if (mode === 'navigate') return setTapped(p);
+    if (mode === 'navigate') {
+      setNamed((savedRef && outlined.find((n) => { const a = nameAt(n, k); return Math.abs(p.x - a.x) < 4 * k * n.map.name.length && Math.abs(p.y - a.y + 4 * k) < 16 * k; })?.map.id) ?? null);
+      return setTapped(p);
+    }
     if (mode === 'calibrate') {
       if (candidate || averaging) return;
       setTrouble(null);
@@ -841,13 +859,14 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       {!!dots && chosen && <Circle cx={chosen.x} cy={chosen.y} r={9 * k} fill={colors.path} stroke="#fff" strokeWidth={2.5 * k} />}
 
       {/* Where a more detailed map takes over */}
-      {mode !== 'paths' && !candidate && savedRef && closer.map((n) => {
-        const ring = n.ring.map((g) => geoToPx(savedRef, g)), top = ring.reduce((a, b) => (b.y < a.y ? b : a));
-        const cx = ring.reduce((t, p) => t + p.x, 0) / 4;
+      {mode !== 'paths' && !candidate && savedRef && outlined.map((n) => {
+        const { ring, x, y } = nameAt(n, k);
         return (
           <G key={n.map.id}>
-            <Polygon points={pts(ring)} fill={colors.accent} fillOpacity={0.07} stroke={colors.accent} strokeWidth={2 * k} strokeDasharray={`${7 * k} ${5 * k}`} />
-            <SvgText x={cx} y={Math.max(top.y - 6 * k, 14 * k)} fontSize={12 * k} fontWeight="700" textAnchor="middle" fill={colors.accent} stroke="#fff" strokeWidth={0.4 * k}>{n.map.name}</SvgText>
+            <Polygon points={pts(ring)} fill={tapped && under.includes(n) ? colors.accent : 'none'} fillOpacity={0.12} stroke={colors.accent} strokeWidth={2 * k} strokeDasharray={`${7 * k} ${5 * k}`} />
+            <SvgText x={x} y={y} fontSize={13 * k} fontWeight="700" textAnchor="middle" fill={colors.accent} stroke="#fff" strokeWidth={4 * k} strokeLinejoin="round">{n.map.name}</SvgText>
+            {/* Once more without its outline: a stroke is drawn over the letters, half of it inside them. */}
+            <SvgText x={x} y={y} fontSize={13 * k} fontWeight="700" textAnchor="middle" fill={colors.accent}>{n.map.name}</SvgText>
           </G>
         );
       })}
@@ -932,14 +951,14 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
 
   const navigatePanel = check.on ? check.panel : tapped ? (
     <>
-      <Text style={s.panelTitle}>Selected point</Text>
+      <Text style={s.panelTitle} numberOfLines={1}>{under.length ? under[0].map.name : 'Selected point'}</Text>
+      {under.map((n) => <Button key={n.map.id} label={under.length > 1 ? `Open ${n.map.name}` : 'Open this map'} style={{ marginBottom: 8 }} onPress={() => step(n, closer.includes(n))} />)}
       <View style={s.row}>
         <Button label="Route here" kind="primary" style={{ flex: 1 }} onPress={() => startRoute(tapped)} />
         <Button label="I'm here" style={{ flex: 1 }}
           onPress={() => { setManualPx(tapped); setTapped(null); }} />
         <Button label="Cancel" onPress={() => setTapped(null)} />
       </View>
-      <Text style={s.hint}>&quot;I&apos;m here&quot; places you on the map by hand, for indoors or wherever GPS is poor.</Text>
     </>
   ) : nav && route && progress ? (
     <>
@@ -972,7 +991,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         <Text style={s.hint}>GPS is usually weak indoors. If the dot drifts, tap where you are and choose &quot;I&apos;m here&quot;.</Text>
       )}
       {!map.edges.length && (
-        <Text style={s.hint}>Want routes? Trace the walkways: Edit, step 4. Your position works without them.</Text>
+        <Text style={s.hint}>No paths drawn, so no routes: Edit, step 4.</Text>
       )}
       {!!georef && job === 'use' && !manualPx && <View style={[s.row, { marginTop: 8 }]}><Button label="Check accuracy" onPress={check.start} /></View>}
     </>
@@ -1026,7 +1045,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             edit(accepted);
             setTool(null);
             setCandidate(null);
-            onNext?.(); // placed: on to the paths, not back to the start of this step
+            setTimeout(() => placedNow.current(), 0); // placed: on to the paths, not back to the start of this step
           }} />
         {bfit.fits.length > 1 && candidate.osm[0] === bfit.ring && (
           <Button label={bfit.found ? 'Another' : 'Turn it'} style={{ flex: 1 }} onPress={() => showFit({ ...bfit, at: (bfit.at + 1) % bfit.fits.length })} />
@@ -1041,8 +1060,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         {doubt.length ? `${doubt.length} of ${map.edges.length} detected segments have no real path nearby` : 'Every detected segment has a real path under it'}
       </Text>
       <Text style={s.hint}>
-        Shown in red. They are usually lettering, borders or reflections that share the walkway&apos;s colour. Paths
-        missing from the reference data would also show up here, so look before removing.
+        Shown in red: usually lettering or borders. Look before removing.
       </Text>
       <View style={[s.row, { marginTop: 8 }]}>
         {doubt.length > 0 && (
@@ -1171,13 +1189,13 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       </Text>
       <Text style={s.hint}>
         {georef
-          ? `Go on, or improve it below. One pixel is about ${georef.metersPerPx.toFixed(2)} m${map.roads && indoor ? '; walls stretched onto the outline' : ''}.${indoor && map.osm?.length ? ' OpenStreetMap only has the building’s outline at ground level.' : ''}`
+          ? `One pixel is about ${georef.metersPerPx.toFixed(2)} m.`
           : indoor
           ? twin
             ? `${twin.name} is already placed. Tap a lift or stair here, then “Point at it on another map” and tap the same one there. Two of them, far apart, place this floor.`
             : floors.length > 1
             ? 'For a station, tap two exits on this plan and pick them by name: far apart is best. The other floors follow. For an ordinary building, fit the plan to its outline instead.'
-            : 'It is placed by its shape, from where the photo was taken or where you are now. If that finds nothing, search for the building by name, or tap two spots on the plan you can find in real life and stand on each.'
+            : 'Placed by its shape. If that finds nothing, search for the building by name, or stand on two spots and tap each.'
           : 'A sign is placed by its roads, or by the outline of its park, from where the photo was taken or where you are now. If that finds nothing, start with the "You are here" marker, or tap a spot you can find in real life. Two pins far apart are enough; four or more, spread out, correct a distorted drawing.'}
         {georef && map.controlPoints.length > 1 && spread < 50 ? ` Your pins are only ${Math.round(spread)} m apart: spread them out for a steadier fit.` : ''}
       </Text>
@@ -1236,8 +1254,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             )}
           </View>
           <Text style={s.hint}>
-            {'For signs with trails but few roads: matches the walkways you traced to real ones.'}
-            {osmPx ? ` Purple lines: ${OSM_CREDIT}; ${SG_CREDIT}.` : ''}
+            {osmPx ? `Purple lines: ${OSM_CREDIT}; ${SG_CREDIT}.` : ''}
           </Text>
           {savedRef && map.osm && map.edges.length > 0 && (
             <Button label="Check detected paths against the real ones" style={{ marginTop: 8 }}
@@ -1280,8 +1297,8 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       </Text>
       <Text style={s.hint}>
         {!detect.colours.length
-          ? 'Everything drawn in that colour is traced. Zoom in for thin ones. Not needed for your position, only for planned routes.'
-          : detect.auto ? 'By themselves, from the real roads and paths that run here. Tap a path that is missing to add its colour, or a colour below to take it out.'
+          ? 'Everything drawn in that colour is traced.'
+          : detect.auto ? 'Tap a missing path to add its colour, or a colour below to take it out.'
           : 'Tap another path to add its colour. Tap a colour below to take it out again.'}
       </Text>
       {detect.colours.length > 0 && (
@@ -1315,10 +1332,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         {map.edges.length ? `${map.edges.length} path segments` : 'Trace the walkways, or skip this'}
       </Text>
       <Text style={s.hint}>
-        {indoor
-          ? 'Only needed for planned routes, and usually not worth it on a floor plan: your position shows without them. '
-          : 'Only needed for planned routes: your position shows without them. '}
-        To draw, tap along a walkway. Tap a point to carry on from it or to join two paths; tap a line to add a junction.
+        Only for planned routes. To draw, tap along a walkway; tap a point to carry on from it.
       </Text>
       <Button label="Pick path colours" kind="primary" style={{ marginTop: 8 }}
         onPress={() => {
@@ -1372,6 +1386,15 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             <Text style={s.busyText}>{busy ?? (drawn ? 'Finding the paths…' : making?.phase === 'drawing' ? `Turning to its final colours… ${Math.round(making.share * 100)}%` : 'Whitening the paper…')}</Text>
           </View>
         )}
+        {job === 'use' && !check.on && wider.length + over.length > 0 && (
+          <View style={s.out} pointerEvents="box-none">
+            {[...wider.slice(0, 2), ...over.slice(0, 1)].map((n) => (
+              <Pressable key={n.map.id} accessibilityRole="button" accessibilityLabel={`Open ${n.map.name}`} style={s.outBtn} onPress={() => step(n, false)}>
+                <Text style={s.outText} numberOfLines={1}>{`⤢ ${n.map.name}`}</Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
         {userPx && !offMap && !check.on && (
           <Pressable accessibilityLabel="Centre on my position" style={s.locate}
             onPress={() => canvas.current?.centerOn(userPx, 2)}>
@@ -1385,17 +1408,6 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         {floors.length > 1 && !candidate && !pending && !tool && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginBottom: 10 }} contentContainerStyle={s.row}>
             {floors.map((f) => <Button key={f.id} label={floorName(f)} kind={f.id === map.id ? 'primary' : 'plain'} onPress={() => toFloor(f)} />)}
-          </ScrollView>
-        )}
-        {/* Always there, wherever the user is: planning a visit from home counts too. Only out of the way mid-task. */}
-        {!detect && !candidate && !pending && !tool && !naming && !averaging && (closer.length > 0 || wider.length > 0) && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginBottom: 10 }} contentContainerStyle={s.row}>
-            {closer.map((n) => (
-              <Button key={n.map.id} label={`Closer: ${n.map.name}`} kind={n === inside ? 'primary' : 'plain'} onPress={() => step(n, true)} />
-            ))}
-            {wider.slice(0, 2).map((n) => (
-              <Button key={n.map.id} label={`Wider: ${n.map.name}`} kind={offMap && !!hereGeo && covers(n, hereGeo) ? 'primary' : 'plain'} onPress={() => step(n, false)} />
-            ))}
           </ScrollView>
         )}
         {/* Scrolls when long, so the map above always keeps at least half the screen. */}
@@ -1416,12 +1428,29 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         {onNext && !candidate && !tool && !averaging && (
           <View style={s.foot}>
             {job === 'place'
-              ? <Button label={savedRef ? 'Continue' : 'Skip: leave it unplaced'} kind={savedRef ? 'primary' : 'plain'} disabled={!!busy} style={{ flex: 1 }} onPress={onNext} />
+              ? <Button label={savedRef ? 'Continue' : 'Skip: leave it unplaced'} kind={savedRef ? 'primary' : 'plain'} disabled={!!busy} style={{ flex: 1 }} onPress={placedNext} />
               : <Button label={map.edges.length || indoor || !drawn || finding ? 'Continue' : 'Skip: no paths needed'} kind="primary" disabled={!!busy || seeking} style={{ flex: 1 }} onPress={onNext} />}
           </View>
         )}
       </View>
       {check.results}
+      {twins && (
+        <View style={StyleSheet.absoluteFill}>
+          <Sheet title="You already have a map of this place" onClose={() => setTwins(null)}>
+            <View style={[s.row, { marginBottom: 6 }]}>
+              <Image source={{ uri: imageUri(twins[0].map) }} style={s.twin} resizeMode="contain" />
+              <Text style={[s.name, { textAlign: 'left' }]}>{twins[0].map.name}</Text>
+            </View>
+            <Button label="Keep both" kind="primary" onPress={() => { setTwins(null); updateMap(map.id, (m) => ({ ...m, apart: true })); onNext?.(); }} />
+            <Button label="Replace the old one with this" onPress={() => { const old = twins[0].map;
+              confirm(`Replace ${old.name}?`, 'The old map and its paths are deleted. This one takes its name and folder.', 'Replace', () => {
+                setTwins(null); removeMap(old.id); updateMap(map.id, (m) => ({ ...m, name: old.name, folder: old.folder, filed: 'user' })); onNext?.();
+              }); }} />
+            {onKeepOld && <Button label="Drop this one, open the old one" onPress={() => { const old = twins[0].map;
+              confirm('Drop this new map?', `It is deleted, and ${old.name} opens.`, 'Drop it', () => { onKeepOld(old.id); removeMap(map.id); }); }} />}
+          </Sheet>
+        </View>
+      )}
       {borrowing && lenders.length > 0 && (
         <BorrowPin from={lenders} onCancel={() => setBorrowing(false)} onPick={(g) => { setBorrowing(false); addPin(g); }} />
       )}
@@ -1439,6 +1468,10 @@ const s = StyleSheet.create({
   foot: { flexDirection: 'row', gap: 8, marginTop: 10 },
   back: { fontSize: 16, color: colors.accent, fontWeight: '600', paddingVertical: 8, paddingRight: 4 },
   name: { flex: 1, fontSize: 17, fontWeight: '700', color: colors.ink, textAlign: 'center' },
+  twin: { width: 84, height: 84, borderRadius: 8, borderWidth: 1, borderColor: colors.line, backgroundColor: '#fff' },
+  out: { position: 'absolute', left: 12, top: 12, maxWidth: '75%', gap: 8, alignItems: 'flex-start' },
+  outBtn: { minHeight: 40, paddingHorizontal: 14, borderRadius: 20, justifyContent: 'center', backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line },
+  outText: { fontSize: 15, fontWeight: '600', color: colors.accent },
   locate: {
     position: 'absolute', right: 12, bottom: 12, width: 48, height: 48, borderRadius: 24,
     backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line, alignItems: 'center', justifyContent: 'center',
