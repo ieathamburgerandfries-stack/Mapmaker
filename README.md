@@ -4,7 +4,7 @@ Turn a picture of any map into a live map. Photograph a theme-park map, a trail 
 mall floor plan, tell Mapmaker where two spots on it are in the real world, and it shows
 where you are, which way you are facing, and a route to wherever you tap.
 
-![Home page, adding a map, walkways found, lined up with real paths, live position](docs/screens.png)
+![Choosing pictures, straightening, final map and paths, naming, finished](docs/screens.png)
 
 *Screens show a made-up sample map with simulated GPS, from the version before the numbered steps.*
 
@@ -109,8 +109,8 @@ account are kept apart by Expo Go and may not appear in the published copy.
 Updating the app does not touch the maps on the phone: they are stored apart from its code. On top of that:
 
 - **From the computer** (`npx expo start`, phone on the same Wi-Fi), every map is copied to `saved-maps/` in this folder within
-  seconds of being made or changed: its picture and a `map.json`, with the version before as `map.previous.json`. Git ignores the
-  folder. Deleting a map on the phone leaves its copy. Not over `--tunnel`, which is public.
+  seconds of being made or changed: the finished map as `picture.jpg` or `.png` (the photo, while it is unfinished) and a `map.json` with its position and paths, with the version before as `map.previous.json`. Git ignores the
+  folder. Deleting a map on the phone leaves its copy. Not over `--tunnel`, which is public, and not from the published link: those maps are on the phone only.
 - **Anywhere**, *Backup* on the home page writes all maps into one file for Files, iCloud Drive or AirDrop, and reads it back, as it does any
   PDF saved by Mapmaker. Restoring adds missing maps and updates older ones; it never removes any.
 
