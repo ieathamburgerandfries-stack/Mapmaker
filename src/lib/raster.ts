@@ -255,7 +255,7 @@ export function colourMask(r: Raster, colours: RGB[], tolerance: number, dist = 
 }
 
 /** Sliding minimum (or maximum) over a square of side 2R + 1. */
-function slide(v: Float32Array, w: number, h: number, R: number, max: boolean): Float32Array {
+export function slide(v: Float32Array, w: number, h: number, R: number, max: boolean): Float32Array {
   const pass = (src: Float32Array, n: number, m: number, along: number, across: number) => {
     const out = new Float32Array(src.length);
     for (let j = 0; j < m; j++) for (let i = 0; i < n; i++) {

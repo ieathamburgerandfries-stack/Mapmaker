@@ -7,6 +7,7 @@ import { encodePng, pngWriter } from './png';
 import { findYouAreHere, isDark, Raster } from './raster';
 import type { Px } from './types';
 import { findUpright, frameOf, moved, straightLines } from './upright';
+import { Fill, fillAreas } from './fill';
 import { Inks, paint, readInks } from './parkColours';
 import { drawnLarger, settle, Tones } from './tones';
 
@@ -218,6 +219,13 @@ export function inksOf(l: Look): Inks | null {
   return i;
 }
 const inkCache = new WeakMap<Parts, Inks | null>();
+/** What each printed area of the map is, on the small copy. */
+function fillOf(l: Look, inks: Inks, box: Box): Fill {
+  const had = fills.get(inks), f = had ?? fillAreas(cut(l.plain, box), cut(l.clean, box), inks);
+  if (!had) fills.set(inks, f);
+  return f;
+}
+const fills = new WeakMap<Inks, Fill>();
 function findInks(l: Look): Inks | null {
   const box = l.settings.indoor || l.settings.asPhoto || l.dark ? null : keptBox(l.parts, l.clean.w, l.clean.h);
   if (!box) return null;
@@ -252,7 +260,7 @@ export async function drawIt(read: Reader, l: Look, pause: () => Promise<void> =
       p.r.data[o] = data[i]; p.r.data[o + 1] = data[i + 1]; p.r.data[o + 2] = data[i + 2];
     }
   }, pause, (v) => note(ink ? 0.75 * v : v));
-  const plainKey = stackLegend(key), legend = plainKey && inks ? await repaint(plainKey, inks, pause) : plainKey, map = whole ? await finish(whole, pause, (v) => note(0.75 + 0.25 * v), inks) : { png: png!.done(), w, h, s: 1, outline: undefined };
+  const plainKey = stackLegend(key), legend = plainKey && inks ? await repaint(plainKey, inks, pause) : plainKey, map = whole ? await finish(whole, pause, (v) => note(0.75 + 0.25 * v), inks, inks && fillOf(l, inks, box)) : { png: png!.done(), w, h, s: 1, outline: undefined };
   let here: Px | undefined;
   if (whole && l.settings.indoor) { const m = findYouAreHere(cut(l.clean, box)); if (m) here = { x: m.tip.x * g * map.s, y: m.tip.y * g * map.s }; }
   return { map, from: { x: area.x0 + bx / g, y: area.y0 + by / g, k: g * map.s }, outline: map.outline, here, legend: legend && { png: encodePng(legend), w: legend.w, h: legend.h }, plain: cut(l.plain, box) };
@@ -261,9 +269,9 @@ export async function drawIt(read: Reader, l: Look, pause: () => Promise<void> =
 const repaint = async (r: Raster, inks: Inks, pause: () => Promise<void>): Promise<Raster> => { const t = await paint(r, inks, 1, pause); return { w: t.w, h: t.h, data: t.strip(0, t.h) }; };
 
 /** The last touch, `s` times as large: a park map in its printed colours (see parkColours.ts), or a floor plan (see tones.ts) and its outer wall. */
-export async function finish(r: Raster, pause: () => Promise<void> = async () => {}, note: (share: number) => void = () => {}, inks: Inks | null = null): Promise<{ png: Uint8Array; w: number; h: number; s: number; outline?: Px[] }> {
+export async function finish(r: Raster, pause: () => Promise<void> = async () => {}, note: (share: number) => void = () => {}, inks: Inks | null = null, fill: Fill | null = null): Promise<{ png: Uint8Array; w: number; h: number; s: number; outline?: Px[] }> {
   await pause();
-  const t = inks ? { ...(await paint(r, inks, drawnLarger(r.w, r.h), pause)), outline: null } : await settle(r, undefined, pause), png = pngWriter(t.w, t.h);
+  const t = inks ? { ...(await paint(r, inks, drawnLarger(r.w, r.h), pause, fill)), outline: null } : await settle(r, undefined, pause), png = pngWriter(t.w, t.h);
   for (let y = 0; y < t.h; y += 200) { note(0.4 + (0.6 * y) / t.h); await pause(); const n = Math.min(200, t.h - y); png.add(t.strip(y, y + n), n); }
   return { png: png.done(), w: t.w, h: t.h, s: t.s, outline: t.outline?.map((p) => ({ x: p.x * t.s, y: p.y * t.s })) };
 }
@@ -274,7 +282,7 @@ export async function preview(l: Look, pause: () => Promise<void> = async () => 
   if (!box) return l.clean;
   const r = cut(l.clean, box), out: Raster = { w: l.clean.w, h: l.clean.h, data: l.clean.data.slice() as Uint8ClampedArray }, x0 = Math.floor(box.x0), y0 = Math.floor(box.y0), mine = new Uint8Array(r.w * r.h), d = r.data as Uint8ClampedArray;
   for (let y = 0, p = 0; y < r.h; y++) for (let x = 0; x < r.w; x++, p++) if (shows(l.parts, x + x0, y + y0)) mine[p] = 1; else d[p * 4] = d[p * 4 + 1] = d[p * 4 + 2] = 255;
-  const done = inks ? await paint(r, inks, 1, pause) : await settle(r, 1, pause), t = done.strip(0, r.h);
+  const done = inks ? await paint(r, inks, 1, pause, fillOf(l, inks, box)) : await settle(r, 1, pause), t = done.strip(0, r.h);
   if (!inks) found?.((done as Tones).outline?.map((p) => ({ x: p.x + x0, y: p.y + y0 })) ?? null);
   for (let y = 0, p = 0; y < r.h; y++) for (let x = 0; x < r.w; x++, p++) if (mine[p]) (out.data as Uint8ClampedArray).set(t.subarray(p * 4, p * 4 + 3), ((y + y0) * out.w + x + x0) * 4);
   return out;

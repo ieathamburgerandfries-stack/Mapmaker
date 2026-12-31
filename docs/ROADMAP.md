@@ -5,7 +5,7 @@ Last updated 30 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (169 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (170 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: five numbered steps, any of which can be redone from a dropdown: Picture, Straighten, Place, Final map and paths, Name and finish.
@@ -257,6 +257,12 @@ Limits:
 - Outline data (c) OpenStreetMap contributors.
 - On signs of more than 4.5 km across, roads have no say: streets lie so close together that anything fits.
 
+## One colour for each printed area
+
+Built 31 Dec 2026 (`src/lib/fill.ts`), after the faded Kallang sign came out blotchy. Colours used to be decided pixel by pixel, so stains and shade tipped parts of a building into another
+colour. Now the areas are told apart by the edges in the photo (print has edges, stains have none), each decides by majority which printed ink it is, and is filled with it; lettering goes on top.
+Only on signs whose NParks colours are recognised. Where a stain has a sharp edge, or an area is very small, some flecks remain. Grey smudges beside roads are kept on purpose: a faded road looks the same.
+
 ## Whitening beside placing, and paths by themselves
 
 Built 30 Dec 2026. The final picture is begun as soon as the photo is straight, and matching the map to the world runs in a second thread of the hidden page (`page.ts`), so the two do not wait
@@ -289,7 +295,7 @@ Known: a colour that a title or a building shares with a path is traced there to
 **Sharpness.** The step where a map was checked, and placing it, showed a small preview of about 1500 pixels, and the lines on top were drawn small and enlarged. *Colours and legend* in step 4 shows
 the final picture and says how many pixels it has and which engine made it; lines are redrawn at every zoom. If it says "slower engine", the picture was limited to 12.5 megapixels.
 
-Still weak on the new photos: a strong band of reflection on the Ang Mo Kio Avenue 5 sign hides part of a road without a warning, and grey buildings on the faded sign come out blotchy.
+Still weak on the new photos: a strong band of reflection on the Ang Mo Kio Avenue 5 sign hides part of a road without a warning, and small buildings on the faded sign keep some flecks.
 
 ## Roads from a pin
 

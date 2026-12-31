@@ -162,7 +162,7 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
   computer, from photo to finished 24-megapixel map. If that page does not start, the app's own engine does it, slower and up to 12.5 megapixels. *Clean up*, *More* says how long each step took and where.
   After changing anything under `src/lib` or `src/engine`, `npm run engine` remakes the page (`npm start` and `npm run share` do so themselves, and a test checks it).
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (169 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (170 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
@@ -181,6 +181,7 @@ src/lib/                     pure logic, no React (unit-tested)
   join.ts                    several photos made into one, at full sharpness
   junctions.ts               placing a map by its road junctions, from a pin
   roadslide.ts               placing a sign by all its roads, from the GPS position alone
+  fill.ts                    one solid colour for each printed area
   tracks.ts                  finding a placed map's paths from the real ones under it
   parks.ts                   placing a sign by the outline of its green areas, with its roads if it has any
   cutout.ts                  cutting an irregular board out of what is behind it

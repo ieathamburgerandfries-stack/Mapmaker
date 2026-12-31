@@ -1,3 +1,4 @@
+import type { Fill } from './fill';
 import type { Raster } from './raster';
 
 /**
@@ -139,6 +140,22 @@ const LIKE = 20;
 /** Greens and water tell the sets apart; a connector's green and the greys are much alike in all. */
 const TELLS: Record<string, number> = { park: 1, nature: 1, lawn: 1, garden: 1, water: 0.4, road: 0.15, building: 0.15, connector: 0.1 };
 
+/** The nearest known colour for every colour there is, to a step of 8; 255 where none is near. */
+function nearest(inks: Inks): Uint8Array {
+  let near = tables.get(inks);
+  if (near) return near;
+  near = new Uint8Array(32768).fill(255);
+  const { list } = inks;
+  for (let k = 0; k < 32768; k++) {
+    const c = labOf(((k >> 10) << 3) + 4, (((k >> 5) & 31) << 3) + 4, ((k & 31) << 3) + 4); let best = 13;
+    for (let i = 0; i < list.length; i++) { const a = apart(c, list[i].lab) * (list[i].name === 'connector' && dim(c) ? 0.65 : 1); if (a < best) { best = a; near[k] = i; } }
+  }
+  tables.set(inks, near);
+  return near;
+}
+const tables = new WeakMap<Inks, Uint8Array>();
+export const inkAt = ({ data: d }: Raster, inks: Inks, p: number) => nearest(inks)[((d[p * 4] >> 3) << 10) | ((d[p * 4 + 1] >> 3) << 5) | (d[p * 4 + 2] >> 3)];
+
 const smooth = (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 export type Painted = { w: number; h: number; s: number; strip: (y0: number, y1: number) => Uint8ClampedArray };
 
@@ -146,15 +163,11 @@ export type Painted = { w: number; h: number; s: number; strip: (y0: number, y1:
  * Draws the map in those colours, `s` times larger, with a sharp edge wherever two of them meet.
  * Only what is known is touched: a pixel of a known colour, or a blend of two known colours that both lie next to it.
  * Thin lines and small icons have no flat middle to tell their colour by, so they stay as photographed.
+ * `fill`: what each printed area as a whole was found to be (see fill.ts), which then goes before what a single pixel looks like.
  */
-export async function paint(r: Raster, inks: Inks, s = 1, pause: () => Promise<void> = async () => {}): Promise<Painted> {
+export async function paint(r: Raster, inks: Inks, s = 1, pause: () => Promise<void> = async () => {}, fill?: Fill | null): Promise<Painted> {
   const { w, h, data: d } = r, { list } = inks, n = list.length;
-  // The nearest known colour for every colour there is, to a step of 8.
-  const near = new Uint8Array(32768).fill(255);
-  for (let k = 0; k < 32768; k++) {
-    const c = labOf(((k >> 10) << 3) + 4, (((k >> 5) & 31) << 3) + 4, ((k & 31) << 3) + 4); let best = 13;
-    for (let i = 0; i < n; i++) { const a = apart(c, list[i].lab) * (list[i].name === 'connector' && dim(c) ? 0.65 : 1); if (a < best) { best = a; near[k] = i; } }
-  }
+  const near = nearest(inks);
   const at = (p: number) => near[((d[p * 4] >> 3) << 10) | ((d[p * 4 + 1] >> 3) << 5) | (d[p * 4 + 2] >> 3)];
   // Which colours have a flat middle, and where. A large photo is looked at in steps: that needs far less memory, and is quicker.
   const step = Math.max(1, Math.round(Math.max(w, h) / 1400)), gw = Math.ceil(w / step), gh = Math.ceil(h / step), R = 2;
@@ -179,26 +192,47 @@ export async function paint(r: Raster, inks: Inks, s = 1, pause: () => Promise<v
   for (let y = 0; y < gh; y++) { const a = Math.max(0, y - R), e = Math.min(gh - 1, y + R); for (let x = 0, p = y * gw; x < gw; x++, p++) { let m = 0; for (let Y = a, q = a * gw + x; Y <= e; Y++, q += gw) m |= mask[q]; next[p] = m; } }
   mask = next;
   await pause();
+  // Which inks fill the areas round an edge: the edge is drawn between those, and no others.
+  const fw = fill?.w ?? 0, fh = fill?.h ?? 0, round = fill ? new Uint32Array(fw * fh) : null;
+  if (fill) for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) {
+    const p = y * fw + x; if (fill.ink[p] !== 254) continue;
+    let m = 0, open = false;
+    for (let Y = Math.max(0, y - 4); Y <= Math.min(fh - 1, y + 4); Y++) for (let X = Math.max(0, x - 4); X <= Math.min(fw - 1, x + 4); X++) { const k = fill.ink[Y * fw + X]; if (k === 255) open = true; else if (k < 32) m |= 1 << k; }
+    round![p] = open ? 0 : m;
+  }
   const W = w * s, H = h * s, dark = list.reduce((t, k, i) => (k.name === 'connector' || (i > 1 && k.lab[0] < 45) ? t | (1 << i) : t), 0); // dark inks other than black
   return { w: W, h: H, s, strip: (y0, y1) => {
     const out = new Uint8ClampedArray((y1 - y0) * W * 4), c = [0, 0, 0], steep = 1.6 * s, cand = new Uint8Array(33), nine = (p: number, i: number) => { const x = p % w, y = (p / w) | 0; if (!x || !y || x === w - 1 || y === h - 1) return d[p * 4 + i]; let a = 4 * d[p * 4 + i]; for (const q of [p - 1, p + 1, p - w, p + w]) a += 2 * d[q * 4 + i]; for (const q of [p - w - 1, p - w + 1, p + w - 1, p + w + 1]) a += d[q * 4 + i]; return a / 16; };
     for (let y = y0, o = 0; y < y1; y++) {
-      const fy = Math.max(0, Math.min(h - 1, (y + 0.5) / s - 0.5)), Y = Math.min(h - 2, fy | 0), v = fy - Y, sy = Math.min(h - 1, (y / s) | 0), near0 = sy * w, row = ((sy / step) | 0) * gw;
+      const fy = Math.max(0, Math.min(h - 1, (y + 0.5) / s - 0.5)), Y = Math.min(h - 2, fy | 0), v = fy - Y, sy = Math.min(h - 1, (y / s) | 0), frow = fill ? Math.min(fh - 1, ((sy * fh) / h) | 0) * fw : 0, near0 = sy * w, row = ((sy / step) | 0) * gw;
       for (let x = 0; x < W; x++, o += 4) {
-        const sx = Math.min(w - 1, (x / s) | 0), p = near0 + sx, m = mask[row + ((sx / step) | 0)], mine = at(p);
+        const sx = Math.min(w - 1, (x / s) | 0), p = near0 + sx, fp = fill ? frow + Math.min(fw - 1, ((sx * fw) / w) | 0) : 0, own = fill ? fill.ink[fp] : 255, mine = at(p);
+        let m = mask[row + ((sx / step) | 0)];
         out[o + 3] = 255;
+        if (own < 32) {
+          // Inside one printed area: its colour, all of it, but for what is written there.
+          // Bare paper is wiped of stains, but never of anything in a colour of the map: a faded road has hardly an edge.
+          if (!fill!.mark[fp] && (own || mine > 31 || !list[mine].name)) { const t = list[own].to; out[o] = t[0]; out[o + 1] = t[1]; out[o + 2] = t[2]; continue; }
+          if (own) m = 1 << own;
+        } else if (own === 254 && round![fp]) m = round![fp];
+        const held = own < 32 ? own > 0 : own === 254 && round![fp] > 0 && !(m & (m - 1));
         // Deep inside one colour: nothing to work out.
         if (mine < 32 && m === 1 << mine) { const t = list[mine].to; out[o] = t[0]; out[o + 1] = t[1]; out[o + 2] = t[2]; continue; }
         if (s === 1) { c[0] = d[p * 4]; c[1] = d[p * 4 + 1]; c[2] = d[p * 4 + 2]; }
         else { const fx = Math.max(0, Math.min(w - 1, (x + 0.5) / s - 0.5)), X = Math.min(w - 2, fx | 0), u = fx - X, q = (Y * w + X) * 4; for (let i = 0; i < 3; i++) c[i] = (d[q + i] * (1 - u) + d[q + 4 + i] * u) * (1 - v) + (d[q + w * 4 + i] * (1 - u) + d[q + w * 4 + 4 + i] * u) * v; }
         // Which two of the colours close by does it lie between? Black and white may always be one of them: lettering.
         let k = 0; for (let i = 0; i < n; i++) if ((m >>> i) & 1) cand[k++] = i;
-        let A = -1, B = -1, T = 0, off = 15 * 15;
-        for (let i = 0; i < k; i++) for (let j = i; j < k + 2; j++) {
+        // On the edge between two known areas, nothing else.
+        const edge = own === 254 && round![fp] > 0; let A = -1, B = -1, T = 0, off = edge ? Infinity : 15 * 15;
+        for (let i = 0; i < k; i++) for (let j = i; j < (edge ? k : k + 2); j++) {
           const a = cand[i], b = j < k ? cand[j] : j - k; if (j >= k && (m >>> b) & 1) continue;
           const f = list[a].seen, g = list[b].seen, e0 = g[0] - f[0], e1 = g[1] - f[1], e2 = g[2] - f[2], len = e0 * e0 + e1 * e1 + e2 * e2, q0 = c[0] - f[0], q1 = c[1] - f[1], q2 = c[2] - f[2];
           const t = len ? Math.max(0, Math.min(1, (q0 * e0 + q1 * e1 + q2 * e2) / len)) : 0, r0 = q0 - t * e0, r1 = q1 - t * e1, r2 = q2 - t * e2, z = (r0 * r0 + r1 * r1 + r2 * r2) * (j >= k ? 1.7 : 1) + (a === b ? 0 : 12);
           if (z < off) { off = z; A = a; B = b; T = t; }
+        }
+        if (A < 0 && held) { // a thin stroke of a letter, or a shade that is not print
+          const k = list[31 - Math.clz32(m)], t = k.to, left = own < 32 && fill!.mark[fp] === 1 ? Math.max(0, Math.min(1, (Math.max(c[0], c[1], c[2]) / Math.max(...k.seen) - 0.5) / 0.32)) : 1;
+          out[o] = t[0] * left; out[o + 1] = t[1] * left; out[o + 2] = t[2] * left; continue;
         }
         if (A < 0 && mine < 32 && list[mine].name && list[mine].lab[0] > 50) { const t = list[mine].to; out[o] = t[0]; out[o + 1] = t[1]; out[o + 2] = t[2]; continue; } // plainly that colour, only too grainy to have a flat middle
         // Lettering under haze is a dark grey that lies on no line between two colours. Still lettering.
