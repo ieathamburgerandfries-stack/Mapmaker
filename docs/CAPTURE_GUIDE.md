@@ -54,11 +54,11 @@ A park sign with hardly any roads on it is placed by the outline of its parks, s
 | Photo taken from below or from the side | Fine for floor plans, which are straightened by themselves. For park signs, include all four corners of the board, unless NParks publishes that map: then the app knows it. |
 | Map cut off at the edges | Step back. Cropped maps cannot be calibrated near the cut. |
 | Blur | Hold still for a second after pressing the shutter; brace against a post in low light. |
-| Dirt, moss, stickers | Photograph anyway. Gaps in paths are bridged, but lettering under dirt is lost. |
+| Dirt, moss, stickers | Photograph anyway. A map is placed by the roads that can still be seen; print under dirt is lost. |
 
 ## 2. In the app
 
-![Choosing pictures, straightening, final map and paths, naming, finished](screens.png)
+![Choosing pictures, straightening, final map, naming, finished](screens.png)
 
 The picture shows the invented sample map; step 3, placing, is not in it.
 
@@ -67,7 +67,7 @@ The picture shows the invented sample map; step 3, placing, is not in it.
 | **1. Picture** | *+ Add a map*, *Outdoor* or *Indoor*, then *Choose picture(s)*. The **i** beside it opens this guide. If there are several: *All the same sign: combine them*, or *A different map each* | Tells by itself which photo is the whole map, which is from the side and which is a close-up |
 | **2. Straighten** | Look whether it is straight, then *Continue*. If not, *Place the corners*. *More* adds photos you forgot | Straightens, cuts the board out, and starts on the final picture |
 | **3. Place it on the world** | Check that the purple lines lie on the printed roads, or round the printed park, then *Use this*. *Another* shows the next best. If you already have a map of the same ground, the app says so: keep both, replace the old one, or drop this one | Lays the roads and parks of the sign on the real ones nearby, or a floor plan on its building. Whitens the paper and restores the colours in the background |
-| **4. Final map and paths** | Usually just *Continue*. Tap a path that is missing to add its colour. *Colours and legend* is for corrections | Shows the final picture, and outdoors finds the paths by itself |
+| **4. Final map** | Usually just *Continue*. *Crop* cuts off what is not map. *Colours and legend* is for corrections | Shows the final picture. A map in a circle is cut to that circle, and its legend kept apart |
 | **5. Name and finish** | Check the name and folder, *Finish* | Files it with others of the same building or network |
 
 Steps 3 and 4 need a connection outdoors. You can leave at any time: an unfinished map stays on the home page and says at which step it is. The step's name at the top

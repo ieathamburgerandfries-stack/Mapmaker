@@ -40,6 +40,8 @@ export type MapDoc = {
   osm?: LatLng[][];
   /** Who drew the building outline in `osm`, if not OpenStreetMap. */
   outlineBy?: 'onemap';
+  /** `nodes` and `edges` are the real roads and paths there, fetched once. This is where the map lay then. Without it they were drawn by an earlier version. */
+  ways?: string;
   /** Colours of the route types found on this map (red, green, blue 0..255), as picked during detection. */
   routes?: [number, number, number][];
   /** Direction of north on the picture, radians, measured like Math.atan2(dy, dx) with y down. Up is -PI/2. */
@@ -83,12 +85,16 @@ export type MapDoc = {
   here?: Px;
   /** Corners of the board on the photo, if placed by hand. */
   corners?: { quad: Px[]; openBottom?: boolean; aspect?: number };
-  /** A board of its own shape: keep what is around it. */
+  /** The map's border on the picture, a polygon: nothing beyond it is map. */
+  ring?: Px[];
+  /** 'user' if it was drawn by hand: it is then kept when the picture is made again. */
+  ringBy?: 'user';
+  /** A board or a map of its own shape: keep what is around it. */
   whole?: boolean;
   /** Its final picture is still being drawn. `image` is the straightened photo until then. */
   due?: boolean;
   /** The final picture, drawn but not yet put in place: the user is working on the other one. */
-  next?: { image: string; width: number; height: number; plain: string; legend?: { image: string; width: number; height: number }; from: From; walls?: Px[]; here?: Px };
+  next?: { image: string; width: number; height: number; plain: string; legend?: { image: string; width: number; height: number }; from: From; walls?: Px[]; here?: Px; ring?: Px[] };
   /** How `image` lies on the straightened photo. */
   from?: From;
   createdAt: number;

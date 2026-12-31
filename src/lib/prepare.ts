@@ -2,9 +2,10 @@ import { cleaner, cleanPrint, shine } from './clean';
 import { applyH, boardShape, H, homography, invertH, rectifiedSize, warp } from './homography';
 import { bareBeyond, boardOutline } from './cutout';
 import type { Recognised } from './known';
-import { findBoard, keptBox, legendPieces, Parts, planParts, shows, stackLegend } from './plan';
+import { findBoard, keptBox, legendPieces, Parts, planParts, ringParts, shows, stackLegend } from './plan';
 import { encodePng, pngWriter } from './png';
 import { findYouAreHere, isDark, Raster } from './raster';
+import { findRing, ringOf } from './ring';
 import type { Px } from './types';
 import { findUpright, frameOf, moved, straightLines } from './upright';
 import { Fill, fillAreas } from './fill';
@@ -29,7 +30,7 @@ export type Settings = {
   /** Already square-on: leave its shape alone. */ flat?: boolean;
   /** Does not shine: reflections are not looked for. */ matte?: boolean;
   /** Leave a park map in the photo's own colours. */ asPhoto?: boolean;
-  /** Keep what is around the board. */ whole?: boolean;
+  /** Keep what is around the board, and around the circle a map is drawn in. */ whole?: boolean;
   /** A picture joined from several photos: their outlines on it, if they leave parts of it bare. */ cover?: Px[][];
   /** Most pixels of the final picture. */ most?: number;
  
@@ -153,7 +154,9 @@ export async function lookAt(read: Reader, s: Settings, pause: () => Promise<voi
   const dark = isDark(plain), clean = cleanPrint(plain, dark, { matte: s.matte, pale: !indoor });
   if (blank) whiten(clean, blank);
   await pause();
-  const parts = planParts(clean, !indoor);
+  const e = indoor || s.whole ? null : findRing(plain) ?? findRing(clean);
+  await pause();
+  const parts = e ? ringParts(clean, ringOf({ ...e, a: e.a * 1.004, b: e.b * 1.004 }, 240)) : planParts(clean, !indoor);
   if (!parts.parts.length) throw new Error('Nothing was left after cleaning. The picture may be too dark or blurred.');
   return { settings: s, h, plain, clean, parts, dark, how, tilt, shine: dark || s.matte ? 0 : shine(plain, !indoor), known, cut };
 }
@@ -252,6 +255,7 @@ export async function drawIt(read: Reader, l: Look, pause: () => Promise<void> =
         if ((data[i] & data[i + 1] & data[i + 2]) === 255 || !shows(l.parts, x + bx + area.x0 * g, Y + area.y0 * g, g)) continue;
         out[o] = data[i]; out[o + 1] = data[i + 1]; out[o + 2] = data[i + 2];
       }
+      if (l.parts.ring) { const s: Raster = { w, h: to - from, data: out }; bareBeyond(s, l.parts.ring, g, area.x0 + bx / g, area.y0 + from / g); for (let o = 0; o < out.length; o += 4) if (!out[o + 3]) out[o] = out[o + 1] = out[o + 2] = out[o + 3] = 255; }
       if (whole) (whole.data as Uint8ClampedArray).set(out, (from - by) * w * 4); else png!.add(out, to - from);
     }
     for (const p of key) for (let Y = Math.max(y, p.y - oy); Y < Math.min(y + rows, p.y - oy + p.h); Y++) for (let x = 0; x < p.w; x++) {

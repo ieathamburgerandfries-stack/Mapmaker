@@ -8,15 +8,15 @@ import { KnownMap, recognise } from '../lib/known';
 import { join, Photo, tellApart, together } from '../lib/join';
 import { placeByRoads, RoadFit } from '../lib/junctions';
 import { legendPieces, Parts, stackLegend } from '../lib/plan';
-import { encodePng } from '../lib/png';
+import { encodePng, pngWriter } from '../lib/png';
 import { Park, ParkFit, placeByParks, surePark, withRoads } from '../lib/parks';
 import { drawIt, drawSheet, drawStraight, finish, inksOf, Look, lookAt, preview, Reader, Settings, Straight } from '../lib/prepare';
-import { alignToOsm, Alignment } from '../lib/align';
-import { buildingOutline, Detection, detectWalkways, findYouAreHere, lightLines, palette, pathColour, Raster, RGB } from '../lib/raster';
-import { OnStreets, placeByStreets } from '../lib/roadslide';
+import { buildingOutline, findYouAreHere, lightLines, Raster } from '../lib/raster';
+import { OnStreets, placeByStreets, RoadsAs } from '../lib/roadslide';
+import { bareBeyond } from '../lib/cutout';
+import { findRing, ringOf } from '../lib/ring';
 import { Placement, placeByShape } from '../lib/slide';
 import { squareByRoads, Squared } from '../lib/square';
-import { findTracks, Tracks } from '../lib/tracks';
 import type { ControlPoint, LatLng, Px } from '../lib/types';
 
 /**
@@ -71,9 +71,6 @@ export function core(host: Host) {
     return l;
   };
   const withParts = async (w: Work, parts?: Parts): Promise<Look> => { const l = await lookOf(w); return parts ? { ...l, parts } : l; };
-  // The last picture asked about, kept: paths are looked for in it again and again.
-  let kept: { key: string; r: Promise<{ raster: Raster; scale: number }> } | null = null;
-  const smallKept = (p: PhotoRef, edge: number) => { const key = `${p.uri.length} ${p.uri.slice(-80)} ${edge}`; if (kept?.key !== key) { const r = small(p, edge); kept = { key, r }; r.catch(() => { kept = null; }); } return kept.r; };
   /** A picture made earlier, no larger than `edge`. `scale`: its own pixels to one of these. */
   const small = async (p: PhotoRef, edge: number): Promise<{ raster: Raster; scale: number }> => {
     const most = Math.min(edge * edge, ((edge / Math.max(p.width, p.height)) ** 2) * p.width * p.height), r = await (await host.photo(p, most))({ x0: 0, y0: 0, x1: p.width, y1: p.height }, most);
@@ -141,10 +138,10 @@ export function core(host: Host) {
       const mark = a.takenHere && !a.here ? findYouAreHere(raster) : null;
       return { outline, places: await placeByShape(outline, a.image.width, a.image.height, a.at, a.reach, { here: (a.takenHere && a.here) || (mark ? { x: mark.tip.x * scale, y: mark.tip.y * scale } : undefined), pause: host.pause, buildings: host.buildings, load: host.get }) };
     },
-    /** Slides a park sign's roads over the real ones. */
-    async roads(a: { image: PhotoRef; lines: LatLng[][]; at: LatLng; north?: number }, note: (share: number) => void): Promise<OnStreets | null> {
-      const { raster, scale } = await small(a.image, 1000);
-      return placeByStreets(raster, scale, a.lines, a.at, { north: a.north, pause: host.pause, note });
+    /** Slides a park sign's roads over the real ones. `as`: how it draws them. `ring`: its border, on a picture `width` wide. */
+    async roads(a: { image: PhotoRef; width: number; as: RoadsAs; ring?: Px[]; lines: LatLng[][]; at: LatLng; north?: number }, note: (share: number) => void): Promise<OnStreets | null> {
+      const { raster, scale: own } = await small(a.image, 1000), scale = (own * a.width) / a.image.width, e = a.ring ? null : findRing(raster), ring = a.ring?.map((p) => ({ x: p.x / scale, y: p.y / scale })) ?? (e ? ringOf(e) : undefined);
+      return placeByStreets(raster, scale, a.lines, a.at, { as: a.as, ring, north: a.north, range: a.as === 'light' ? [300, 4500] : undefined, pause: host.pause, note });
     },
     /** Lays a park sign's green areas on the outlines of the real parks around. */
     async parks(a: { image: PhotoRef; parks: Park[]; lines: LatLng[][]; at: LatLng }): Promise<{ fits: ParkFit[]; sure: boolean }> {
@@ -156,31 +153,29 @@ export function core(host: Host) {
       const { raster, scale } = await small(a.image, 1600), hit = findYouAreHere(raster); // the pointer is thin: needs detail
       return hit && { x: hit.tip.x * scale, y: hit.tip.y * scale };
     },
+    /** The circle a finished map is drawn in, as a polygon on it. */
+    async ring(a: { image: PhotoRef }): Promise<Px[] | null> {
+      const { raster, scale } = await small(a.image, 1500), e = findRing(raster);
+      return e && ringOf({ ...e, a: e.a * 1.004, b: e.b * 1.004 }, 240).map((q) => ({ x: q.x * scale, y: q.y * scale }));
+    },
+    /** A finished picture cut down to its border: white beyond it, and no larger. `x`, `y`: where it began on the old one. */
+    async trim(a: { image: PhotoRef; plain?: PhotoRef; ring: Px[] }): Promise<{ image: Pic; plain: Pic; x: number; y: number }> {
+      const { width: W, height: H_ } = a.image, xs = a.ring.map((p) => p.x), ys = a.ring.map((p) => p.y), x0 = Math.max(0, Math.floor(Math.min(...xs))), y0 = Math.max(0, Math.floor(Math.min(...ys))), x1 = Math.min(W, Math.ceil(Math.max(...xs))), y1 = Math.min(H_, Math.ceil(Math.max(...ys)));
+      if (x1 - x0 < 50 || y1 - y0 < 50) throw new Error('That leaves too little of the map.');
+      const full = (await (await host.photo(a.image, W * H_))({ x0, y0, x1, y1 }, W * H_)).raster;
+      await host.pause();
+      bareBeyond(full, a.ring, full.w / (x1 - x0), x0, y0);
+      for (let i = 0; i < full.data.length; i += 4) if (!full.data[i + 3]) full.data[i] = full.data[i + 1] = full.data[i + 2] = full.data[i + 3] = 255;
+      const png = pngWriter(full.w, full.h);
+      for (let y = 0; y < full.h; y += 200) { const n = Math.min(200, full.h - y); png.add(full.data.subarray(y * full.w * 4, (y + n) * full.w * 4) as Uint8ClampedArray, n); await host.pause(); }
+      const p = a.plain ?? a.image, k = p.width / W, part = await (await host.photo(p, 2.4e6))({ x0: Math.floor(x0 * k), y0: Math.floor(y0 * k), x1: Math.ceil(x1 * k), y1: Math.ceil(y1 * k) }, 2.4e6);
+      return { image: { bytes: png.done(), w: full.w, h: full.h }, plain: pic(part.raster), x: x0, y: y0 };
+    },
     /** A floor plan's outer walls. */
     async walls(a: { image: PhotoRef }): Promise<Px[] | null> {
       const { raster, scale } = await small(a.image, 1000);
       return buildingOutline(lightLines(raster))?.map((q) => ({ x: (q.x + 0.5) * scale, y: (q.y + 0.5) * scale })) ?? null;
     },
-    /** The eyedropper: the colour printed at a spot. Without one, the picture's main colours. `reach`: a fingertip's, in the picture's pixels. */
-    async colours(a: { image: PhotoRef; at?: Px; reach?: number }): Promise<RGB[]> {
-      const { raster, scale } = await smallKept(a.image, 1000);
-      return a.at ? [pathColour(raster, a.at.x / scale, a.at.y / scale, Math.max(3, Math.min(24, Math.round((a.reach ?? 0) / scale))))] : palette(raster);
-    },
-    /** Every line drawn in these colours, as a network. `seeds`: where each was picked. */
-    async paths(a: { image: PhotoRef; colours: RGB[]; seeds: (Px | null)[]; tolerance?: number; dashed?: boolean }): Promise<Detection> {
-      const { raster, scale } = await smallKept(a.image, 1000);
-      await host.pause();
-      // Dashed lines: close gaps of up to about 1.5% of the picture's longer side.
-      return detectWalkways(raster, a.colours, { tolerance: a.tolerance, scale, seeds: a.seeds.map((p) => p && { x: p.x / scale, y: p.y / scale }), join: a.dashed ? Math.round(Math.max(raster.w, raster.h) * 0.008) : 0 });
-    },
-    /** The paths of a map that is placed, with no colour given: see lib/tracks.ts. */
-    async tracks(a: { image: PhotoRef; ref: GeoRef; kinds: LatLng[][][]; parks?: LatLng[][] }): Promise<Tracks | null> {
-      const big = Math.max(a.image.width, a.image.height), r = await smallKept(a.image, 1000), fine = big > 1300 ? await small(a.image, Math.min(big, 2000)) : null;
-      await host.pause();
-      return findTracks(r.raster, r.scale, a.ref, a.kinds, fine ? { r: fine.raster, scale: fine.scale } : undefined, a.parks);
-    },
-    /** Lines up a traced network with real footpaths. */
-    async align(a: Parameters<typeof alignToOsm>[0]): Promise<Alignment | null> { return alignToOsm(a); },
     /** Matches road junctions; `harder`: also for a picture taken at an angle, which it straightens. */
     async junctions(a: { image: PhotoRef; lines: LatLng[][]; known: GeoRef | null; pin: ControlPoint; north?: number; lens?: number; harder?: boolean }): Promise<{ fit: RoadFit | null; square?: Squared | null }> {
       const { raster, scale } = await small(a.image, 1000);

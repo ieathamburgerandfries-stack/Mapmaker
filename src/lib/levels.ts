@@ -1,5 +1,6 @@
 import { fitGeoRef, geoToPx, GeoRef, pxToGeo, withTies } from './georef';
 import { floorOrder, sameBuilding } from './library';
+import { inRing } from './ring';
 import type { LatLng, MapDoc, Px } from './types';
 
 /**
@@ -12,7 +13,7 @@ export type Neighbour = {
   ref: GeoRef;
   /** Corner to corner on the ground, in metres. */
   size: number;
-  /** The picture's four corners in the world. */
+  /** The map's border in the world: the circle it is drawn in, or the picture's four corners. */
   ring: LatLng[];
 };
 
@@ -67,21 +68,21 @@ export function toOtherFloor(a: MapDoc, b: MapDoc, all: MapDoc[]): ((p: Px) => P
 export function placed(m: MapDoc, all: MapDoc[] = []): Neighbour | null {
   const ref = refOf(m, all);
   if (!ref) return null;
-  const ring = [{ x: 0, y: 0 }, { x: m.width, y: 0 }, { x: m.width, y: m.height }, { x: 0, y: m.height }].map((p) => pxToGeo(ref, p));
+  const edge = m.ring ? m.ring.filter((_, i) => i % Math.ceil(m.ring!.length / 60) === 0) : [{ x: 0, y: 0 }, { x: m.width, y: 0 }, { x: m.width, y: m.height }, { x: 0, y: m.height }], ring = edge.map((p) => pxToGeo(ref, p));
   return { map: m, ref, size: ref.metersPerPx * Math.hypot(m.width, m.height), ring };
 }
 
-/** Is this place on the map's picture? */
+/** Is this place on the map, within its border? */
 export function covers(n: Neighbour, g: LatLng): boolean {
   const p = geoToPx(n.ref, g);
-  return p.x >= 0 && p.y >= 0 && p.x <= n.map.width && p.y <= n.map.height;
+  return n.map.ring ? inRing(n.map.ring, p) : p.x >= 0 && p.y >= 0 && p.x <= n.map.width && p.y <= n.map.height;
 }
 
-/** How much of map `a`'s picture lies on that of `b`. */
+/** How much of map `a` lies on that of `b`. */
 export function shareOn(a: Neighbour, b: Neighbour): number {
-  let n = 0;
-  for (let y = 1; y < 16; y += 2) for (let x = 1; x < 16; x += 2) if (covers(b, pxToGeo(a.ref, { x: (x / 16) * a.map.width, y: (y / 16) * a.map.height }))) n++;
-  return n / 64;
+  let n = 0, all = 0;
+  for (let y = 1; y < 20; y += 2) for (let x = 1; x < 20; x += 2) { const p = { x: (x / 20) * a.map.width, y: (y / 20) * a.map.height }; if (a.map.ring && !inRing(a.map.ring, p)) continue; all++; if (covers(b, pxToGeo(a.ref, p))) n++; }
+  return all ? n / all : 0;
 }
 /** Less than this fraction of the other's size counts as a closer look, rather than the same map again. */
 const CLOSER = 0.7, INSIDE = 0.8;

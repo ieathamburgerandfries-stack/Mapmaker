@@ -1,4 +1,7 @@
+import { bareBeyond } from './cutout';
 import type { Raster } from './raster';
+import { areaOf, inRing } from './ring';
+import type { Px } from './types';
 
 /**
  * What is the plan, and what is just near it? On a clean white print, everything drawn falls into groups with paper
@@ -14,7 +17,8 @@ export type Part = {
   rows?: number;
 };
 export type Parts = { parts: Part[]; /** Small grid over the picture: which part each cell belongs to, -1 = none. */ grid: Int16Array; gw: number; gh: number; cell: number;
-  /** What belongs to no part (faint lines in the open) stays too. */ rest: boolean };
+  /** What belongs to no part (faint lines in the open) stays too. */ rest: boolean;
+  /** The border the map is drawn in, in pixels of the picture: nothing beyond it is map. */ ring?: Px[] };
 
 const WORK = 700, MARGIN = 0.025;
 
@@ -108,6 +112,30 @@ export function planParts(r: Raster, all = false): Parts {
   return { parts, grid, gw, gh, cell, rest: all };
 }
 
+/**
+ * The same for a map with a border of its own, such as the circle of a park connector's sign: what is inside is the map, and
+ * nothing outside is. A legend is still looked for there; warnings, web addresses and the title are left out.
+ */
+export function ringParts(r: Raster, ring: Px[]): Parts {
+  const xs = ring.map((p) => p.x), ys = ring.map((p) => p.y), box = { x0: Math.max(0, Math.min(...xs)), y0: Math.max(0, Math.min(...ys)), x1: Math.min(r.w, Math.max(...xs)), y1: Math.min(r.h, Math.max(...ys)) }, mx = (box.x0 + box.x1) / 2, my = (box.y0 + box.y1) / 2;
+  // Everything but the map, on its own.
+  const rest: Raster = { w: r.w, h: r.h, data: r.data.slice() as Uint8ClampedArray }, wide = ring.map((p) => ({ x: mx + (p.x - mx) * 1.012, y: my + (p.y - my) * 1.012 }));
+  bareBeyond(rest, wide);
+  for (let i = 0; i < rest.data.length; i += 4) { if (rest.data[i + 3]) rest.data[i] = rest.data[i + 1] = rest.data[i + 2] = 255; rest.data[i + 3] = 255; }
+  const p = planParts(rest, true), { cell, gw, gh } = p, grid = new Int16Array(p.grid.length), parts: Part[] = [{ box, role: 'map' }], id = p.parts.map((q) => { parts.push({ ...q, role: 'out' }); return parts.length - 1; });
+  for (let i = 0; i < grid.length; i++) { const x = (i % gw) * cell, y = Math.floor(i / gw) * cell, near = [0, cell].some((u) => [0, cell].some((v) => inRing(ring, { x: x + u, y: y + v }))); grid[i] = near ? 0 : p.grid[i] < 0 ? -1 : id[p.grid[i]]; }
+  // The legend: lists of short lines, with their symbols, right under or beside the map. Of several, the nearest; its columns go together.
+  const lists = parts.filter((q, i) => i > 0 && (q.rows ?? 0) >= 3 && q.box.y0 > box.y0 + 0.5 * (box.y1 - box.y0) && areaOf(q.box) < 0.5 * areaOf(box)).sort((a, b) => a.box.y0 - b.box.y0), first = lists[0];
+  if (first) {
+    const f = first.box, tall = f.y1 - f.y0;
+    for (const q of parts.slice(1)) {
+      const b = q.box, both = Math.min(b.y1, f.y1) - Math.max(b.y0, f.y0), gap = Math.max(b.x0 - f.x1, f.x0 - b.x1), h = b.y1 - b.y0;
+      if (q === first || (both > 0.6 * Math.min(h, tall) && h > 0.5 * tall && h < 2.6 * tall && gap < 0.35 * (box.x1 - box.x0) && areaOf(b) < 0.14 * areaOf(box) && b.x0 > 0.01 * r.w)) q.role = 'legend';
+    }
+  }
+  return { parts, grid, gw, gh, cell, rest: false, ring };
+}
+
 /** How many letters there are in a block, and on how many lines. Letters are small marks of much the same height, side by side. */
 function readable(ink: Uint8Array, w: number, b: { x0: number; y0: number; x1: number; y1: number }, own: Set<number>, label: Int32Array): { letters: number; rows: number; /** Of all the ink there, how much is letters. */ share: number } {
   const bw = b.x1 - b.x0 + 1, bh = b.y1 - b.y0 + 1, seen = new Uint8Array(bw * bh), marks: { x: number; y: number; h: number; w: number; ink: number }[] = [], stack: number[] = [];
@@ -182,6 +210,7 @@ export function keptBox(p: Parts, w: number, h: number): { x0: number; y0: numbe
   const k = p.parts.filter((q) => q.role === 'map').map((q) => q.box);
   if (!k.length) return null;
   const x0 = Math.min(...k.map((b) => b.x0)), y0 = Math.min(...k.map((b) => b.y0)), x1 = Math.max(...k.map((b) => b.x1)), y1 = Math.max(...k.map((b) => b.y1));
+  if (p.ring) return { x0: Math.floor(x0), y0: Math.floor(y0), x1: Math.min(w, Math.ceil(x1)), y1: Math.min(h, Math.ceil(y1)) };
   const m = Math.round(MARGIN * Math.max(x1 - x0, y1 - y0));
   return { x0: Math.max(0, x0 - m), y0: Math.max(0, y0 - m), x1: Math.min(w, x1 + m), y1: Math.min(h, y1 + m) };
 }

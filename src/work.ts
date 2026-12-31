@@ -11,8 +11,9 @@ import type { Settings } from './lib/prepare';
 import { fetchFootpaths, fetchParks, fetchRoads, inSingapore } from './lib/osm';
 import { connectorsNear } from './lib/pcn';
 import type { ParkFit } from './lib/parks';
-import type { OnStreets } from './lib/roadslide';
-import type { Tracks } from './lib/tracks';
+import type { OnStreets, RoadsAs } from './lib/roadslide';
+import { realNet } from './lib/net';
+import type { Network } from './lib/raster';
 import type { LatLng, MapDoc, Px } from './lib/types';
 import { pxToGeo } from './lib/georef';
 import { current, fileUri, imageUri, newId, setPicture, updateMap } from './store';
@@ -46,7 +47,7 @@ export const useJob = (id: string) => useSyncExternalStore((l) => (listeners.add
 
 const mapOf = (id: string) => current().maps.find((m) => m.id === id);
 /** Everything measured on the old picture means nothing on a new one. */
-export const fresh = (m: MapDoc): MapDoc => ({ ...m, from: undefined, next: undefined, controlPoints: [], roads: undefined, outline: undefined, nodes: [], edges: [], routes: undefined, north: undefined, metersPerPx: undefined, osm: undefined, outlineBy: undefined, sheet: undefined, here: undefined, walls: undefined });
+export const fresh = (m: MapDoc): MapDoc => ({ ...m, from: undefined, next: undefined, controlPoints: [], roads: undefined, outline: undefined, nodes: [], edges: [], routes: undefined, north: undefined, metersPerPx: undefined, osm: undefined, outlineBy: undefined, sheet: undefined, here: undefined, walls: undefined, ring: undefined, ringBy: undefined });
 
 /** Something was measured on this map's picture, or drawn on it. */
 export const measured = (m: MapDoc) => m.controlPoints.length + m.nodes.length > 0 || !!m.roads || !!m.outline;
@@ -185,10 +186,17 @@ export function draw(id: string) {
       const begun = drafts.get(id), early = begun?.look === l ? begun : null;
       if (early) { say(id, { share: early.share }); early.note = (share) => { if (turn.get(id) === me) say(id, { share }); }; }
       const d = await (early?.done ?? drawing(m, l, (share) => say(id, { share }))); drafts.delete(id);
-      const image = await savePicture(d.map.bytes, newId(), 'png'), plain = await savePicture(d.plain.bytes, newId(), 'jpg');
+      let from = { ...d.from, w: l.w }, ring = l.parts.ring?.map((p) => ({ x: (p.x - from.x) * from.k, y: (p.y - from.y) * from.k })), pic = d.map, small = d.plain;
+      // Cropped by hand before: again the same way.
+      const own = m.ringBy === 'user' && m.from && m.ring ? carry(m, from).ring! : null;
+      if (own) {
+        const t = await run('trim', { image: await asPhotoRef(d.map.bytes, d.map.w, d.map.h), ring: own });
+        from = { ...from, x: from.x + t.x / from.k, y: from.y + t.y / from.k }; ring = own.map((p) => ({ x: p.x - t.x, y: p.y - t.y })); pic = t.image; small = t.plain;
+      }
+      const image = await savePicture(pic.bytes, newId(), 'png'), plain = await savePicture(small.bytes, newId(), 'jpg');
       const legend = d.legend ? { image: await savePicture(d.legend.bytes, newId(), 'png'), width: d.legend.w, height: d.legend.h } : undefined;
       if (!mapOf(id) || turn.get(id) !== me || jobs.get(id)?.look !== l) return;
-      updateMap(id, (x) => ({ ...x, due: undefined, next: { image, width: d.map.w, height: d.map.h, plain, legend, from: { ...d.from, w: l.w }, here: d.here, walls: d.outline } }));
+      updateMap(id, (x) => ({ ...x, due: undefined, next: { image, width: pic.w, height: pic.h, plain, legend, from, here: own ? undefined : d.here, walls: own ? undefined : d.outline, ring } }));
       say(id, { phase: 'done', share: 1 });
       if (held !== id) putInPlace(id);
     } catch (e) {
@@ -232,45 +240,33 @@ function putInPlace(id: string) {
   if (!n || held === id) return;
   setPicture(id, { image: n.image, width: n.width, height: n.height, plain: n.plain, legend: n.legend }, (m) => {
     const c = carry(m, n.from);
-    return { ...m, ...c, next: undefined, here: n.here ?? c.here, walls: n.walls ?? c.walls };
+    return { ...m, ...c, next: undefined, here: n.here ?? c.here, walls: n.walls ?? c.walls, ring: n.ring };
   });
 }
 
-let traced: { key: string; done: Promise<Tracks | null> } | null = null;
-/** The paths on a map whose final picture is there and which is placed. Asked twice for the same, it is worked out once. */
-export function tracksOn(m: MapDoc): Promise<Tracks | null> {
-  const ref = refOf(m, current().maps);
-  if (!ref || m.kind === 'floorplan') return Promise.resolve(null);
-  const key = [m.id, m.image, JSON.stringify(ref)].join();
-  if (traced?.key === key) return traced.done;
-  const done = (async () => {
-    const at = pxToGeo(ref, { x: m.width / 2, y: m.height / 2 }), reach = 0.5 * Math.hypot(m.width, m.height) * ref.metersPerPx;
-    if (reach > 5000) return null; // a map of half the island: its lines are too coarse to be walked by
-    const none = () => [] as LatLng[][], slow = new Promise<LatLng[][]>((r) => setTimeout(() => r([]), 15000));
-    const roads = sameRoads(at) ?? fetchRoads(at, Math.max(500, reach));
-    const kinds = await Promise.all([Promise.race([roads.catch(none), slow]), inSingapore(at) ? connectorsNear(at, reach) : [], reach < 2500 ? Promise.race([fetchFootpaths(at, reach).catch(none), slow]) : []]);
-    return kinds.some((k) => k.length) ? run('tracks', { image: pictureOf(m), ref, kinds, parks: m.roads?.pins[0]?.id.startsWith('auto-park') ? m.osm : undefined }) : null;
-  })();
-  traced = { key, done };
-  done.then((t) => { if (!t && traced?.key === key) traced = null; }, () => { if (traced?.key === key) traced = null; });
-  return done;
+const asPhotoRef = async (bytes: Uint8Array, width: number, height: number): Promise<PhotoRef> => ({ uri: await showPicture(bytes, newId()), width, height });
+/** Cuts a finished map down to what lies inside `ring`. Pins, paths and placement stay where they are on the ground. */
+export async function crop(id: string, ring: Px[]) {
+  const m = mapOf(id);
+  if (!m) return;
+  const t = await run('trim', { image: pictureOf(m), plain: undefined, ring }), image = await savePicture(t.image.bytes, newId(), 'png'), plain = await savePicture(t.plain.bytes, newId(), 'jpg'), now = mapOf(id);
+  if (!now || now.image !== m.image) return;
+  const was = now.from ?? { x: 0, y: 0, k: 1, w: now.width }, from = { ...was, x: was.x + t.x / was.k, y: was.y + t.y / was.k };
+  setPicture(id, { image, width: t.image.w, height: t.image.h, plain, legend: now.legend }, (x) => ({ ...x, ...carry({ ...x, from: was, ring }, from), ringBy: 'user' }));
 }
-/**
- * The same, begun while a placement is still being looked at: `m` as it would be if that were taken. Waits for the final
- * picture. Nothing is lost if the user decides otherwise.
- */
-export function tracksAhead(m: MapDoc) {
-  const go = () => {
-    const n = mapOf(m.id)?.next;
-    if (!n) return false;
-    const then: MapDoc = { ...m, image: n.image, width: n.width, height: n.height, plain: n.plain, next: undefined };
-    void tracksOn({ ...then, ...carry(m, n.from) }).catch(() => {});
-    return true;
-  };
-  if (go() || !mapOf(m.id)?.due) return () => {};
-  const l = () => { if (go() || !mapOf(m.id)?.due) listeners.delete(l); };
-  listeners.add(l);
-  return () => { listeners.delete(l); };
+
+/** Where a map lies, in short: ways fetched for another placement are of no use. */
+export const lieOf = (m: MapDoc) => { const ref = refOf(m, current().maps); if (!ref) return ''; const c = pxToGeo(ref, { x: m.width / 2, y: m.height / 2 }); return [c.lat.toFixed(5), c.lng.toFixed(5), ref.metersPerPx.toPrecision(3)].join(); };
+
+/** The real roads and paths under a map that is placed, for planning routes on it. Null: none could be fetched, or it covers half an island. */
+export async function waysOn(m: MapDoc): Promise<Network | null> {
+  const ref = refOf(m, current().maps);
+  if (!ref || m.kind === 'floorplan') return null;
+  const at = pxToGeo(ref, { x: m.width / 2, y: m.height / 2 }), reach = 0.5 * Math.hypot(m.width, m.height) * ref.metersPerPx;
+  if (reach > 3500) return null;
+  const none = () => [] as LatLng[][], [roads, paths] = await Promise.all([(sameRoads(at) ?? fetchRoads(at, Math.max(500, reach))).catch(none), fetchFootpaths(at, reach).catch(none)]);
+  if (!roads.length && !paths.length) return null;
+  return realNet([...roads, ...paths, ...(inSingapore(at) ? connectorsNear(at, reach) : [])], ref, m.width, m.height, m.ring);
 }
 
 /** The picture is used some other way: whatever is under way for it no longer counts. */
@@ -310,6 +306,14 @@ function roadsAround(at: LatLng): Promise<LatLng[][]> {
 /** Those, if they were fetched for about this place. */
 const sameRoads = (at: LatLng) => { if (!around) return null; const [lat, lng] = around.key.split(',').map(Number); return Math.hypot(lat - at.lat, lng - at.lng) < 0.018 ? around.done : null; };
 
+/** The cleaned print of a map, recoloured: its picture if that is finished, else the small copy made on the way. */
+async function cleanOf(m: MapDoc): Promise<PhotoRef | null> {
+  if (!mapOf(m.id)?.due && !m.due) return m.plain && m.plain !== m.image ? pictureOf(m) : null;
+  await foundOn(m.id);
+  const j = jobs.get(m.id);
+  return j?.clean && j.look && j.printed ? { uri: j.clean, width: j.look.w, height: j.look.h2 } : null;
+}
+
 export type OnRoads = { /** Null: the drawn roads lie nowhere beyond doubt. */ fit: OnStreets | null; lines: LatLng[][] };
 let sign: { key: string; done: Promise<OnRoads>; heard: Set<(share: number) => void> } | null = null;
 
@@ -322,7 +326,12 @@ export function seekRoads(m: MapDoc, at: LatLng, note?: (share: number) => void)
   const done = (async (): Promise<OnRoads> => {
     // Roads show best before the paper was made white.
     const lines = await roadsAround(at);
-    return { lines, fit: await run('roads', { image: { uri: fileUri(m.plain ?? m.image), width: m.width, height: m.height }, lines, at, north: m.north === undefined ? undefined : m.north + Math.PI / 2 }, (v) => heard.forEach((h) => h(v))) };
+    // In the grey of the cleaned print, if it was recognised: that is free of stains and reflections. Else darker than the
+    // paper, as most are; or pale on a darker ground, as on maps drawn from the air.
+    const plain: PhotoRef = { uri: fileUri(m.plain ?? m.image), width: m.width, height: m.height }, north = m.north === undefined ? undefined : m.north + Math.PI / 2;
+    const slide = (image: PhotoRef, as: RoadsAs, i: number) => run('roads', { image, width: m.width, as, lines, at, north, ring: m.ring }, (v) => heard.forEach((h) => h((i + v) / 3)));
+    const c = await cleanOf(m);
+    return { lines, fit: (c && await slide(c, 'grey', 0)) ?? await slide(plain, 'dark', 1) ?? await slide(plain, 'light', 2) };
   })();
   sign = { key, done, heard };
   done.catch(() => { if (sign?.key === key) sign = null; });

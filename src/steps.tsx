@@ -7,7 +7,7 @@ import { colors, Sheet } from './ui';
 
 /** Making a map, in order. Numbers are what the user sees. */
 export const PICTURE = 1, STRAIGHTEN = 2, PLACE = 3, PATHS = 4, FINISH = 5;
-export const stepName = (n: number) => ['', 'Picture', 'Straighten', 'Place it on the world', 'Final map and paths', 'Name and finish'][n];
+export const stepName = (n: number) => ['', 'Picture', 'Straighten', 'Place it on the world', 'Final map', 'Name and finish'][n];
 const LAST = FINISH;
 
 /** How far this map has come: every step up to here can be gone back to. */

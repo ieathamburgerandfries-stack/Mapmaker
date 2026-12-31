@@ -4,7 +4,7 @@ Turn a picture of any map into a live map. Photograph a theme-park map, a trail 
 mall floor plan, tell Mapmaker where two spots on it are in the real world, and it shows
 where you are, which way you are facing, and a route to wherever you tap.
 
-![Choosing pictures, straightening, final map and paths, naming, finished](docs/screens.png)
+![Choosing pictures, straightening, final map, naming, finished](docs/screens.png)
 
 *Screens show a made-up sample map with simulated GPS, from the version before the numbered steps.*
 
@@ -14,7 +14,7 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 
 | Need | How it works |
 | --- | --- |
-| Making a map | Six numbered steps: Picture, Clean up, Name and folder, Place it on the world, Paths (optional), Finish. The step's name is a dropdown: go back and redo any earlier one. A step that fails says why and offers *Try again*. |
+| Making a map | Five numbered steps: Picture, Straighten, Place it on the world, Final map, Name and finish. The step's name is a dropdown: go back and redo any earlier one. A step that fails says why and offers *Try again*. |
 | Keeping maps | The home page lists them: search by name, folders inside folders. Floors of one building go into a folder with its name, as "Floor 1", "Floor 2"; park connector signs go into *PCN*. *Choose myself* overrides both. |
 | Many pictures at once | Choose any number together: one map each, or the floors of one building. |
 | PDF | Any map or folder saves as a PDF on pure white, with its scale bar, north arrow and position. The same PDF opens in Mapmaker again with nothing lost. |
@@ -38,13 +38,12 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Signs without roads: by the park's outline | The green areas on the sign are laid on the outlines of the real parks around, and whatever roads it shows settle the rest. If two parks look alike it asks which one, instead of guessing. |
 | Irregular boards | A board that is not a rectangle is cut out of the trees and buildings behind it. |
 | "You are here" | The photo's location (from its EXIF tag, or the phone's position when taken in-app) can be dropped on the marker as a pin in one tap. *Find "You are here"* looks for the red label and its pointer. |
-| Paths by eyedropper | Tap a path, roughly: everything in its colour is traced, in under a second and without holding up the screen. It takes the path, not the name printed on it. Thin coloured trails are followed by how they differ from the ground on both sides, so shade and print changes do not break them. Swatches of the picture's main colours work too. |
-| Colour-coded routes | Pick several colours; each stretch remembers which colour it was drawn in. |
-| Maps partly covered (moss, stickers, wear) | Detected paths that stop dead are joined to the path they most plausibly continued into (dashed lines). |
+| Only the map | A map drawn in a circle, such as a park connector's, is cut to that circle; the title, web addresses and park rules go, the legend is kept apart. *Crop* does the same by hand, to a circle or four corners, also on maps made earlier. What counts as "on this map" is what lies inside the border. |
+| Signs that are stained, or draw their roads otherwise | Roads are looked for in the cleaned print, in the photo, and as pale roads on a darker ground. |
 | Floor plans | Placed by themselves: the plan's shape is turned, sized and slid over every building around the phone until it fits, and the outer walls are laid on that building's outline: in Singapore the one on OneMap, elsewhere OpenStreetMap's. On the ground floor the walls can then be stretched to meet it. Both have only the outline at the ground, so other floors follow by a lift or stair they share. GPS that lands just outside the plan is pulled back inside it; *I'm here* places you by hand. |
 | Zooming | Two fingers. Squeezing out past the whole map brings the whole map back. |
 | Checking the accuracy | *Check accuracy* on a map: stand on a spot, tap it, wait ten seconds. It records how far off the GPS was, and the compass if wanted, with the time, name and phone. Results can be sent as a file and those of friends added; the summary tells the map's own error from that of GPS. |
-| Routes and progress | Shortest path over the network; walked part grey, distance and time left, re-plans if you stray. |
+| Routes and progress | Along the real roads and paths under the map (OpenStreetMap, park connectors), fetched once and kept; walked part grey, distance and time left, re-plans if you stray. Nothing is traced from the picture, so no road is made up. |
 
 ## How the position is made accurate
 
@@ -52,16 +51,13 @@ Position and facing accuracy is the priority of this version. Five things contri
 
 1. **GPS smoothing.** Fixes are blended by how much each can be trusted (a Kalman filter on
    position), so one wild fix with a 100 m radius barely moves the dot.
-2. **Snap to paths.** People walk on walkways. When GPS puts you within its own error radius of
-   one, the dot is shown on it, which removes most sideways wobble. Toggle it in the status bar.
+2. **"I'm here".** Tap where you are, and the dot is moved there and goes on from there with the GPS, which for some minutes
+   tends to be off by much the same amount. *Use GPS* undoes it.
 3. **Averaged pins.** *I'm standing here* collects five seconds of GPS and takes the
    accuracy-weighted average instead of a single reading.
-4. **Automatic alignment.** With one rough pin and the detected lines, Mapmaker fetches real
-   path geometry nearby and slides, turns and scales the picture until the two line up, then
-   allows a little stretch. Sources: OpenStreetMap footpaths, OpenStreetMap footpaths + roads,
-   and in Singapore the NParks Park Connector and Tracks datasets from data.gov.sg. The proposal
-   is drawn over the picture (purple) with a match score to accept or discard. If the north
-   arrow and scale bar have been read, the search starts from them.
+4. **Automatic placing.** The sign's roads are slid, turned and sized over the real ones around the photo's position until they lie on
+   each other, and then bent to them junction by junction. A park with few roads is placed by its outline. The proposal is drawn over
+   the picture (purple) with a score, to accept or discard.
 5. **Facing direction.** The compass is smoothed; when it reports low confidence and you are
    walking, the direction of travel from GPS is used instead, and the status bar says which.
 
@@ -136,8 +132,7 @@ Checks: `npm run typecheck`, `npm run lint`, `npm test`.
    - Indoors: it places itself by its shape, from where the photo was taken or where you are now. Check that the purple line and the
      blue dot are right, then *Use this*; *Another* shows the next best. If nothing nearby fits, it asks for the building's name.
      Other floors follow the one that is placed.
-4. **Final map and paths.** The picture turns to its final colours by itself, usually at once, and outdoors its paths are found from the real
-   ones that run there. Tap a path that is missing to add its colour. *Colours and legend* holds the rest: legend, matte background, printed colours, size in pixels.
+4. **Final map.** The picture turns to its final colours by itself, usually at once. *Crop* cuts it down further. *Colours and legend* holds the rest: legend, matte background, printed colours, size in pixels.
 5. **Name and finish.** Name and folder are filled in where they can be; *Choose myself* to override. Then it says what the map can do, and what is still missing.
 
 Then **open the map.** Your dot and facing cone appear on the picture. Tap a destination and press
@@ -154,19 +149,14 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
   20 m apart give a shaky fit; pins 200 m apart, or an OpenStreetMap alignment, give a steady one.
 - **Illustrated maps are not to scale.** Calibration corrects rotation, scale, stretch and skew
   for the whole picture. A map drawn with some areas enlarged will be off in those areas.
-- **Walkway detection works by colour.** It needs walkways drawn in a colour distinct from their
-  surroundings. Photos with strong shadows or glare, or maps where paths and buildings share a
-  colour, will need *Less*, a second colour, or hand tidying.
-- **Covered areas are bridged, not redrawn.** Where something hides the map, Mapmaker joins the
-  walkways across the gap. It does not repaint the hidden picture; that needs a generative image
-  model, which this version does not use.
+- **What is covered stays missing.** Print under stains or a strong reflection is not redrawn. A second photo from the side brings back what a reflection hid.
 - **Alignment needs OpenStreetMap coverage** and an internet connection, and looks up to 6 km around
   your pins.
 - **Picture processing runs in JavaScript**, in a hidden page in the phone's browser engine, which is 5-10 times as fast as Expo Go's own. A 48-megapixel photo took 8 s there on a
   computer, from photo to finished 24-megapixel map. If that page does not start, the app's own engine does it, slower and up to 12.5 megapixels. *Clean up*, *More* says how long each step took and where.
   After changing anything under `src/lib` or `src/engine`, `npm run engine` remakes the page (`npm start` and `npm run share` do so themselves, and a test checks it).
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (174 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (176 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
@@ -186,7 +176,8 @@ src/lib/                     pure logic, no React (unit-tested)
   junctions.ts               placing a map by its road junctions, from a pin
   roadslide.ts               placing a sign by all its roads, from the GPS position alone
   fill.ts                    one solid colour for each printed area
-  tracks.ts                  finding a placed map's paths from the real ones under it
+  ring.ts                    the circle a map is drawn in
+  net.ts                     the real roads and paths under a map, as a network for routes
   parks.ts                   placing a sign by the outline of its green areas, with its roads if it has any
   cutout.ts                  cutting an irregular board out of what is behind it
   carry.ts                   moving pins and paths onto a map's new picture

@@ -157,8 +157,10 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
   // The picture laid out to fit: right for the whole map, and there at once. Closer by, its squares are drawn over it (see tiles.ts).
   const picture = useMemo(() => <Image source={{ uri }} resizeMode="stretch" resizeMethod="scale" style={{ position: 'absolute', left: 0, top: 0, width: g.w, height: g.h }} />, [uri, g.w, g.h]);
   const ratio = PixelRatio.get(), large = !!first && Math.max(width, height) > 1.25 * ratio * Math.max(g.w, g.h);
-  const tiles = useTiles(uri, width, height, large);
+  const [tiles, aim] = useTiles(uri, width, height, large);
   const squares = tiles && rest.s > 1.05 ? tilesFor(tiles.levels, S, left, top, { x0: -mx / 2, y0: -my / 2, x1: g.bw + mx / 2, y1: g.bh + my / 2 }, ratio) : [];
+  const inView = squares.filter((t) => t.left < g.bw && t.top < g.bh && t.left + t.width > 0 && t.top + t.height > 0), blurred = inView.some((t) => !tiles!.uris[t.level][t.n]), level = squares[0]?.level ?? 0, wanted = [...inView, ...squares].map((t) => t.n).join();
+  useEffect(() => { if (wanted) aim(level, wanted.split(',').map(Number)); }, [aim, level, wanted]);
 
   return (
     <View style={styles.wrap}>
@@ -186,6 +188,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
         )}
         </View>
       </GestureDetector>
+      {blurred && <View style={styles.wait}><Text style={styles.waitText}>{tiles?.error ? `Cannot be shown sharper: ${tiles.error}` : 'Sharpening…'}</Text></View>}
       {/* Two fingers zoom. A computer has a mouse instead, so only there: buttons. */}
       {Platform.OS === 'web' && <View style={styles.zoom}>
         <Pressable accessibilityLabel="Zoom in" style={styles.zoomBtn} onPress={() => api.zoomBy(g, 1.6)}>
@@ -210,11 +213,13 @@ const webNoBrowserGestures =
 
 const styles = StyleSheet.create({
   wrap: { flex: 1 },
-  surface: { flex: 1, overflow: 'hidden', backgroundColor: '#dde1e7' },
+  surface: { flex: 1, overflow: 'hidden', backgroundColor: '#fff' },
   zoom: {
     position: 'absolute', right: 12, top: 12, borderRadius: 10, backgroundColor: colors.card,
     borderWidth: 1, borderColor: colors.line, overflow: 'hidden',
   },
+  wait: { position: 'absolute', alignSelf: 'center', bottom: 12, maxWidth: '80%', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 14, backgroundColor: 'rgba(31,41,51,0.8)', pointerEvents: 'none' },
+  waitText: { color: '#fff', fontSize: 13, fontWeight: '600' },
   zoomBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   zoomText: { fontSize: 24, lineHeight: 28, color: colors.ink },
 });

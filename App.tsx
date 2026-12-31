@@ -42,7 +42,7 @@ export default function App() {
           onSwitch={(id, arrive) => setView({ at: 'map', id, arrive })} />
       ) : view.at === 'make' && open ? (
         <MakeScreen key={`${open.id}-${view.step ?? ''}`} map={open} step={view.step} onMap={(id, step) => setView({ at: 'make', id, step })} onOpen={(id) => setView({ at: 'map', id })}
-          onAdd={() => setView({ at: 'add' })} onHome={home} />
+          onHome={home} />
       ) : view.at === 'add' ? (
         <AddMapScreen folder={folder ?? undefined} onAdded={(id) => setView({ at: 'make', id })} onCancel={home} />
       ) : (

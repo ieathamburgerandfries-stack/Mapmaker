@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   BackHandler,
   KeyboardAvoidingView,
   Platform,
@@ -17,13 +16,14 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Circle, G, Path, Polygon, Polyline, Text as SvgText } from 'react-native-svg';
 
+import { CropScreen } from './CropScreen';
 import { BorrowPin } from '../components/BorrowPin';
 import { Legend } from '../components/Legend';
 import { useAccuracy } from '../components/Accuracy';
 import { MapCanvas, MapCanvasHandle } from '../components/MapCanvas';
 import { run } from '../engine';
 import { savePicture } from '../imageio';
-import { Alignment, crossCheck, enoughToAlign } from '../lib/align';
+import type { Alignment } from '../lib/align';
 import { averageFixes, Fix } from '../lib/filter';
 import { Building, Exit, fetchBuilding, findExits, findBuildings, fitOutline, NamedBuilding, OutlineFit, Stretch, stretchToOutline } from '../lib/footprint';
 import { officialOutline, ONEMAP_CREDIT } from '../lib/onemap';
@@ -31,27 +31,25 @@ import { certain, Placement } from '../lib/slide';
 import { applyH } from '../lib/homography';
 import { floorTitle, isGround } from '../lib/library';
 import { STRAIGHTEN } from '../steps';
-import { fetchFootpaths, fetchNParks, fetchRoads, inSingapore, OSM_CREDIT, SG_CREDIT } from '../lib/osm';
+import { fetchRoads, OSM_CREDIT } from '../lib/osm';
 import type { ParkFit } from '../lib/parks';
-import { keepInside, RGB } from '../lib/raster';
+import { keepInside } from '../lib/raster';
 import { useLocation } from '../hooks/useLocation';
 import { compassPoint, formatDistance, formatWalkTime, haversine, parseLatLng } from '../lib/geo';
 import { bearingOnPicture, controlSpread, fitGeoRef, GeoRef, withTies, geoToPx, pxToGeo } from '../lib/georef';
 import type { RoadFit } from '../lib/junctions';
+import { inRing } from '../lib/ring';
 import { covers, floorsOf, levels, Neighbour, placed, refOf, sameHouse, shareOn, toOtherFloor, twinsOf } from '../lib/levels';
 import { dist, progressAlong } from '../lib/polyline';
-import { findRoute, Route, snapToNetwork } from '../lib/routing';
+import { findRoute, Route } from '../lib/routing';
 import type { ControlPoint, LatLng, MapDoc, Px } from '../lib/types';
 import { fileUri, imageUri, newId, removeMap, setPicture, updateMap, useMaps } from '../store';
 import { Button, colors, confirm, notify, Sheet } from '../ui';
-import { replaceRoute } from '../lib/tracks';
-import { cornersFor, draw, foundOn, look, PHOTO_REACH, pictureOf, seek, seekParks, seekRoads, tracksAhead, tracksOn, useJob } from '../work';
+import { cornersFor, draw, foundOn, look, PHOTO_REACH, pictureOf, seek, seekParks, seekRoads, lieOf, waysOn, useJob } from '../work';
 
-type Mode = 'navigate' | 'calibrate' | 'paths';
+type Mode = 'navigate' | 'calibrate' | 'final';
 
 /** Finger-sized hit radius, in screen pixels. */
-const HIT = 22;
-const rgb = (c: RGB) => `rgb(${c.map(Math.round).join(',')})`;
 const pts = (a: Px[]) => a.map((p) => `${p.x},${p.y}`).join(' ');
 
 /** On the floor buttons: the building's name is on screen already. */
@@ -66,10 +64,10 @@ export type Arrival = {
 
 /**
  * One map. `use` shows it: where the user is, and routes. The other two are steps in making it, under the step bar:
- * `place` puts it on the world (starting by itself on a map that is not placed yet) and `paths` traces the walkways.
+ * `place` puts it on the world (starting by itself on a map that is not placed yet) and `final` shows the finished picture, to be cropped or recoloured.
  */
 export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onEdit, onStep, onColours, onKeepOld }: {
-  map: MapDoc; job: 'use' | 'place' | 'paths'; bar?: React.ReactNode; arrive?: Arrival; onBack: () => void; onSwitch: (id: string, arrive: Arrival) => void;
+  map: MapDoc; job: 'use' | 'place' | 'final'; bar?: React.ReactNode; arrive?: Arrival; onBack: () => void; onSwitch: (id: string, arrive: Arrival) => void;
   /** Making: this turned out to be a map the user has already; on to that one. */ onKeepOld?: (id: string) => void;
   /** Making: on to the next step. */ onNext?: () => void; onStep?: (n: number) => void; /** Making: the colours and legend of the final picture. */ onColours?: () => void;
   /** Using: change something about this map. */ onEdit?: () => void;
@@ -80,7 +78,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   const { maps } = useMaps();
   const canvas = useRef<MapCanvasHandle>(null);
   const loc = useLocation(job !== 'use');
-  const mode: Mode = job === 'place' ? 'calibrate' : job === 'paths' ? 'paths' : 'navigate';
+  const mode: Mode = job === 'place' ? 'calibrate' : job === 'final' ? 'final' : 'navigate';
   /** What went wrong, and how to do it again. */
   const [trouble, setTrouble] = useState<{ title: string; why: string; again?: () => void; harder?: boolean } | null>(null);
   const [byHand, setByHand] = useState(false); // showing every tool for placing by hand
@@ -112,19 +110,11 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   // Reading the map's own north arrow or scale bar: two taps each.
   const [tool, setTool] = useState<{ kind: 'north' | 'scale'; pts: Px[] } | null>(null);
   const [lengthText, setLengthText] = useState('');
-  const [swatches, setSwatches] = useState<RGB[]>([]);
   const [naming, setNaming] = useState<{ text: string; found?: NamedBuilding[]; why?: string } | null>(null); // searching for a building by name
   const [bfit, setBfit] = useState<{ fits: (OutlineFit & { ring?: LatLng[]; official?: boolean })[]; at: number; ring: LatLng[]; name?: string; official?: boolean; credit?: string; stretch?: Stretch | null; /** Found by its shape around the phone; `sure`: nothing else comes close. */ found?: 'sure' | 'unsure' | /** By where the phone is now, which may not be where the photo is from. */ 'here' }>({ fits: [], at: 0, ring: [] });
-  // Detected stretches with no real path under them (indices into map.edges), after a cross-check.
-  const [doubt, setDoubt] = useState<number[] | null>(null);
-  // Paths
-  const [selected, setSelected] = useState<string | null>(null);
-  const [detect, setDetect] = useState<{ colours: RGB[]; seeds: (Px | null)[]; dashed: boolean; tolerance?: number; found?: number; inferred?: number; /** Found without being shown a colour. */ auto?: boolean } | null>(null);
-  /** Looking for paths, in the background: the screen stays usable. Only the latest search counts. */
-  const [seeking, setSeeking] = useState(false);
-  const search = useRef(0);
   const [busy, setBusy] = useState<string | null>(null);
-  const [snap, setSnap] = useState(true);
+  /** "I'm here", outdoors: how far off GPS was said to be. It is mostly off by the same amount for a while, so the dot is moved by that and goes on moving. */
+  const [nudge, setNudge] = useState<{ lat: number; lng: number } | null>(null);
 
   const edit = (change: (m: MapDoc) => MapDoc) => updateMap(map.id, change);
   const diag = Math.hypot(map.width, map.height);
@@ -142,7 +132,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   }, [onBack]);
   const gpsPx = useMemo(() => {
     if (!georef || !loc.coords) return null;
-    const p = geoToPx(georef, loc.coords);
+    const p = geoToPx(georef, nudge ? { lat: loc.coords.lat + nudge.lat, lng: loc.coords.lng + nudge.lng } : loc.coords);
     // Inside a building you cannot be outside its floor plan: if GPS says just outside
     // (within its own error radius), pull the dot back to the nearest point of the plan.
     if (map.kind !== 'floorplan') return p;
@@ -151,27 +141,18 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       ? keepInside(map.outline, p) // the building's own outline, if it has been found
       : { x: Math.max(0, Math.min(map.width, p.x)), y: Math.max(0, Math.min(map.height, p.y)) };
     return Math.hypot(q.x - p.x, q.y - p.y) <= slack ? q : p;
-  }, [georef, loc.coords, map.kind, map.width, map.height, map.outline]);
-  // People walk on walkways. When GPS puts the user near one (within its own error radius),
-  // show them on it: this removes most of the sideways GPS wobble.
-  const snapped = useMemo(() => {
-    if (!snap || manualPx || !gpsPx || !mPerPx || !map.edges.length) return null;
-    const hit = snapToNetwork(map.nodes, map.edges, gpsPx);
-    const reach = Math.max(8, Math.min(loc.coords?.accuracy ?? 15, 25)) / mPerPx;
-    return hit && hit.d <= reach ? hit.point : null;
-  }, [snap, manualPx, gpsPx, mPerPx, map.nodes, map.edges, loc.coords?.accuracy]);
-  const userPx = manualPx ?? snapped ?? gpsPx;
+  }, [georef, loc.coords, nudge, map.kind, map.width, map.height, map.outline]);
+  const userPx = manualPx ?? gpsPx;
   const margin = 0.1 * Math.max(map.width, map.height);
   const offMap =
-    !manualPx && !!gpsPx &&
-    (gpsPx.x < -margin || gpsPx.y < -margin || gpsPx.x > map.width + margin || gpsPx.y > map.height + margin);
+    !manualPx && !!gpsPx && (map.ring ? !inRing(map.ring, gpsPx) && Math.hypot(keepInside(map.ring, gpsPx).x - gpsPx.x, keepInside(map.ring, gpsPx).y - gpsPx.y) > margin : gpsPx.x < -margin || gpsPx.y < -margin || gpsPx.x > map.width + margin || gpsPx.y > map.height + margin);
 
   /** "2.3 km south-west of": how to describe being off this map. */
   const away = useMemo(() => {
     if (!offMap || !georef || !gpsPx || !loc.coords) return '';
-    const edge = pxToGeo(georef, { x: Math.max(0, Math.min(map.width, gpsPx.x)), y: Math.max(0, Math.min(map.height, gpsPx.y)) });
+    const edge = pxToGeo(georef, map.ring ? keepInside(map.ring, gpsPx) : { x: Math.max(0, Math.min(map.width, gpsPx.x)), y: Math.max(0, Math.min(map.height, gpsPx.y)) });
     return `${formatDistance(haversine(edge, loc.coords))} ${compassPoint(edge, loc.coords)} of`;
-  }, [offMap, georef, gpsPx, loc.coords, map.width, map.height]);
+  }, [offMap, georef, gpsPx, loc.coords, map.width, map.height, map.ring]);
 
   // ---- Other maps of the same place, closer up or further out ------------
   const { closer, wider, beside } = useMemo(() => levels(map, maps), [map, maps]);
@@ -183,7 +164,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   const me = useMemo(() => placed(map, maps), [map, maps]);
   const { outlined, over } = useMemo(() => ({ outlined: [...closer, ...beside.filter((n) => me && shareOn(me, n) < 0.6)], over: beside.filter((n) => me && shareOn(me, n) >= 0.6) }), [closer, beside, me]);
   const [named, setNamed] = useState<string | null>(null); // the one whose name was tapped, which stands above its outline
-  const nameAt = (n: Neighbour, k: number) => { const ring = n.ring.map((g) => geoToPx(savedRef!, g)); return { ring, x: ring.reduce((t, p) => t + p.x, 0) / 4, y: Math.max(Math.min(...ring.map((p) => p.y)) - 6 * k, 14 * k) }; };
+  const nameAt = (n: Neighbour, k: number) => { const ring = n.ring.map((g) => geoToPx(savedRef!, g)); return { ring, x: ring.reduce((t, p) => t + p.x, 0) / ring.length, y: Math.max(Math.min(...ring.map((p) => p.y)) - 6 * k, 14 * k) }; };
   const under = tapped && savedRef ? outlined.filter((n) => n.map.id === named || covers(n, pxToGeo(savedRef, tapped))).sort((a, b) => Number(b.map.id === named) - Number(a.map.id === named)).slice(0, 3) : [];
   const [twins, setTwins] = useState<Neighbour[] | null>(null);
   const placedNow = useRef(() => {});
@@ -283,45 +264,6 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       setCoordText('');
       return setPending(p);
     }
-    if (detect) return void pickColour(p, k);
-    // Paths: tap a point to select it, tap a line to add a junction on it, tap empty map to extend.
-    const r = HIT * k;
-    const near = map.nodes
-      .map((n) => ({ n, d: dist(n, p) }))
-      .filter((x) => x.d <= r)
-      .sort((a, b) => a.d - b.d)[0]?.n;
-    const linked = (a: string, b: string) =>
-      map.edges.some((e) => (e.a === a && e.b === b) || (e.a === b && e.b === a));
-
-    if (near) {
-      if (near.id === selected) return setSelected(null);
-      if (selected && !linked(selected, near.id)) {
-        edit((m) => ({ ...m, edges: [...m.edges, { a: selected, b: near.id }] }));
-      }
-      return setSelected(near.id);
-    }
-    const id = newId();
-    const snap = snapToNetwork(map.nodes, map.edges, p);
-    if (snap && snap.d <= r) {
-      const cut = map.edges[snap.edge];
-      edit((m) => ({
-        ...m,
-        nodes: [...m.nodes, { id, ...snap.point }],
-        edges: [
-          ...m.edges.filter((e) => e !== cut),
-          { a: cut.a, b: id },
-          { a: id, b: cut.b },
-          ...(selected && selected !== cut.a && selected !== cut.b ? [{ a: selected, b: id }] : []),
-        ],
-      }));
-    } else {
-      edit((m) => ({
-        ...m,
-        nodes: [...m.nodes, { id, x: p.x, y: p.y }],
-        edges: selected ? [...m.edges, { a: selected, b: id }] : m.edges,
-      }));
-    }
-    setSelected(id);
   }
 
   function addPin(geo: LatLng) {
@@ -351,98 +293,17 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [averaging]);
 
-  // ---- Paths by colour -----------------------------------------------------
-  type Picked = { colours: RGB[]; seeds: (Px | null)[]; tolerance?: number; dashed?: boolean };
-  /** Looks for every line in the chosen colours. Goes on beside the app, so that more colours can be picked meanwhile. */
-  async function findPaths(pick: Picked) {
-    const me = ++search.current;
-    setSelected(null);
-    setDetect({ ...pick, dashed: !!pick.dashed });
-    if (!pick.colours.length) { setSeeking(false); return edit((m) => ({ ...m, nodes: [], edges: [], routes: [] })); }
-    setSeeking(true);
-    try {
-      const found = await run('paths', { image: pictureOf(map), ...pick });
-      if (search.current !== me) return;
-      edit((m) => ({ ...m, nodes: found.nodes, edges: found.edges, routes: pick.colours }));
-      setDetect({ ...pick, dashed: !!pick.dashed, tolerance: found.tolerance, found: found.edges.length, inferred: found.edges.filter((e) => e.inferred).length });
-    } catch (e) {
-      if (search.current === me) notify('Could not read the picture', String((e as Error)?.message ?? e));
-    } finally {
-      if (search.current === me) setSeeking(false);
-    }
-  }
-  /** Traces the colour in place `i` alone, beside the others that are there. */
-  async function traceOne(pick: Picked, i: number) {
-    const me = ++search.current, now = { ...pick, dashed: !!pick.dashed };
-    setSelected(null);
-    setDetect({ ...now, tolerance: undefined, found: undefined });
-    setSeeking(true);
-    try {
-      const got = await run('paths', { image: pictureOf(map), colours: [pick.colours[i]], seeds: [pick.seeds[i]], dashed: pick.dashed, tolerance: pick.tolerance });
-      if (search.current !== me) return;
-      let all = 0;
-      edit((m) => { const n = replaceRoute(m, i, got, 0.02 * Math.max(m.width, m.height)); all = n.edges.length; return { ...m, ...n, routes: pick.colours }; });
-      setDetect({ ...now, tolerance: got.tolerance, found: got.edges.length ? all : 0, inferred: got.edges.filter((e) => e.inferred).length });
-    } catch (e) {
-      if (search.current === me) notify('Could not read the picture', String((e as Error)?.message ?? e));
-    } finally {
-      if (search.current === me) setSeeking(false);
-    }
-  }
-  function dropColour(i: number) {
-    if (!detect) return;
-    search.current++; setSeeking(false);
-    const colours = detect.colours.filter((_, j) => j !== i);
-    edit((m) => ({ ...m, ...replaceRoute(m, i, null, 1), routes: colours }));
-    if (!colours.length) return startPicking();
-    setDetect({ ...detect, colours, seeds: detect.seeds.filter((_, j) => j !== i), tolerance: undefined, found: map.edges.filter((e) => (e.route ?? 0) !== i).length, inferred: 0 });
-  }
-  /** The eyedropper: the colour under the finger, then all that is drawn in it. */
-  async function pickColour(p: Px, k: number) {
-    const now: Picked = detect ?? { colours: [], seeds: [] };
-    setSeeking(true);
-    try {
-      const [c] = await run('colours', { image: pictureOf(map), at: p, reach: 8 * k }); // a fingertip's reach: about 8 points on screen, whatever the zoom
-      if (now.colours.length) await traceOne({ colours: [...now.colours, c], seeds: [...now.seeds, p], dashed: now.dashed }, now.colours.length);
-      else await findPaths({ colours: [c], seeds: [p], dashed: now.dashed });
-    } catch (e) {
-      setSeeking(false);
-      notify('Could not read the picture', String((e as Error)?.message ?? e));
-    }
-  }
-  /** Takes up the eyedropper, and offers the picture's main colours. */
-  function startPicking() {
-    setSelected(null);
-    setDetect({ colours: [], seeds: [], dashed: false });
-    run('colours', { image: pictureOf(map) }).then(setSwatches, () => { /* only a convenience: tapping the picture still works */ });
-  }
   /** Making the final picture goes on behind; this step shows it as soon as it is there. */
   const making = useJob(map.id), drawn = !map.due && !map.next;
-  const [finding, setFinding] = useState(false);
-  // Then its paths are found, by themselves where it is known which real ones run there. Otherwise the eyedropper is in hand.
+  // The real roads and paths under it, for routes. Fetched once, and kept with the map.
   useEffect(() => {
-    if (job !== 'paths' || !drawn || indoor || map.edges.length) return;
+    if (job === 'place' || !drawn || indoor || !savedRef || map.ways === lieOf(map)) return;
     let gone = false;
-    const t = setTimeout(async () => {
-      const me = ++search.current, own = () => !gone && search.current === me;
-      setFinding(true);
-      const found = await tracksOn(map).catch(() => null);
-      if (gone) return;
-      setFinding(false);
-      if (!own()) return;
-      if (!found) return startPicking();
-      edit((m) => ({ ...m, nodes: found.nodes, edges: found.edges, routes: found.colours }));
-      setDetect({ colours: found.colours, seeds: found.colours.map(() => null), dashed: false, found: found.edges.length, inferred: 0, auto: true });
-    }, 0);
-    return () => { gone = true; clearTimeout(t); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the picture is there
-  }, [drawn]);
-  // While a placement is being looked at, its paths are looked for already.
-  useEffect(() => {
-    if (job !== 'place' || indoor || !candidate || map.edges.length) return;
-    return tracksAhead(accepted(map));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- for each placement shown
-  }, [candidate]);
+    const id = map.id, image = map.image, ways = lieOf(map);
+    void waysOn(map).then((n) => { if (n && !gone) updateMap(id, (m) => (m.image === image ? { ...m, nodes: n.nodes, edges: n.edges, routes: undefined, ways } : m)); }, () => {});
+    return () => { gone = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each picture and placement
+  }, [job, drawn, map.image, map.roads, map.controlPoints]);
 
   /** Floor plans: trace the wall lines and wrap the building's outline round them. */
   async function findOutline() {
@@ -773,79 +634,21 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ---- Alignment with reference paths --------------------------------------
-  async function alignWith(source: 'osm' | 'osm-roads' | 'nparks') {
-    const pins = map.controlPoints;
-    if (!enoughToAlign(map, map.width, map.height)) {
-      return notify('Find more walkways first', 'Too little of the path network has been found to line this map up reliably. In step 4, pick more colours or add another colour (roads count too).');
-    }
-    setBusy(source === 'nparks' ? 'Fetching paths from NParks (27 MB)…' : 'Fetching paths from OpenStreetMap…');
-    try {
-      const centre = {
-        lat: pins.reduce((t, c) => t + c.geo.lat, 0) / pins.length,
-        lng: pins.reduce((t, c) => t + c.geo.lng, 0) / pins.length,
-      };
-      // How far to look: the picture's own size if its scale is known, otherwise a generous default.
-      // NParks data comes islandwide anyway, so looking wide costs nothing there.
-      const radius = map.metersPerPx ? Math.min(6000, Math.max(600, map.metersPerPx * diag)) : source === 'nparks' ? 5000 : 1500;
-      const osm = (
-        source === 'nparks'
-          ? await fetchNParks(centre, radius)
-          : await fetchFootpaths(centre, radius, source === 'osm-roads')
-      );
-      const away = (l: LatLng[]) => Math.min(...l.map((g) => (g.lat - centre.lat) ** 2 + (g.lng - centre.lng) ** 2));
-      const kept = [...osm].sort((a, b) => away(a) - away(b)).slice(0, 2500); // nearest first, if there are very many
-      if (!osm.length) return notify('Nothing found', 'No reference paths are mapped around your pins.');
-      setBusy('Lining the map up with the real paths…');
-      const alignment = await run('align', { network: { nodes: map.nodes, edges: map.edges }, width: map.width, height: map.height, osm: kept, pins, hints });
-      if (!alignment || alignment.match < 0.5) {
-        return notify(
-          'No convincing match',
-          'The lines found on this picture do not line up with the reference paths here. Try the other source, set the north arrow and scale first, or detect a different colour (roads often match best). Your pins are unchanged.',
-        );
-      }
-      setPending(null);
-      setCandidate({ alignment, osm: kept, credit: source === 'nparks' ? SG_CREDIT : OSM_CREDIT });
-    } catch (e) {
-      notify('Could not align', String((e as Error)?.message ?? e));
-    } finally {
-      setBusy(null);
-    }
-  }
-
   // ---- Drawing -----------------------------------------------------------
-  // Each route type gets its own overlay colour, chosen to stand out from the map rather than to match it.
-  const routeColours = useMemo(
-    () => (map.routes && map.routes.length > 1 ? map.routes.map((_c, i) => ['#f97316', '#1a73e8', '#d92d20', '#12805c', '#7a2e8e', '#b54708'][i % 6]) : []),
-    [map.routes],
-  );
   const osmLines = candidate?.osm ?? map.osm;
   const osmPx = useMemo(
     () => (mode === 'calibrate' && georef && osmLines ? osmLines.map((l) => pts(l.map((g) => geoToPx(georef, g)))) : null),
     [mode, georef, osmLines],
   );
-  // The whole network as a few shapes, one per colour: hundreds of separate lines make the phone stutter.
+  // Paths someone drew on a floor plan with an earlier version. The real ones outdoors are for planning with, not for show.
   const lines = useMemo(() => {
-    const at = new Map(map.nodes.map((n) => [n.id, n])), out = new Map<string, { d: string; colour: string; dashed: boolean }>(), odd = new Set(doubt), r = (v: number) => v.toFixed(1);
-    map.edges.forEach((e, i) => {
-      const a = at.get(e.a), b = at.get(e.b);
-      if (!a || !b) return;
-      const colour = odd.has(i) ? colors.danger : routeColours[e.route ?? -1] ?? colors.path, key = colour + (e.inferred ? '-' : ''), l = out.get(key) ?? { d: '', colour, dashed: !!e.inferred };
-      l.d += `M${r(a.x)} ${r(a.y)}L${r(b.x)} ${r(b.y)}`;
-      out.set(key, l);
-    });
-    return [...out.values()];
-  }, [map.nodes, map.edges, routeColours, doubt]);
-  const dots = useMemo(() => (mode === 'paths' && !detect ? map.nodes.map((n) => `M${n.x.toFixed(1)} ${n.y.toFixed(1)}h0.01`).join('') : ''), [mode, detect, map.nodes]);
-  const chosen = selected && map.nodes.find((n) => n.id === selected);
+    if (map.ways || !indoor) return '';
+    const at = new Map(map.nodes.map((n) => [n.id, n])), v = (n: number) => n.toFixed(1);
+    return map.edges.map((e) => { const a = at.get(e.a), b = at.get(e.b); return a && b ? `M${v(a.x)} ${v(a.y)}L${v(b.x)} ${v(b.y)}` : ''; }).join('');
+  }, [map.nodes, map.edges, map.ways, indoor]);
   const overlay = (k: number) => (
     <>
-      {/* Path network: bold while editing, a faint hint otherwise */}
-      <G opacity={mode === 'paths' ? 1 : 0.35}>
-        {lines.map((l) => (
-          <Path key={l.colour + l.dashed} d={l.d} stroke={l.colour} fill="none" strokeWidth={(mode === 'paths' ? 4 : 2.5) * k} strokeLinecap="round" strokeDasharray={l.dashed ? `${6 * k} ${7 * k}` : undefined} />
-        ))}
-      </G>
+      {!!lines && <Path d={lines} stroke={colors.path} fill="none" opacity={0.35} strokeWidth={2.5 * k} strokeLinecap="round" />}
       {map.outline && (
         <Polyline points={pts([...map.outline, map.outline[0]])} fill="none" stroke="#7a2e8e" strokeWidth={2.5 * k}
           strokeDasharray={`${8 * k} ${5 * k}`} />
@@ -854,12 +657,9 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       {osmPx?.map((p, i) => (
         <Polyline key={`o${i}`} points={p} fill="none" stroke="#7a2e8e" strokeWidth={2 * k} opacity={0.85} />
       ))}
-      {!!dots && <Path d={dots} stroke={colors.path} strokeWidth={14.5 * k} strokeLinecap="round" fill="none" />}
-      {!!dots && <Path d={dots} stroke="#fff" strokeWidth={9.5 * k} strokeLinecap="round" fill="none" />}
-      {!!dots && chosen && <Circle cx={chosen.x} cy={chosen.y} r={9 * k} fill={colors.path} stroke="#fff" strokeWidth={2.5 * k} />}
 
       {/* Where a more detailed map takes over */}
-      {mode !== 'paths' && !candidate && savedRef && outlined.map((n) => {
+      {mode !== 'final' && !candidate && savedRef && outlined.map((n) => {
         const { ring, x, y } = nameAt(n, k);
         return (
           <G key={n.map.id}>
@@ -929,7 +729,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
 
   // ---- Panels ------------------------------------------------------------
   const acc = loc.coords?.accuracy != null ? `±${Math.round(loc.coords.accuracy)} m` : '';
-  const positionLine = manualPx
+  const positionLine = nudge && !manualPx && loc.coords ? 'Going on from where you said you are.' : manualPx
     ? 'Position set by hand.'
     : loc.status === 'denied'
       ? 'Location permission is off. Turn it on in Settings, or tap where you are and choose "I\'m here".'
@@ -941,13 +741,23 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             ? 'Waiting for GPS…'
             : offMap
               ? `GPS ${acc} · you are ${away} this map. You can still look round it.`
-              : `GPS ${acc}${snapped ? ' · on path' : ''}${
+              : `GPS ${acc}${
                   loc.headingSource === 'course'
                     ? ' · facing from direction of travel'
                     : loc.compassAccuracy !== null && loc.compassAccuracy < 2
                       ? ' · compass unsure: wave the phone in a figure of eight'
                       : ''
                 }`;
+
+  /** Outdoors the dot goes on with the GPS from there. Indoors, or without GPS, it stays where it was put. */
+  function amHere(p: Px) {
+    const c = loc.coords;
+    if (!c || !savedRef || indoor || (c.accuracy ?? 99) > 40) return setManualPx(p);
+    const g = pxToGeo(savedRef, p);
+    setManualPx(null);
+    if (haversine(g, c) > 150) { setNudge(null); return setManualPx(p); }
+    setNudge({ lat: g.lat - c.lat, lng: g.lng - c.lng });
+  }
 
   const navigatePanel = check.on ? check.panel : tapped ? (
     <>
@@ -956,7 +766,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       <View style={s.row}>
         <Button label="Route here" kind="primary" style={{ flex: 1 }} onPress={() => startRoute(tapped)} />
         <Button label="I'm here" style={{ flex: 1 }}
-          onPress={() => { setManualPx(tapped); setTapped(null); }} />
+          onPress={() => { amHere(tapped); setTapped(null); }} />
         <Button label="Cancel" onPress={() => setTapped(null)} />
       </View>
     </>
@@ -975,7 +785,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             {mPerPx
               ? `${formatDistance(progress.along * mPerPx)} of ${formatDistance(progress.total * mPerPx)} walked`
               : 'Place the map to see distances'}
-            {route.viaNetwork ? '' : ' · straight line, no drawn path connects these points'}
+            {route.viaNetwork ? '' : ' · straight line, no known path connects these points'}
           </Text>
         </View>
         <Button label="End" kind="danger" onPress={() => setNav(null)} />
@@ -989,9 +799,6 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       <Text style={s.panelTitle}>Tap the map to choose a destination</Text>
       {map.kind === 'floorplan' && !manualPx && (
         <Text style={s.hint}>GPS is usually weak indoors. If the dot drifts, tap where you are and choose &quot;I&apos;m here&quot;.</Text>
-      )}
-      {!map.edges.length && (
-        <Text style={s.hint}>No paths drawn, so no routes: Edit, step 4.</Text>
       )}
       {!!georef && job === 'use' && !manualPx && <View style={[s.row, { marginTop: 8 }]}><Button label="Check accuracy" onPress={check.start} /></View>}
     </>
@@ -1052,29 +859,6 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         )}
         {candidate.park && green && green.fits.length > 1 && <Button label="Another" style={{ flex: 1 }} onPress={() => showPark({ ...green, at: (green.at + 1) % green.fits.length })} />}
         <Button label="Discard" style={{ flex: 1 }} onPress={() => setCandidate(null)} />
-      </View>
-    </>
-  ) : doubt ? (
-    <>
-      <Text style={s.panelTitle}>
-        {doubt.length ? `${doubt.length} of ${map.edges.length} detected segments have no real path nearby` : 'Every detected segment has a real path under it'}
-      </Text>
-      <Text style={s.hint}>
-        Shown in red: usually lettering or borders. Look before removing.
-      </Text>
-      <View style={[s.row, { marginTop: 8 }]}>
-        {doubt.length > 0 && (
-          <Button label="Remove them" kind="danger" style={{ flex: 1 }}
-            onPress={() => {
-              edit((m) => {
-                const edges = m.edges.filter((_e, i) => !doubt.includes(i));
-                const used = new Set(edges.flatMap((e) => [e.a, e.b]));
-                return { ...m, edges, nodes: m.nodes.filter((n) => used.has(n.id)) };
-              });
-              setDoubt(null);
-            }} />
-        )}
-        <Button label={doubt.length ? 'Keep all' : 'OK'} style={{ flex: 1 }} onPress={() => setDoubt(null)} />
       </View>
     </>
   ) : tool ? (
@@ -1245,23 +1029,6 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
           </Pressable>
         </View>
       )}
-      {!indoor && map.controlPoints.length > 0 && map.edges.length > 0 && (
-        <>
-          <View style={[s.grow, { marginTop: 10 }]}>
-            <Button label="Align: footpaths" style={s.wide} disabled={!map.edges.length || !!busy} onPress={() => alignWith('osm')} />
-            {inSingapore(map.controlPoints[0].geo) && (
-              <Button label="Align: NParks" style={s.wide} disabled={!map.edges.length || !!busy} onPress={() => alignWith('nparks')} />
-            )}
-          </View>
-          <Text style={s.hint}>
-            {osmPx ? `Purple lines: ${OSM_CREDIT}; ${SG_CREDIT}.` : ''}
-          </Text>
-          {savedRef && map.osm && map.edges.length > 0 && (
-            <Button label="Check detected paths against the real ones" style={{ marginTop: 8 }}
-              onPress={() => setDoubt(crossCheck({ nodes: map.nodes, edges: map.edges }, savedRef, map.osm!, Math.max(12, 0.012 * diag * savedRef.metersPerPx)))} />
-          )}
-        </>
-      )}
       {!indoor && map.controlPoints.length > 0 && (
         <Button label="Straighten by the roads (slow)" style={{ marginTop: 8 }} disabled={!!busy} onPress={() => alignRoads(map.controlPoints, true)} />
       )}
@@ -1270,94 +1037,23 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   );
 
   const failedDraw = making?.phase === 'failed' && map.due, covered = !map.matte && (making?.look?.shine ?? 0) > 0.06;
-  const pathsPanel = failedDraw ? (
+  const [cropping, setCropping] = useState(false);
+  const finalPanel = failedDraw ? (
     <>
       <Text style={s.panelTitle}>The final picture did not work</Text>
       <Text style={s.hint}>{making.error}</Text>
       <Button label="Try again" kind="primary" style={{ marginTop: 8 }} onPress={() => draw(map.id)} />
     </>
-  ) : !drawn || finding ? (
-    <>
-      <Text style={s.panelTitle}>{drawn ? 'Finding the paths' : 'Turning to its final colours'}</Text>
-      <Text style={s.hint}>{drawn ? 'Go on if you do not need planned routes.' : 'This goes on by itself. You need not wait for it.'}</Text>
-    </>
-  ) : indoor && !byHand ? (
-    <>
-      <Text style={s.panelTitle}>This is your map</Text>
-      <Text style={s.hint}>A floor plan shows your position without paths.</Text>
-      <Button label="Draw paths by hand" style={{ marginTop: 8 }} onPress={() => setByHand(true)} />
-    </>
-  ) : detect ? (
-    <>
-      <Text style={s.panelTitle}>
-        {detect.found === undefined || !detect.colours.length
-          ? 'Tap a path to pick its colour'
-          : !detect.found ? 'No path in that colour'
-          : `Found ${detect.found} segment${detect.found === 1 ? '' : 's'}${detect.inferred ? ` · ${detect.inferred} gap${detect.inferred === 1 ? '' : 's'} bridged (dashed)` : ''}`}
-      </Text>
-      <Text style={s.hint}>
-        {!detect.colours.length
-          ? 'Everything drawn in that colour is traced.'
-          : detect.auto ? 'Tap a missing path to add its colour, or a colour below to take it out.'
-          : 'Tap another path to add its colour. Tap a colour below to take it out again.'}
-      </Text>
-      {detect.colours.length > 0 && (
-        <View style={[s.row, { marginTop: 8, flexWrap: 'wrap' }]}>
-          {detect.colours.map((c, i) => (
-            <Pressable key={i} accessibilityLabel={`Take out colour ${i + 1}`} onPress={() => dropColour(i)}
-              style={[s.picked, { backgroundColor: rgb(c), borderColor: routeColours[i] ?? colors.path }]}>
-              <Text style={[s.pickedText, { color: c[0] + 2 * c[1] + c[2] > 520 ? colors.ink : '#fff' }]}>✕</Text>
-            </Pressable>
-          ))}
-          {seeking && <ActivityIndicator color={colors.accent} />}
-        </View>
-      )}
-      {!detect.colours.length && swatches.length > 0 && (
-        <View style={[s.row, { marginTop: 8, flexWrap: 'wrap' }]}>
-          {swatches.map((c, i) => (
-            <Pressable key={i} accessibilityLabel={`Use colour ${i + 1}`} onPress={() => void findPaths({ colours: [c], seeds: [null], dashed: detect.dashed })} style={[s.swatch, { backgroundColor: rgb(c) }]} />
-          ))}
-        </View>
-      )}
-      <View style={[s.grow, { marginTop: 8 }]}>
-        {detect.colours.length > 0 && !detect.auto && <Button label="Less" style={s.wide} disabled={!detect.tolerance} onPress={() => void traceOne({ ...detect, tolerance: detect.tolerance! * 0.8 }, detect.colours.length - 1)} />}
-        {detect.colours.length > 0 && !detect.auto && <Button label="More" style={s.wide} disabled={!detect.tolerance} onPress={() => void traceOne({ ...detect, tolerance: detect.tolerance! * 1.25 }, detect.colours.length - 1)} />}
-        <Button label={detect.dashed ? 'Dashed line ✓' : 'Dashed line'} style={s.wide} onPress={() => { if (detect.colours.length) void traceOne({ ...detect, tolerance: undefined, dashed: !detect.dashed }, detect.colours.length - 1); else setDetect({ ...detect, dashed: !detect.dashed }); }} />
-        <Button label={detect.colours.length ? 'Edit by hand' : 'Draw by hand'} style={s.wide} onPress={() => { search.current++; setSeeking(false); setDetect(null); }} />
-      </View>
-    </>
   ) : (
     <>
-      <Text style={s.panelTitle}>
-        {map.edges.length ? `${map.edges.length} path segments` : 'Trace the walkways, or skip this'}
-      </Text>
-      <Text style={s.hint}>
-        Only for planned routes. To draw, tap along a walkway; tap a point to carry on from it.
-      </Text>
-      <Button label="Pick path colours" kind="primary" style={{ marginTop: 8 }}
-        onPress={() => {
-          if (map.edges.length) confirm('Replace the current paths?', 'Picking a colour draws the whole path network anew from the picture.', 'Replace', startPicking);
-          else startPicking();
-        }} />
-      <View style={[s.grow, { marginTop: 8 }]}>
-        <Button label="Finish line" disabled={!selected} style={s.wide} onPress={() => setSelected(null)} />
-        <Button label="Delete point" kind="danger" disabled={!selected} style={s.wide}
-          onPress={() => {
-            edit((m) => ({
-              ...m,
-              nodes: m.nodes.filter((n) => n.id !== selected),
-              edges: m.edges.filter((e) => e.a !== selected && e.b !== selected),
-            }));
-            setSelected(null);
-          }} />
-        <Button label="Clear all" disabled={!map.nodes.length} style={s.wide}
-          onPress={() =>
-            confirm('Clear all paths?', 'Every path drawn on this map will be removed.', 'Clear', () => {
-              edit((m) => ({ ...m, nodes: [], edges: [] }));
-              setSelected(null);
-            })
-          } />
-      </View>
+      <Text style={s.panelTitle}>{drawn ? 'This is your map' : 'Turning to its final colours'}</Text>
+      {!drawn && <Text style={s.hint}>This goes on by itself. You need not wait for it.</Text>}
+      {drawn && (
+        <View style={[s.grow, { marginTop: 8 }]}>
+          <Button label="Crop" style={s.wide} onPress={() => setCropping(true)} />
+          {!!map.source && onColours && <Button label="Colours and legend" style={s.wide} onPress={onColours} />}
+        </View>
+      )}
     </>
   );
 
@@ -1381,9 +1077,9 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         <MapCanvas key={`${map.width}x${map.height}`} ref={canvas} uri={imageUri(map)} width={map.width} height={map.height} onTap={onTap} start={landing && { p: landing.look, zoom: landing.zoom }}>
           {overlay}
         </MapCanvas>
-        {(busy || (job === 'paths' && !failedDraw && (!drawn || finding))) && (
+        {(busy || (job === 'final' && !failedDraw && !drawn)) && (
           <View style={s.busy}>
-            <Text style={s.busyText}>{busy ?? (drawn ? 'Finding the paths…' : making?.phase === 'drawing' ? `Turning to its final colours… ${Math.round(making.share * 100)}%` : 'Whitening the paper…')}</Text>
+            <Text style={s.busyText}>{busy ?? (making?.phase === 'drawing' ? `Turning to its final colours… ${Math.round(making.share * 100)}%` : 'Whitening the paper…')}</Text>
           </View>
         )}
         {job === 'use' && !check.on && wider.length + over.length > 0 && (
@@ -1412,28 +1108,25 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         )}
         {/* Scrolls when long, so the map above always keeps at least half the screen. */}
         <ScrollView style={{ maxHeight: height * 0.36, flexGrow: 0 }} keyboardShouldPersistTaps="handled">
-          {mode === 'navigate' ? navigatePanel : mode === 'calibrate' ? calibratePanel : pathsPanel}
-          {job === 'paths' && covered && drawn && <Text style={[s.hint, { color: colors.warn }]}>{`A reflection covers about ${Math.round(making!.look!.shine * 100)}% of the board. If print is missing there, add a photo under Colours and legend.`}</Text>}
-          {job === 'paths' && drawn && !!map.source && onColours && <Button label="Colours and legend" style={{ marginTop: 8 }} onPress={onColours} />}
+          {mode === 'navigate' ? navigatePanel : mode === 'calibrate' ? calibratePanel : finalPanel}
+          {job === 'final' && covered && drawn && <Text style={[s.hint, { color: colors.warn }]}>{`A reflection covers about ${Math.round(making!.look!.shine * 100)}% of the board. If print is missing there, add a photo under Colours and legend.`}</Text>}
         </ScrollView>
-        {job !== 'paths' && (
+        {job !== 'final' && (
         <View style={[s.row, s.status]}>
           <Text style={[s.hint, { flex: 1, marginTop: 0 }]}>{positionLine}</Text>
-          {manualPx && <Button label="Use GPS" onPress={() => setManualPx(null)} />}
-          {!manualPx && !!georef && map.edges.length > 0 && (
-            <Button label={`Snap to paths: ${snap ? 'on' : 'off'}`} onPress={() => setSnap(!snap)} />
-          )}
+          {(manualPx || nudge) && <Button label="Use GPS" onPress={() => { setManualPx(null); setNudge(null); }} />}
         </View>
         )}
         {onNext && !candidate && !tool && !averaging && (
           <View style={s.foot}>
             {job === 'place'
               ? <Button label={savedRef ? 'Continue' : 'Skip: leave it unplaced'} kind={savedRef ? 'primary' : 'plain'} disabled={!!busy} style={{ flex: 1 }} onPress={placedNext} />
-              : <Button label={map.edges.length || indoor || !drawn || finding ? 'Continue' : 'Skip: no paths needed'} kind="primary" disabled={!!busy || seeking} style={{ flex: 1 }} onPress={onNext} />}
+              : <Button label="Continue" kind="primary" disabled={!!busy} style={{ flex: 1 }} onPress={onNext} />}
           </View>
         )}
       </View>
       {check.results}
+      {cropping && <View style={StyleSheet.absoluteFill}><CropScreen map={map} onDone={() => setCropping(false)} /></View>}
       {twins && (
         <View style={StyleSheet.absoluteFill}>
           <Sheet title="You already have a map of this place" onClose={() => setTwins(null)}>

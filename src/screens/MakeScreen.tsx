@@ -15,7 +15,7 @@ import { WhitenScreen } from './WhitenScreen';
  * Making a map, apart from using it: one step at a time, each leading to the next, ending in a screen that says it is
  * finished. Leaving halfway keeps the place. A finished map comes back here, at any step, to be changed.
  */
-export function MakeScreen(props: { map: MapDoc; step?: number; onMap: (id: string, step?: number) => void; onOpen: (id: string) => void; onAdd: () => void; onHome: () => void }) {
+export function MakeScreen(props: { map: MapDoc; step?: number; onMap: (id: string, step?: number) => void; onOpen: (id: string) => void; onHome: () => void }) {
   const { map } = props;
   const { maps } = useMaps();
   const [step, setStep] = useState(Math.min(props.step ?? map.making ?? STRAIGHTEN, FINISH));
@@ -67,7 +67,7 @@ export function MakeScreen(props: { map: MapDoc; step?: number; onMap: (id: stri
   if (step === PATHS && colours) return <WhitenScreen map={map} onStep={go} onNext={() => setColours(false)} onExit={props.onHome} />;
   if (step === PLACE || step === PATHS) {
     return (
-      <MapScreen key={step} map={map} job={step === PLACE ? 'place' : 'paths'} onNext={() => go(step === PLACE ? PATHS : FINISH)} onColours={() => setColours(true)} onBack={props.onHome} onSwitch={() => {}} onKeepOld={props.onOpen}
+      <MapScreen key={step} map={map} job={step === PLACE ? 'place' : 'final'} onNext={() => go(step === PLACE ? PATHS : FINISH)} onColours={() => setColours(true)} onBack={props.onHome} onSwitch={() => {}} onKeepOld={props.onOpen}
         onStep={go} bar={<StepBar step={step} reached={reached(map)} onStep={go} onExit={props.onHome} title={map.name} />} />
     );
   }
@@ -75,7 +75,7 @@ export function MakeScreen(props: { map: MapDoc; step?: number; onMap: (id: stri
   const next = line.find((m) => m.making);
   return (
     <DoneScreen map={map} along={maps.filter((m) => along.includes(m.id))} next={next && { map: next, at: line.indexOf(next) + 1, of: line.length }}
-      onOpen={() => props.onOpen(map.id)} onNext={() => next && props.onMap(next.id)} onAdd={props.onAdd} onHome={props.onHome}
-      onChange={() => setDone(false)} onPlace={() => go(PLACE)} />
+      onOpen={() => props.onOpen(map.id)} onNext={() => next && props.onMap(next.id)} onHome={props.onHome}
+      onPlace={() => go(PLACE)} />
   );
 }

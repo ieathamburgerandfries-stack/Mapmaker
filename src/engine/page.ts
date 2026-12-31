@@ -82,10 +82,10 @@ async function photo(p: PhotoRef, most: number): Promise<Reader> {
 // ---- A second thread ------------------------------------------------------------
 /**
  * One thread does one thing at a time, and drawing the final picture takes seconds. What the user waits for meanwhile,
- * finding the map's place and its paths, goes to a helper with a thread of its own. It has no photos and no app to ask:
+ * finding the map's place, goes to a helper with a thread of its own. It has no photos and no app to ask:
  * it asks the page. If there is no helper to be had, the page does it all.
  */
-const LIGHT: Op[] = ['roads', 'parks', 'seek', 'marker', 'walls', 'colours', 'paths', 'tracks', 'together', 'align', 'junctions'];
+const LIGHT: Op[] = ['roads', 'parks', 'seek', 'marker', 'walls', 'ring', 'together', 'junctions'];
 type Plain = { [k: string]: unknown };
 type Ask = { ask: number; what: 'photo' | 'get' | 'buildings'; args: Plain & { p?: PhotoRef; most?: number; box?: Parameters<Reader>[0]; limit?: number; url?: string; at?: LatLng; radius?: number } };
 type ToHelper = { run: number; op: Op; args: unknown } | { ask: number; ok?: unknown; no?: string };

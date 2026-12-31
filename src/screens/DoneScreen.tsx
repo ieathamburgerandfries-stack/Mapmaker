@@ -16,7 +16,7 @@ export function DoneScreen(props: {
   along: MapDoc[];
   /** The next of several pictures added together, if any is left. */
   next?: { map: MapDoc; at: number; of: number };
-  onOpen: () => void; onNext: () => void; onAdd: () => void; onHome: () => void; onChange: () => void; onPlace: () => void;
+  onOpen: () => void; onNext: () => void; onHome: () => void; onPlace: () => void;
 }) {
   const { map, along, next } = props;
   const insets = useSafeAreaInsets();
@@ -38,7 +38,6 @@ export function DoneScreen(props: {
         <View style={{ marginTop: 14, gap: 6 }}>
           {line(placed, placed ? 'Placed on the world: it can show where you are' : 'Not placed yet: it works as a picture, without your position')}
           {map.legend && line(true, 'Its legend is kept apart: under the map, and on the PDF')}
-          {line(map.edges.length > 0, map.edges.length ? 'Paths drawn: it can plan routes' : 'No paths: it shows your position but plans no routes')}
         </View>
       </ScrollView>
       <View style={[s.foot, { paddingBottom: insets.bottom + 12 }]}>
@@ -48,8 +47,6 @@ export function DoneScreen(props: {
         <View style={s.row}>
           <Button label={busy ? 'Preparing…' : 'Save as PDF'} disabled={busy} style={s.half}
             onPress={() => { setBusy(true); setTimeout(() => savePdf([map, ...along], along.length && map.building ? map.building : where ? `${where} - ${map.name}` : map.name).catch((e) => notify('Could not make the PDF', String((e as Error)?.message ?? e))).finally(() => setBusy(false)), 50); }} />
-          <Button label="Change name or folder" style={s.half} onPress={props.onChange} />
-          {!next && <Button label="Add another" style={s.half} onPress={props.onAdd} />}
           <Button label="All maps" style={s.half} onPress={props.onHome} />
         </View>
       </View>

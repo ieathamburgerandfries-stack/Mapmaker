@@ -5,12 +5,12 @@ Last updated 31 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (174 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (176 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
-- **Making a map**: five numbered steps, any of which can be redone from a dropdown: Picture, Straighten, Place, Final map and paths, Name and finish.
+- **Making a map**: five numbered steps, any of which can be redone from a dropdown: Picture, Straighten, Place, Final map, Name and finish.
   The final picture is drawn while the map is being placed. Outdoor or Indoor is asked first. Outdoor uses the drawn roads or the park's outline; Indoor finds walls
-  and fits the plan to its building. Paths are optional. Many pictures can be added at once. Using a map is separate.
+  and fits the plan to its building. Many pictures can be added at once. Using a map is separate.
 - **Pictures**: one photo, with a warning if a reflection hides part of it; published NParks maps recognised and straightened by themselves, floor plans too, other signs by the board's corners (placed under a magnifying glass,
   with slow movement geared down; the bottom may be cut off), reflections out and paper to pure white from one photo or several,
   everything around the plan to white, joining overlapping photos.
@@ -222,6 +222,36 @@ from a shrunken copy, so a 24-megapixel map looked like one of about half a mega
 half size (`tiling.ts`, `tiles.ts`), and those in view are laid out at exactly the size they have on the screen. Cutting happens
 once for each map, when it is first opened, and takes some seconds; until then the plain picture shows. Seen in Safari's
 engine, not yet on a phone.
+
+If it still looks blurred when zoomed in, the map now says so: *Sharpening…* while squares are being cut, or why they cannot be.
+An iPhone opened the whole picture again for every square, which could take minutes; it is now opened once, and what is being looked at is cut first.
+
+## Only the map: circles and cropping
+
+Built 31 Dec 2026. A park connector's map is a circle on a rectangular board. `ring.ts` finds it from its thin outline: the square
+lines of its bits meet in the middle. On the ten signs at hand it found all five kinds of circle map and nothing on the others;
+a red "you are here" circle on a larger map is told apart because the print goes on across it. The map is then what is inside:
+title, web addresses and rules go, a list under the circle becomes the legend, and "which map am I on?" asks about the circle, not the
+board. That is why Junction 8 no longer counts as being on the Kallang sign. *Crop* does the same by hand.
+
+## Routes without tracing
+
+31 Dec 2026: tracing paths off the picture was taken out. Buildings' edges, lettering and stains kept being taken for roads, and
+checking against real ones removed only some. Routes now follow the real roads and paths under the map (`net.ts`). Not drawn unless
+a route is planned. Needs a connection once for each map. `tracks.ts` is in the history before this date.
+
+## Three ways of reading roads
+
+A sign's roads are looked for (1) in the grey of the cleaned, recoloured print, (2) as lines darker than the photo's paper, (3) as pale
+streets on a darker ground, following their middle lines. Lower Seletar failed by (2), whose lines were mostly reflections and
+stains, and is placed by (1), Hyde Park (Seletar), whose roads are white, by (3): 78% on real roads. All were refused at seven wrong places. When stains lower the score
+everywhere, a placement is taken if it stands out from every rival instead (best at least 50%, the next no more than 0.62 of it).
+
+## One known spot and a compass
+
+"I am at this junction" fixes one point. It does not give the scale, or how the drawing is bent, and GPS still wanders by 3 to 10 m
+as one walks on. A phone's compass is commonly 5 to 10 degrees off, more near steel: 5 degrees is 9 m after walking 100 m. Lining
+up dozens of road junctions gives turn, scale and bends at once, and far better. So the compass is used for facing only.
 
 ## Placing a sign by its roads alone
 

@@ -1,3 +1,5 @@
+import { inRing } from './ring';
+import { close, fillHoles, removeSmall, slide, thin } from './raster';
 import { geoToPx, fitGeoRef, GeoRef, withTies } from './georef';
 import { applyH, H, homography, isConvexQuad } from './homography';
 import type { Raster } from './raster';
@@ -15,11 +17,22 @@ export type Stroke = { x: number; y: number; /** Which way it runs, 0..pi. */ a:
  * of it, grey or in a route's colour, but not blue (water), not lettering. Blots (trees, icons) run no way at all and drop
  * out, and so do the sign's own frame and a circle drawn round the map.
  */
-export function strokesOf(r: Raster, most = 520): Stroke[] {
+/** How a map draws its roads: darker than the paper, paler than what is around them, or in the grey of a print that was cleaned and recoloured. */
+export type RoadsAs = 'dark' | 'light' | 'grey';
+
+export function strokesOf(r: Raster, most = 520, as: RoadsAs = 'dark', ring?: Px[]): Stroke[] {
   const { w, h, data } = r, n = w * h, side = Math.max(w, h), lum = new Float32Array(n), band = new Uint8Array(n), W2 = Math.max(4, Math.round(side * 0.011));
   for (let p = 0, i = 0; p < n; p++, i += 4) lum[p] = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
   for (let y = W2; y < h - W2; y++) for (let x = W2; x < w - W2; x++) {
     const p = y * w + x, i = p * 4, v = lum[p], a = data[i], b = data[i + 1], c = data[i + 2];
+    if (as === 'grey') { if (v > 150 && v < 205 && Math.max(a, b, c) - Math.min(a, b, c) < 16) band[p] = 1; continue; }
+    if (as === 'light') {
+      // Pale, without a colour of its own, and no wider than a road: darker on both sides, not far off.
+      if (v < 165 || Math.max(a, b, c) - Math.min(a, b, c) > 42) continue;
+      const dark = (dx: number, dy: number) => { for (let t = 3; t <= 2.6 * W2; t += 2) { const X = Math.round(x + dx * t), Y = Math.round(y + dy * t); if (X < 0 || Y < 0 || X >= w || Y >= h) return false; if (v - lum[Y * w + X] > 32) return true; } return false; };
+      for (const [dx, dy] of [[1, 0], [0, 1], [0.7, 0.7], [0.7, -0.7]]) if (dark(dx, dy) && dark(-dx, -dy)) { band[p] = 1; break; }
+      continue;
+    }
     if (v > 238 || v < 45 || (c > a + 14 && c > b - 6)) continue;
     // Lighter on both sides, in some direction, within the width of a road.
     for (const [dx, dy] of [[1, 0], [0, 1], [0.7, 0.7], [0.7, -0.7]]) {
@@ -27,7 +40,10 @@ export function strokesOf(r: Raster, most = 520): Stroke[] {
       if (m - v > 13) { band[p] = 1; break; }
     }
   }
+  // Wide ones by their middle line.
+  if (as !== 'dark') { const m = removeSmall(close({ w, h, data: band }), Math.round(0.00012 * n)); if (as === 'light') streetsOnly(m, side); band.set(thin(m).data); }
   const R = Math.max(6, Math.round(side * 0.012)), gap = Math.max(3, Math.round(side * 0.006)), gw = Math.ceil(w / gap), taken = new Uint8Array(gw * Math.ceil(h / gap)), out: Stroke[] = [], rim = 0.03 * side;
+  const mx0 = ring ? ring.reduce((t, p) => t + p.x, 0) / ring.length : 0, my0 = ring ? ring.reduce((t, p) => t + p.y, 0) / ring.length : 0, inner = ring?.map((p) => ({ x: mx0 + (p.x - mx0) * 0.97, y: my0 + (p.y - my0) * 0.97 }));
   for (let y = R; y < h - R; y++) for (let x = R; x < w - R; x++) {
     if (!band[y * w + x] || x < rim || y < rim || x > w - rim || y > h - rim) continue;
     const c = Math.floor(y / gap) * gw + Math.floor(x / gap);
@@ -38,12 +54,39 @@ export function strokesOf(r: Raster, most = 520): Stroke[] {
     mx /= m; my /= m; xx = xx / m - mx * mx; xy = xy / m - mx * my; yy = yy / m - my * my;
     const mid = (xx + yy) / 2, e = Math.sqrt(((xx - yy) / 2) ** 2 + xy * xy);
     if (Math.hypot(mx, my) > 0.3 * R || e < 0.7 * mid || mid + e < 0.2 * R * R) continue;
+    if (inner && !inRing(inner, { x, y })) continue;
     taken[c] = 1;
     const a = 0.5 * Math.atan2(2 * xy, xx - yy);
     out.push({ x: x + mx, y: y + my, a: a < 0 ? a + Math.PI : a });
   }
   const mixed = out.map((p, i) => ({ p, o: (i * 0.61803398875) % 1 })).sort((p, q) => p.o - q.o).map((v) => v.p);
-  return withoutCircle(mixed, side).slice(0, most);
+  return (ring || as === 'light' ? mixed : withoutCircle(mixed, side)).slice(0, most);
+}
+
+/** Roads hang together over a good part of the map. Gaps between letters, roofs and symbols do not. */
+function longOnly(m: { w: number; h: number; data: Uint8Array }, least: number) {
+  const { w, h, data } = m, seen = new Uint8Array(w * h), stack: number[] = [];
+  for (let s = 0; s < seen.length; s++) {
+    if (!data[s] || seen[s]) continue;
+    const all: number[] = []; let x0 = w, x1 = 0, y0 = h, y1 = 0;
+    seen[s] = 1; stack.push(s);
+    while (stack.length) { const p = stack.pop()!, x = p % w, y = (p - x) / w; all.push(p); if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) if (q >= 0 && q < seen.length && data[q] && !seen[q]) { seen[q] = 1; stack.push(q); } }
+    if (Math.hypot(x1 - x0, y1 - y0) < least) for (const p of all) data[p] = 0;
+  }
+}
+
+/** Streets, rather than the driveways off them, if the map has both; and no open ground. */
+function streetsOnly(m: { w: number; h: number; data: Uint8Array }, side: number) {
+  const { w, h } = m, least = 0.14 * side, count = (d: Uint8Array) => d.reduce((t, v) => t + v, 0);
+  // What is left of it after shrinking by R, grown back: whatever is wider than 2R.
+  const wider = (d: Uint8Array, R: number) => slide(slide(Float32Array.from(d), w, h, R, false), w, h, R + 1, true);
+  m.data.set(fillHoles(m, Math.round(0.0003 * w * h)).data);
+  const open = wider(m.data, Math.round(0.017 * side));
+  for (let p = 0; p < w * h; p++) if (open[p]) m.data[p] = 0;
+  longOnly(m, least);
+  const broad = wider(m.data, Math.max(1, Math.round(0.0032 * side))), o = { w, h, data: m.data.map((v, p) => (v && broad[p] ? 1 : 0)) as Uint8Array };
+  longOnly(o, least);
+  if (count(o.data) > 0.4 * count(m.data)) m.data.set(o.data);
 }
 
 /** A circle drawn round the map is not a road: found from pairs of strokes, whose square lines meet in its middle. */
@@ -64,6 +107,9 @@ function withoutCircle(s: Stroke[], side: number): Stroke[] {
   // Inside it is the map; outside, the board.
   return s.filter((p) => !on(c, p) && Math.hypot(p.x - c.x, p.y - c.y) < c.r * 1.01);
 }
+
+/** A sign of a few streets is drawn to be read, not measured: its roads are off by metres, however large the drawing. */
+const FINE = 2;
 
 const WAYS = 12;
 const wayOf = (a: number) => ((Math.round((a / Math.PI) * WAYS) % WAYS) + WAYS) % WAYS;
@@ -97,7 +143,7 @@ export type Guess = { /** Where the phone is on the sign, in field pixels. */ x:
 export async function slideRoads(f: { w: number; h: number }, strokes: Stroke[], phone: LatLng, lines: LatLng[][], range: [number, number], { north, pause = async () => {}, note = () => {} }: { north?: number; pause?: () => Promise<void>; note?: (share: number) => void } = {}): Promise<Guess[]> {
   const side = Math.max(f.w, f.h), K = side / 250, kx = 111320 * Math.cos((phone.lat * Math.PI) / 180), roads = lines.map((l) => l.map((g) => ({ x: (g.lng - phone.lng) * kx, y: -(g.lat - phone.lat) * 111320 })));
   const known = 0.9 * Math.max(1, ...roads.map((l) => Math.min(Math.hypot(l[0].x, l[0].y), Math.hypot(l[l.length - 1].x, l[l.length - 1].y))));
-  const pts = strokes.slice(0, 180), n = pts.length, FIRST = 40, TURNS = 108, RATIO = 1.07, diag = Math.hypot(f.w, f.h);
+  const pts = strokes.slice(0, 180), n = pts.length, FIRST = 40, GLANCE = 13, TURNS = 108, RATIO = 1.07, diag = Math.hypot(f.w, f.h);
   if (n < 60) return [];
   const all: Guess[] = [], steps = Math.ceil(Math.log(range[1] / range[0]) / Math.log(RATIO)), off = new Int32Array(n), bit = new Uint16Array(n), STEP = 3, gw = Math.floor(f.w / K), gh = Math.floor(f.h / K);
   for (let q = 0; q <= steps; q++) {
@@ -109,11 +155,12 @@ export async function slideRoads(f: { w: number; h: number }, strokes: Stroke[],
       if (r % 5 === 4) await pause();
       // From the picture back to north-up.
       const c = Math.cos(-turn), s = Math.sin(-turn);
-      let e = 0, v = 0, e1 = 0, v1 = 0;
+      let e = 0, v = 0, e1 = 0, v1 = 0, need0 = 0;
       for (let i = 0; i < n; i++) {
         const p = pts[i], X = p.x / K, Y = p.y / K, w = wayOf(((p.a - turn) % Math.PI + Math.PI) % Math.PI);
         off[i] = Math.round(s * X + c * Y) * size + Math.round(c * X - s * Y); bit[i] = 1 << w;
         e += chance[w]; v += chance[w] * (1 - chance[w]);
+        if (i === GLANCE - 1) need0 = e + 0.4 * Math.sqrt(v);
         if (i === FIRST - 1) { e1 = e; v1 = v; }
       }
       const need1 = Math.max(0.3 * FIRST, e1 + 2 * Math.sqrt(v1)), sd = Math.sqrt(v) || 1;
@@ -121,6 +168,9 @@ export async function slideRoads(f: { w: number; h: number }, strokes: Stroke[],
       for (let y = 1; y < gh; y += STEP) for (let x = 1; x < gw; x += STEP) {
         const at = (mid - Math.round(s * x + c * y)) * size + mid - Math.round(c * x - s * y);
         let t = 0, i = 0;
+        // Most spots are hopeless, which a glance at a few strokes tells.
+        for (; i < GLANCE; i++) if (G[at + off[i]] & bit[i]) t++;
+        if (t < need0) continue;
         for (; i < FIRST; i++) if (G[at + off[i]] & bit[i]) t++;
         if (t < need1) continue;
         for (; i < n; i++) if (G[at + off[i]] & bit[i]) t++;
@@ -140,7 +190,7 @@ export async function slideRoads(f: { w: number; h: number }, strokes: Stroke[],
   const out: Guess[] = [], some = strokes.slice(0, 260);
   for (const g of picked) {
     await pause();
-    const cell = (K / 2) * g.m, middle = applyH(asH(g), { x: f.w / 2, y: f.h / 2 }), nets = [1, 3, 6].map((R) => netOf(roads, 0.6 * diag * g.m, cell, R, known, middle));
+    const cell = Math.max(FINE, (K / 2) * g.m), middle = applyH(asH(g), { x: f.w / 2, y: f.h / 2 }), nets = [1, 3, 6].map((R) => netOf(roads, 0.6 * diag * g.m, cell, R, known, middle));
     const value = (o: Guess, tell = false) => {
       const c = Math.cos(-o.turn), s = Math.sin(-o.turn), k = o.m / cell;
       let z = 0, share = 0;
@@ -202,7 +252,7 @@ export type Laid = { /** Pins all over the sign, for a placement that bends with
  */
 export async function layDown(r: { w: number; h: number }, strokes: Stroke[], phone: LatLng, lines: LatLng[][], g: Guess, scale: number, pause: () => Promise<void> = async () => {}, edges: LatLng[][] = []): Promise<Laid> {
   const { w, h } = r, side = Math.max(w, h), kx = 111320 * Math.cos((phone.lat * Math.PI) / 180), roads = lines.map((l) => l.map((q) => ({ x: (q.lng - phone.lng) * kx, y: -(q.lat - phone.lat) * 111320 }))), rims = edges.map((l) => l.map((q) => ({ x: (q.lng - phone.lng) * kx, y: -(q.lat - phone.lat) * 111320 })));
-  const cell = (side / 500) * g.m, reach = 0.65 * Math.hypot(w, h) * g.m, middle = applyH(asH(g), { x: w / 2, y: h / 2 }), known = 0.9 * Math.max(1, ...roads.map((l) => Math.hypot(l[0].x, l[0].y))), nets = [1, 2, 4, 7, 11].map((R) => netOf(roads, reach, cell, R, known, middle)), rimNets = rims.length ? [1, 2, 4, 7, 11].map((R) => netOf(rims, reach, cell, R, known, middle)) : nets;
+  const cell = Math.max(FINE, (side / 500) * g.m), reach = 0.65 * Math.hypot(w, h) * g.m, middle = applyH(asH(g), { x: w / 2, y: h / 2 }), known = 0.9 * Math.max(1, ...roads.map((l) => Math.hypot(l[0].x, l[0].y))), nets = [1, 2, 4, 7, 11].map((R) => netOf(roads, reach, cell, R, known, middle)), rimNets = rims.length ? [1, 2, 4, 7, 11].map((R) => netOf(rims, reach, cell, R, known, middle)) : nets;
   // Moves as corners of the picture on the ground: eight numbers, all metres.
   const box = [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }], base = asH(g), corners = box.map((p) => applyH(base, p));
   const hits = (H_: H, list: Stroke[], dx = 0, dy = 0, only?: number) => {
@@ -281,19 +331,22 @@ export const SURE_ROADS = 0.72;
 export type OnStreets = { ref: GeoRef; /** What rebuilds `ref`: see MapDoc.roads. */ pins: ControlPoint[]; reach: number; noise: number; /** Share of the drawn roads with a real one close under them. */ match: number };
 
 /** The placement of a sign by its roads alone, or null where nothing fits beyond doubt. `scale`: map pixels per raster pixel. */
-export async function placeByStreets(r: Raster, scale: number, lines: LatLng[][], phone: LatLng, { range = [600, 4500], north, pause = async () => {}, note = () => {} }: { range?: [number, number]; north?: number; pause?: () => Promise<void>; note?: (share: number) => void } = {}): Promise<OnStreets | null> {
-  const strokes = strokesOf(r), side = Math.max(r.w, r.h), laid: Laid[] = [];
+export async function placeByStreets(r: Raster, scale: number, lines: LatLng[][], phone: LatLng, { range = [600, 4500], as = 'dark', ring, north, pause = async () => {}, note = () => {} }: { range?: [number, number]; as?: RoadsAs; /** The map's border, in pixels of `r`. */ ring?: Px[]; north?: number; pause?: () => Promise<void>; note?: (share: number) => void } = {}): Promise<OnStreets | null> {
+  const strokes = strokesOf(r, 520, as, ring), side = Math.max(r.w, r.h), laid: Laid[] = [];
   if (strokes.length < 60 || !lines.length) return null;
   await pause();
   const found = (await slideRoads(r, strokes, phone, lines, range, { north, pause, note: (v) => note(v * 0.8) })).slice(0, 5);
   for (const g of found) { laid.push(await layDown(r, strokes, phone, lines, g, scale, pause)); note(0.8 + (0.2 * laid.length) / found.length); }
   laid.sort((a, b) => b.share - a.share);
   const best = laid[0];
-  if (!best || best.share < SURE_ROADS) return null;
+  if (!best || best.share < 0.5) return null;
   // Another place that fits nearly as well means that neither can be believed.
   const kx = Math.cos((phone.lat * Math.PI) / 180), apart = (o: Laid) => { const d = best.pins.map((p, i) => Math.hypot((p.geo.lng - o.pins[i].geo.lng) * kx, p.geo.lat - o.pins[i].geo.lat) * 111320).sort((a, b) => a - b); return d[d.length >> 1]; };
   const across = Math.hypot((best.pins[0].geo.lng - best.pins[best.pins.length - 1].geo.lng) * kx, best.pins[0].geo.lat - best.pins[best.pins.length - 1].geo.lat) * 111320;
-  if (laid.some((o) => o.share > best.share - 0.06 && apart(o) > 0.15 * across)) return null;
+  const rival = Math.max(0, ...laid.filter((o) => apart(o) > 0.15 * across).map((o) => o.share));
+  if (rival > best.share - 0.06) return null;
+  // Stains and lettering taken for roads lower the share everywhere. Then it has to stand out from every other place instead.
+  if (best.share < SURE_ROADS && (rival > 0.62 * best.share || strokes.length < 150)) return null;
   const reach = 0.15 * side * scale, noise = 0.003 * side * scale, ref = best.pins.length >= 6 ? withTies(best.pins, reach, noise) : fitGeoRef(best.pins);
   return ref && { ref, pins: best.pins, reach, noise, match: best.share };
 }
