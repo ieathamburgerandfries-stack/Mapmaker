@@ -4,13 +4,14 @@ import * as DocumentPicker from 'expo-document-picker';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { useSyncExternalStore } from 'react';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 
 import { loadPixels, savePng } from './imageio';
 import { Backup, legendOf, parseBackup, portable } from './lib/backup';
 import { floorOrder, pathTo, within } from './lib/library';
 import { OSM_CREDIT, SG_CREDIT } from './lib/osm';
 import { ONEMAP_CREDIT } from './lib/onemap';
+import { findComputer, pair, Paired, proofOf } from './lib/pair';
 import { looksLikePdf, readPdf, writePdf } from './lib/pdf';
 import { looksLikePng } from './lib/png';
 import type { MapDoc } from './lib/types';
@@ -115,19 +116,27 @@ export async function restoreFromFile(): Promise<{ added: number; updated: numbe
 // --- the copy on the computer -------------------------------------------------------------------------------------
 
 export type Mac = {
-  /** off: not run from a computer, or through a tunnel. */
-  at: 'off' | 'saving' | 'saved' | 'failed';
+  /** off: neither run from a computer nor paired with one. away: paired, but it does not answer now. */
+  at: 'off' | 'away' | 'saving' | 'saved' | 'failed';
   /** Kept there but not on the phone. */
   only: { id: string; name: string }[];
+  /** Paired with one computer, which then gets the maps whenever it is near. */ paired: boolean;
 };
-let mac: Mac = { at: 'off', only: [] };
+let mac: Mac = { at: 'off', only: [], paired: false };
 const watchers = new Set<() => void>();
 const say = (next: Partial<Mac>) => { mac = { ...mac, ...next }; watchers.forEach((w) => w()); };
 export const useMac = () => useSyncExternalStore((w) => (watchers.add(w), () => { watchers.delete(w); }), () => mac, () => mac);
 
 const host = Constants.expoConfig?.hostUri;
 const base = !__DEV__ ? null : Platform.OS === 'web' ? '' : host ? `http://${host.split('/')[0]}` : null;
-const call = (path: string, init: RequestInit = {}) => fetch(`${base}/mapmaker/maps${path}`, { ...init, headers: { 'Content-Type': 'application/json', 'X-Mapmaker': '1' } });
+/** Run from the computer, the app talks to that. Otherwise to the computer this phone was paired with, if any (tools/sync.js). */
+let paired: Paired | null = null, there: string | null = null;
+export const canPair = base === null && Platform.OS !== 'web';
+const PAIRED = 'mapmaker.computer.v1';
+const call = (rest: string, init: RequestInit = {}) => {
+  const path = `/mapmaker/maps${rest}`;
+  return fetch(`${base ?? there}${path}`, { ...init, headers: { 'Content-Type': 'application/json', 'X-Mapmaker': '1', ...(base === null && paired ? proofOf(paired, init.method ?? 'GET', path) : {}) } });
+};
 
 let kept: Map<string, { name: string; changedAt: number }> | null = null;
 let busy = false, again = false;
@@ -136,9 +145,14 @@ async function toMac() {
   if (busy) { again = true; return; }
   busy = true;
   try {
+    if (base === null) {
+      if (!paired) return say({ at: 'off' });
+      there = await findComputer(paired);
+      if (!there) { kept = null; return say({ at: 'away' }); }
+    }
     if (!kept) {
       const r = await call('');
-      if (!r.ok) return say({ at: 'off' });
+      if (!r.ok) return say({ at: paired ? 'away' : 'off' });
       kept = new Map(((await r.json()) as { id: string; name: string; changedAt: number }[]).map((k) => [k.id, k]));
     }
     const { maps } = current(), age = (m: MapDoc) => m.changedAt ?? m.createdAt;
@@ -154,21 +168,38 @@ async function toMac() {
     say({ at: ok ? 'saved' : 'failed', only: [...kept].filter(([id]) => !here.has(id)).map(([id, k]) => ({ id, name: k.name })) });
   } catch {
     kept = null; // the computer went away; ask again next time
-    say({ at: mac.at === 'off' ? 'off' : 'failed' });
+    say({ at: base === null ? 'away' : mac.at === 'off' ? 'off' : 'failed' });
   } finally {
     busy = false;
     if (again) { again = false; toMac(); }
   }
 }
 
-/** Starts copying to the computer, a moment after each change. Does nothing in the published app. */
+/** Starts copying to the computer, a moment after each change. The published app does so only once it is paired with one. */
 export function keepOnMac(): () => void {
-  if (base === null) return () => {};
+  if (base === null && !canPair) return () => {};
   let timer: ReturnType<typeof setTimeout>;
-  const soon = () => { clearTimeout(timer); if (current().loaded && !current().trouble) timer = setTimeout(toMac, 2000); };
+  const soon = () => { clearTimeout(timer); if (current().loaded && !current().trouble && (base !== null || paired)) timer = setTimeout(toMac, 2000); };
   const stop = onChange(soon);
   soon();
-  return () => { clearTimeout(timer); stop(); };
+  if (base !== null) return () => { clearTimeout(timer); stop(); };
+  AsyncStorage.getItem(PAIRED).then((t) => { if (t && !paired) { paired = JSON.parse(t) as Paired; say({ paired: true, at: 'away' }); soon(); } }).catch(() => {});
+  // Back home, or the computer woke up: catch up.
+  const back = AppState.addEventListener('change', (to) => { if (to === 'active') soon(); });
+  const again = setInterval(() => { if (mac.at === 'away' && AppState.currentState === 'active') soon(); }, 60000);
+  return () => { clearTimeout(timer); clearInterval(again); back.remove(); stop(); };
+}
+export async function pairWith(address: string, code: string): Promise<void> {
+  const p = await pair(address, code);
+  await AsyncStorage.setItem(PAIRED, JSON.stringify(p));
+  paired = p; kept = null;
+  say({ paired: true, at: 'saving' });
+  void toMac();
+}
+export async function unpair(): Promise<void> {
+  await AsyncStorage.removeItem(PAIRED);
+  paired = null; there = null; kept = null;
+  say({ paired: false, at: 'off', only: [] });
 }
 
 export async function restoreFromMac(ids: string[]): Promise<number> {

@@ -3,7 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { FlatList, Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { backUp, lastBackup, mapsUnder, noteBackup, restoreFromFile, restoreFromMac, savePdf, useMac } from '../keep';
+import { backUp, canPair, lastBackup, mapsUnder, noteBackup, pairWith, restoreFromFile, restoreFromMac, savePdf, unpair, useMac } from '../keep';
 import { refOf } from '../lib/levels';
 import { filterMaps, Folder, foldersIn, outline, pathTo, within } from '../lib/library';
 import type { MapDoc } from '../lib/types';
@@ -261,6 +261,7 @@ function BackupSheet({ count, onClose }: { count: number; onClose: () => void })
   const mac = useMac();
   const [last, setLast] = useState<number | null>(null);
   const [busy, setBusy] = useState('');
+  const [pairing, setPairing] = useState<{ address: string; code: string } | null>(null);
   useEffect(() => { lastBackup().then(setLast).catch(() => {}); }, []);
   const maps = (n: number) => `${n} map${n === 1 ? '' : 's'}`;
 
@@ -283,8 +284,9 @@ function BackupSheet({ count, onClose }: { count: number; onClose: () => void })
         {last ? ` Last backup file: ${new Date(last).toLocaleString()}.` : ''}
       </Text>
       {mac.at !== 'off' && (
-        <Text style={[s.note, { color: mac.at === 'failed' ? colors.warn : colors.ok }]}>
+        <Text style={[s.note, { color: mac.at === 'failed' || mac.at === 'away' ? colors.warn : colors.ok }]}>
           {mac.at === 'saving' ? 'Copying to your computer…'
+            : mac.at === 'away' ? 'Your computer does not answer. The maps follow when both are awake and on the same Wi-Fi, with Mapmaker open.'
             : mac.at === 'failed' ? 'Some maps are not on your computer yet. It tries again after the next change.'
               : `Copied to your computer by itself: ${maps(count)}.`}
         </Text>
@@ -303,6 +305,17 @@ function BackupSheet({ count, onClose }: { count: number; onClose: () => void })
           if (!r) return null;
           return r.added || r.updated ? `${maps(r.added)} added, ${r.updated} updated. Nothing was removed.` : 'Everything in that file is already here.';
         })} />
+      {canPair && !mac.paired && !pairing && <Button label="Sync with my computer" disabled={!!busy} onPress={() => setPairing({ address: '', code: '' })} />}
+      {pairing && (
+        <>
+          <Text style={s.note}>On the computer, in the Mapmaker folder, run npm run sync. It shows an address and a code. Both have to be on the same Wi-Fi.</Text>
+          <TextInput style={s.input} value={pairing.address} onChangeText={(address) => setPairing({ ...pairing, address })} placeholder="Address, such as 192.168.1.20" placeholderTextColor={colors.mute} autoCapitalize="none" autoCorrect={false} />
+          <TextInput style={s.input} value={pairing.code} onChangeText={(code) => setPairing({ ...pairing, code })} placeholder="Code" placeholderTextColor={colors.mute} keyboardType="number-pad" />
+          <Button label={busy === 'pair' ? 'Pairing…' : 'Pair'} kind="primary" disabled={!!busy || !pairing.address.trim() || pairing.code.replace(/\D/g, '').length !== 6}
+            onPress={() => run('pair', async () => { await pairWith(pairing.address, pairing.code); setPairing(null); return 'From now on your maps are copied to that computer by themselves.'; })} />
+        </>
+      )}
+      {mac.paired && <Button label="Stop syncing with my computer" disabled={!!busy} onPress={() => confirm('Stop syncing?', 'The copies on the computer stay.', 'Stop', () => run('unpair', async () => { await unpair(); return null; }))} />}
       {mac.only.length > 0 && (
         <Button label={busy === 'mac' ? 'Restoring…' : `Bring back ${maps(mac.only.length)} from your computer`} disabled={!!busy}
           onPress={() => confirm('Bring these back?', `${mac.only.map((m) => m.name).join(', ')}. Maps you deleted on the phone are included.`, 'Bring back',

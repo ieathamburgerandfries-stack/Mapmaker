@@ -5,7 +5,7 @@ Last updated 30 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (170 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (173 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: five numbered steps, any of which can be redone from a dropdown: Picture, Straighten, Place, Final map and paths, Name and finish.

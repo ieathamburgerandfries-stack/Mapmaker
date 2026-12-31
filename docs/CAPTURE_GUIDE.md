@@ -79,7 +79,7 @@ floor if you can, since it is the one that can be laid on the building's outline
 
 ## 3. Where the finished map is
 
-**On the phone, inside Mapmaker.** That is the only place a map goes by itself when the app was opened from its published link. Updating the app leaves it alone; deleting Expo Go deletes it.
+**On the phone, inside Mapmaker.** That is the only place a map goes by itself, unless you pair the phone with your own computer (below). Updating the app leaves it alone; deleting Expo Go deletes it.
 
 To have it elsewhere:
 
@@ -87,7 +87,8 @@ To have it elsewhere:
 | --- | --- | --- |
 | **One map as a PDF** | *Save as PDF* when it is finished, or later under **...** beside it on the home page | The final map at full size, with its legend, scale and north. Its position and paths are inside, though not drawn on the page: *Open a Mapmaker PDF or backup* brings everything back |
 | **All maps** | *Backup* on the home page | One `.json` file with everything, pictures included, for Mapmaker only. It cannot be looked at |
-| **Copies on the computer** | Run `npx expo start` in this folder and open the app from its QR code, on the same Wi-Fi | A folder for each map in `saved-maps/`, kept up to date. Maps that are already in that copy of the app are included |
+| **Copies on your own computer, by themselves** | Once: run `npm run sync` in this folder on the computer, then on the phone *Backup*, *Sync with my computer*, and type the address and code it shows | A folder for each map in `saved-maps/`, kept up to date whenever both are on the same Wi-Fi with Mapmaker open. Only for the phone you pair; nobody else's maps go there |
+| **The same, while developing** | Run `npx expo start` in this folder and open the app from its QR code, on the same Wi-Fi | A folder for each map in `saved-maps/`, kept up to date. Maps that are already in that copy of the app are included |
 
 In `saved-maps/<name> [<id>]/`:
 

@@ -110,7 +110,11 @@ Updating the app does not touch the maps on the phone: they are stored apart fro
 
 - **From the computer** (`npx expo start`, phone on the same Wi-Fi), every map is copied to `saved-maps/` in this folder within
   seconds of being made or changed: the finished map as `picture.jpg` or `.png` (the photo, while it is unfinished) and a `map.json` with its position and paths, with the version before as `map.previous.json`. Git ignores the
-  folder. Deleting a map on the phone leaves its copy. Not over `--tunnel`, which is public, and not from the published link: those maps are on the phone only.
+  folder. Deleting a map on the phone leaves its copy. Not over `--tunnel`, which is public, and not from the published link: for that, see the next point.
+- **From the published app, to your own computer**: run `npm run sync` here, then *Backup*, *Sync with my computer* on the phone, once. From then on maps are
+  copied to `saved-maps/` whenever both are awake on the same Wi-Fi and Mapmaker is open. On a Mac it starts at every login; elsewhere, while its window is open.
+  Only phones paired with a code from this computer can send, and a phone sends only to the computer it was paired with. Not encrypted: use a Wi-Fi you trust.
+  `npm run sync -- --off` stops it.
 - **Anywhere**, *Backup* on the home page writes all maps into one file for Files, iCloud Drive or AirDrop, and reads it back, as it does any
   PDF saved by Mapmaker. Restoring adds missing maps and updates older ones; it never removes any.
 
@@ -162,7 +166,7 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
   computer, from photo to finished 24-megapixel map. If that page does not start, the app's own engine does it, slower and up to 12.5 megapixels. *Clean up*, *More* says how long each step took and where.
   After changing anything under `src/lib` or `src/engine`, `npm run engine` remakes the page (`npm start` and `npm run share` do so themselves, and a test checks it).
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (170 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (173 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
