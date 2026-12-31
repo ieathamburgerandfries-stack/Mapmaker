@@ -219,7 +219,10 @@ the photo was taken, not what it shows. Two different signs of one spot are aske
 
 Built 31 Dec 2026. The files were always full size; the display was not. An iPhone shows a large picture that is scaled down
 from a shrunken copy, so a 24-megapixel map looked like one of about half a megapixel. The map is now cut into squares of 1024 pixels at full and
-half size (`tiling.ts`, `tiles.ts`), and those in view are laid out at exactly the size they have on the screen. Cutting happens
+half size (`tiling.ts`, `tiles.ts`), and those in view are laid out at exactly the size they have on the screen. Each size on the screen
+gets pictures of its own: React Native reads a picture on an iPhone for the size it is first shown at and never again when it is shown
+larger (`ImageSource` compares only the address), so that zooming in used to make a sharp map less sharp. Until the squares are there,
+the whole picture is read once more for that size, up to 12 megapixels. Cutting happens
 once for each map, when it is first opened, and takes some seconds; until then the plain picture shows. Seen in Safari's
 engine, not yet on a phone.
 
@@ -246,6 +249,19 @@ A sign's roads are looked for (1) in the grey of the cleaned, recoloured print, 
 streets on a darker ground, following their middle lines. Lower Seletar failed by (2), whose lines were mostly reflections and
 stains, and is placed by (1), Hyde Park (Seletar), whose roads are white, by (3): 78% on real roads. All were refused at seven wrong places. When stains lower the score
 everywhere, a placement is taken if it stands out from every rival instead (best at least 50%, the next no more than 0.62 of it).
+
+## How exact a placement is
+
+31 Dec 2026, today's maps placed anew after being cut to their border, and every bit of drawn road measured against the nearest real one that is within
+25 m (median, and what 80% are within): Hyde Park 1.5 and 3.5 m, Kallang 1.6 and 3.4 m, its older photo 2.8 and 5.9 m, Ang Mo Kio Ave 5
+4.0 and 9.1 m, Lower Seletar 4.8 and 9.1 m. This does not depend on GPS, which only says where to look. The rest is how the
+sign was drawn, and a double road being drawn as one line.
+
+**Tried and left out.** (1) A last fine adjustment, each part of the sign moved by its own roads: judged on roads it had not been
+shown, medians changed by 0 to 0.8 m, and Lower Seletar and Hyde Park kept fewer roads within 25 m. (2) Learning GPS's error from the paths walked on: on simulated walks with a slow
+4 m drift the median error of the dot fell from 4.7 to 3.4 m where the path walked is known, but rose to 7.3 m on a path 8 m
+beside a known one. Park paths and pavements are missing too often for that. (3) Apple's positioning by camera needs street imagery, which does not
+cover places closed to cars, so not parks.
 
 ## One known spot and a compass
 

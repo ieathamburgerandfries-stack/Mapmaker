@@ -98,3 +98,28 @@ export function findRing(r: Raster): Ellipse | null {
   if (on > 0.28 * printed) return null;
   return { cx: (e.cx + 0.5) * k, cy: (e.cy + 0.5) * k, a: e.a * k, b: e.b * k, angle: e.angle };
 }
+
+/**
+ * For a map with no border of its own: a shape round its largest drawn area, with few corners. Only a start, to be put
+ * right by hand: what lies beside it (a legend, a title) is told from the map by the paper between them.
+ */
+export function roughShape(r: Raster): Px[] | null {
+  const k = Math.max(r.w, r.h) / 220, w = Math.floor(r.w / k), h = Math.floor(r.h / k), n = w * h, full = new Float32Array(n), st = Math.max(1, Math.floor(k / 3));
+  for (let y = 0, p = 0; y < h; y++) for (let x = 0; x < w; x++, p++) {
+    let on = 0, all = 0;
+    for (let Y = Math.floor(y * k); Y < (y + 1) * k && Y < r.h; Y += st) for (let X = Math.floor(x * k); X < (x + 1) * k && X < r.w; X += st) { const i = (Y * r.w + X) * 4, a = r.data[i], b = r.data[i + 1], c = r.data[i + 2]; all++; if (Math.max(a, b, c) - Math.min(a, b, c) > 38 || Math.max(a, b, c) < 150) on++; }
+    full[p] = on / all;
+  }
+  // Solidly printed, and what is close to that; the frame of the board is thin and drops out.
+  const near = (R: number, test: (v: number) => boolean, m: ArrayLike<number>) => { const o = new Uint8Array(n); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let t = 0, c = 0; for (let v = Math.max(0, y - R); v <= Math.min(h - 1, y + R); v++) for (let u = Math.max(0, x - R); u <= Math.min(w - 1, x + R); u++) { t += m[v * w + u]; c++; } if (test(t / c)) o[y * w + x] = 1; } return o; };
+  const solid = near(2, (v) => v > 0.45, full), wide = near(3, (v) => v > 0, solid), seen = new Uint8Array(n);
+  let best: number[] = [];
+  for (let s = 0; s < n; s++) { if (!wide[s] || seen[s]) continue; const all = [s]; seen[s] = 1; for (let i = 0; i < all.length; i++) { const p = all[i], x = p % w; for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) if (q >= 0 && q < n && wide[q] && !seen[q]) { seen[q] = 1; all.push(q); } } if (all.length > best.length) best = all; }
+  if (best.length < 0.06 * n) return null;
+  const pts = best.map((p) => ({ x: p % w, y: Math.floor(p / w) })).sort((a, b) => a.x - b.x || a.y - b.y), turn = (a: Px, b: Px, c: Px) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x), half = (l: Px[]) => { const o: Px[] = []; for (const q of l) { while (o.length > 1 && turn(o[o.length - 2], o[o.length - 1], q) <= 0) o.pop(); o.push(q); } o.pop(); return o; };
+  const hull = [...half(pts), ...half([...pts].reverse())];
+  // Fewer corners: the one that matters least goes, until eight are left.
+  while (hull.length > 8) { let at = 0, least = Infinity; hull.forEach((p, i) => { const t = Math.abs(turn(hull[(i + hull.length - 1) % hull.length], p, hull[(i + 1) % hull.length])); if (t < least) { least = t; at = i; } }); hull.splice(at, 1); }
+  const mx = hull.reduce((t, p) => t + p.x, 0) / hull.length, my = hull.reduce((t, p) => t + p.y, 0) / hull.length, out = 0.03 * Math.max(w, h);
+  return hull.map((p) => { const d = Math.hypot(p.x - mx, p.y - my) || 1; return { x: Math.max(0, Math.min(r.w, (p.x + 0.5 + ((p.x - mx) / d) * out) * k)), y: Math.max(0, Math.min(r.h, (p.y + 0.5 + ((p.y - my) / d) * out) * k)) }; });
+}

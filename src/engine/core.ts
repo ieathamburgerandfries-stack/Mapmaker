@@ -14,7 +14,7 @@ import { drawIt, drawSheet, drawStraight, finish, inksOf, Look, lookAt, preview,
 import { buildingOutline, findYouAreHere, lightLines, Raster } from '../lib/raster';
 import { OnStreets, placeByStreets, RoadsAs } from '../lib/roadslide';
 import { bareBeyond } from '../lib/cutout';
-import { findRing, ringOf } from '../lib/ring';
+import { findRing, ringOf, roughShape } from '../lib/ring';
 import { Placement, placeByShape } from '../lib/slide';
 import { squareByRoads, Squared } from '../lib/square';
 import type { ControlPoint, LatLng, Px } from '../lib/types';
@@ -153,10 +153,11 @@ export function core(host: Host) {
       const { raster, scale } = await small(a.image, 1600), hit = findYouAreHere(raster); // the pointer is thin: needs detail
       return hit && { x: hit.tip.x * scale, y: hit.tip.y * scale };
     },
-    /** The circle a finished map is drawn in, as a polygon on it. */
-    async ring(a: { image: PhotoRef }): Promise<Px[] | null> {
+    /** The circle a finished map is drawn in, as a polygon on it; failing that, a rough shape round it. */
+    async ring(a: { image: PhotoRef }): Promise<{ ring: Px[]; round: boolean } | null> {
       const { raster, scale } = await small(a.image, 1500), e = findRing(raster);
-      return e && ringOf({ ...e, a: e.a * 1.004, b: e.b * 1.004 }, 240).map((q) => ({ x: q.x * scale, y: q.y * scale }));
+      const l = e ? ringOf({ ...e, a: e.a * 1.004, b: e.b * 1.004 }, 240) : roughShape(raster);
+      return l && { ring: l.map((q) => ({ x: q.x * scale, y: q.y * scale })), round: !!e };
     },
     /** A finished picture cut down to its border: white beyond it, and no larger. `x`, `y`: where it began on the old one. */
     async trim(a: { image: PhotoRef; plain?: PhotoRef; ring: Px[] }): Promise<{ image: Pic; plain: Pic; x: number; y: number }> {

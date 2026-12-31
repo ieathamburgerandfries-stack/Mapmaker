@@ -12,7 +12,7 @@ import { Button, colors, notify } from '../ui';
 import { crop, look, pictureOf } from '../work';
 
 /**
- * What of the picture is map: a circle, or a shape with four corners. The rest (web addresses, park rules, the title) goes.
+ * What of the picture is map: a circle, or a shape with corners, as many as it takes. The rest (web addresses, park rules, the title) goes.
  * Starts from the circle the map is drawn in, if it has one.
  */
 export function CropScreen({ map, onDone }: { map: MapDoc; onDone: () => void }) {
@@ -29,7 +29,8 @@ export function CropScreen({ map, onDone }: { map: MapDoc; onDone: () => void })
     let gone = false;
     run('ring', { image: pictureOf(map) }).then((r) => {
       if (!r || gone) return;
-      const xs = r.map((p) => p.x), ys = r.map((p) => p.y), c = { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
+      if (!r.round) return setQuad(r.ring);
+      const xs = r.ring.map((p) => p.x), ys = r.ring.map((p) => p.y), c = { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
       setDisc([c, { x: c.x + (Math.max(...xs) - Math.min(...xs) + Math.max(...ys) - Math.min(...ys)) / 4, y: c.y }]);
       setRound(true);
     }, () => {});
@@ -55,6 +56,14 @@ export function CropScreen({ map, onDone }: { map: MapDoc; onDone: () => void })
         L.spots.forEach((p, i) => { const q = Math.hypot(p.x - t.x, p.y - t.y); if (q < d) { d = q; near = i; } });
         // The rim can be taken anywhere; the handle comes to the finger.
         if (L.round) { const [c, e1] = L.spots, r = Math.hypot(e1.x - c.x, e1.y - c.y), off = Math.hypot(t.x - c.x, t.y - c.y); near = Math.abs(off - r) < off ? 1 : 0; if (near && off) { const p = { x: c.x + ((t.x - c.x) / off) * r, y: c.y + ((t.y - c.y) / off) * r }; setDisc([c, p]); moving.current = { which: 1, at: p, seen: { dx: 0, dy: 0 } }; return setHeld(1); } }
+        // The middle of an edge, taken hold of, becomes a corner.
+        else if (L.spots.length < 14) L.spots.some((a, i) => {
+          const b = L.spots[(i + 1) % L.spots.length], p = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+          if (Math.hypot(p.x - t.x, p.y - t.y) > 0.8 * d) return false;
+          const more = [...L.spots.slice(0, i + 1), p, ...L.spots.slice(i + 1)];
+          setQuad(more); L.spots = more; near = i + 1;
+          return true;
+        });
         moving.current = { which: near, at: L.spots[near], seen: { dx: 0, dy: 0 } };
         setHeld(near);
       },
@@ -97,6 +106,7 @@ export function CropScreen({ map, onDone }: { map: MapDoc; onDone: () => void })
               <Path d={line} fill="none" stroke={colors.accent} strokeWidth={2.5} />
             </Svg>
             {spots.map((p, i) => <View key={i} style={[s.knob, { pointerEvents: 'none', left: ox + p.x * fit - 13, top: oy + p.y * fit - 13 }]} />)}
+            {!round && quad.length < 14 && quad.map((p, i) => { const b = quad[(i + 1) % quad.length]; return <View key={`m${i}`} style={[s.mid, { pointerEvents: 'none', left: ox + ((p.x + b.x) / 2) * fit - 6, top: oy + ((p.y + b.y) / 2) * fit - 6 }]} />; })}
             <View {...drag.panHandlers} style={StyleSheet.absoluteFill} accessibilityLabel="Drag the border" />
             {held !== null && <Loupe uri={uri} width={width} height={height} fit={fit} stageWidth={box.w} quad={ring} open={false} at={{ ...spots[held], sx: ox + spots[held].x * fit, sy: oy + spots[held].y * fit }} />}
           </>
@@ -106,7 +116,7 @@ export function CropScreen({ map, onDone }: { map: MapDoc; onDone: () => void })
       <View style={[s.panel, { paddingBottom: insets.bottom + 12 }]}>
         <View style={s.row}>
           <Button label="Circle" kind={round ? 'primary' : 'plain'} style={{ flex: 1 }} disabled={busy} onPress={() => setRound(true)} />
-          <Button label="Four corners" kind={round ? 'plain' : 'primary'} style={{ flex: 1 }} disabled={busy} onPress={() => setRound(false)} />
+          <Button label="Corners" kind={round ? 'plain' : 'primary'} style={{ flex: 1 }} disabled={busy} onPress={() => setRound(false)} />
         </View>
         <View style={s.row}>
           <Button label="Cancel" style={{ flex: 1 }} disabled={busy} onPress={onDone} />
@@ -123,6 +133,7 @@ const s = StyleSheet.create({
   title: { fontSize: 20, fontWeight: '700', color: colors.ink, paddingHorizontal: 16 },
   stage: { flex: 1, margin: 12, backgroundColor: '#fff', borderRadius: 10, overflow: 'hidden' },
   knob: { position: 'absolute', width: 26, height: 26, borderRadius: 13, borderWidth: 4, borderColor: colors.accent, backgroundColor: 'rgba(255,255,255,0.25)' },
+  mid: { position: 'absolute', width: 12, height: 12, borderRadius: 6, backgroundColor: '#fff', borderWidth: 2, borderColor: colors.accent },
   busy: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(31,41,51,0.5)' },
   panel: { backgroundColor: colors.card, paddingTop: 12, gap: 8, borderTopWidth: 1, borderTopColor: colors.line },
   row: { flexDirection: 'row', gap: 8, paddingHorizontal: 14 },

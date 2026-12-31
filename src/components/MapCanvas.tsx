@@ -1,4 +1,4 @@
-import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Image, LayoutChangeEvent, PixelRatio, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { cancelAnimation, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
@@ -76,7 +76,8 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
 ) {
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
   /** Where the map came to rest: what is drawn over it is drawn anew for that. */
-  const [rest, setRest] = useState<Place>({ s: 1, x: 0, y: 0 });
+  const [{ rest, last }, setRests] = useState<{ rest: Place; /** The size before this one. */ last: number }>({ rest: { s: 1, x: 0, y: 0 }, last: 1 });
+  const rested = useCallback((p: Place) => setRests((r) => ({ rest: p, last: Math.abs(p.s / r.rest.s - 1) > 0.01 ? r.rest.s : r.last })), []);
 
   // The picture is laid out once, to fit the view as first measured. Later size
   // changes (the bottom panel growing, the keyboard opening) must not reset the
@@ -94,14 +95,14 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
   useEffect(() => { geom.value = g; }, [g, geom]);
 
   const api = useMemo(() => {
-    const go = (p: Place, glide = false) => { here.current = p; at.value = glide ? withTiming(p, { duration: 180 }) : p; setRest(p); };
+    const go = (p: Place, glide = false) => { here.current = p; at.value = glide ? withTiming(p, { duration: 180 }) : p; rested(p); };
     return {
       go,
       zoomBy: (g: Geom, factor: number) => go(about(g, here.current.s * factor, toLocal(g, here.current, g.bw / 2, g.bh / 2), g.bw / 2, g.bh / 2)),
       /** The whole map, centred in the space there is now. */
       showAll: (g: Geom) => { const s = Math.max(MIN_ZOOM, Math.min(g.bw / g.w, g.bh / g.h)); go({ s, x: (g.bw - g.w) / 2, y: (g.bh - g.h) / 2 }); },
     };
-  }, [at]);
+  }, [at, rested]);
 
   // Start with the whole map centred.
   useEffect(() => {
@@ -117,7 +118,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
 
   const slack = edges ? 40 : 0;
   const gesture = useMemo(() => {
-    const settled = (p: Place) => { here.current = p; setRest(p); };
+    const settled = (p: Place) => { here.current = p; rested(p); };
     const tapped = (vx: number, vy: number, p: Place, g: Geom) => {
       const l = toLocal(g, p, vx, vy), W = g.w / g.fit, H = g.h / g.fit, off = slack / (g.fit * p.s), x = l.x / g.fit, y = l.y / g.fit;
       if (x < -off || y < -off || x > W + off || y > H + off) return;
@@ -140,7 +141,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
     const one = Gesture.Tap().maxDuration(500).maxDistance(8)
       .onEnd((e, ok) => { 'worklet'; if (ok) scheduleOnRN(tapped, e.x, e.y, at.value, geom.value); });
     return Gesture.Simultaneous(pan, pinch, one);
-  }, [at, geom, slack]);
+  }, [at, geom, slack, rested]);
 
   const moved = useAnimatedStyle(() => ({ transform: [{ translateX: at.value.x }, { translateY: at.value.y }, { scale: at.value.s }] }));
   // The overlay is as large as the view (and a bit), not as the zoomed map, so that its lines are sharp at any zoom. While
@@ -159,7 +160,14 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
   const ratio = PixelRatio.get(), large = !!first && Math.max(width, height) > 1.25 * ratio * Math.max(g.w, g.h);
   const [tiles, aim] = useTiles(uri, width, height, large);
   const squares = tiles && rest.s > 1.05 ? tilesFor(tiles.levels, S, left, top, { x0: -mx / 2, y0: -my / 2, x1: g.bw + mx / 2, y1: g.bh + my / 2 }, ratio) : [];
+  // An iPhone reads a picture for the size it is first shown at, and never again when it is shown larger: enlarged, it only gets
+  // blurred. So each size on the screen gets pictures of its own (`key`), over those of the size before while they are being read.
+  const sizeOf = (s: number, f: number) => Math.min(1, (s * g.fit * ratio) / f).toFixed(3), levelAt = (s: number) => (tiles ? tilesFor(tiles.levels, s * g.fit, 0, 0, { x0: 0, y0: 0, x1: 1, y1: 1 }, ratio)[0]?.level ?? 0 : 0), before = levelAt(last);
+  const under = tiles && rest.s > 1.05 && last > 1.05 && (before !== levelAt(rest.s) || sizeOf(last, tiles.levels[before].f) !== sizeOf(rest.s, tiles.levels[before].f)) ? tilesFor(tiles.levels, S, left, top, { x0: 0, y0: 0, x1: g.bw, y1: g.bh }, ratio, before) : [];
   const inView = squares.filter((t) => t.left < g.bw && t.top < g.bh && t.left + t.width > 0 && t.top + t.height > 0), blurred = inView.some((t) => !tiles!.uris[t.level][t.n]), level = squares[0]?.level ?? 0, wanted = [...inView, ...squares].map((t) => t.n).join();
+  // Until the squares are there, or should they fail: the whole picture once more, read for this size, as far as memory allows.
+  const c = Math.min(rest.s, Math.max(1, Math.sqrt(12e6 / (g.w * g.h * ratio * ratio || 1)))), W = g.w * c, T = g.h * c, up = rest.s / c;
+  const whole = (blurred || !tiles) && <Image key={`whole ${c.toFixed(2)}`} source={{ uri }} resizeMode="stretch" resizeMethod="scale" fadeDuration={0} style={{ position: 'absolute', left: left + (g.w * rest.s - W) / 2, top: top + (g.h * rest.s - T) / 2, width: W, height: T, transform: [{ scale: up }] }} />;
   useEffect(() => { if (wanted) aim(level, wanted.split(',').map(Number)); }, [aim, level, wanted]);
 
   return (
@@ -171,11 +179,12 @@ export const MapCanvas = forwardRef<MapCanvasHandle, Props>(function MapCanvas(
             {picture}
           </Animated.View>
         )}
-        {squares.length > 0 && (
+        {large && rest.s > 1.05 && (
           <Animated.View style={[{ position: 'absolute', left: 0, top: 0, width: g.bw, height: g.bh, pointerEvents: 'none' }, along]}>
-            {squares.map((t) => {
+            {whole}
+            {[...under.map((t) => ({ t, s: last })), ...squares.map((t) => ({ t, s: rest.s }))].map(({ t, s }) => {
               const src = tiles!.uris[t.level][t.n];
-              return src && <Image key={t.key} source={{ uri: src }} resizeMode="stretch" resizeMethod="scale" fadeDuration={0} style={{ position: 'absolute', left: t.left, top: t.top, width: t.width, height: t.height }} />;
+              return src && <Image key={`${t.key} ${sizeOf(s, tiles!.levels[t.level].f)}`} source={{ uri: src }} resizeMode="stretch" resizeMethod="scale" fadeDuration={0} style={{ position: 'absolute', left: t.left, top: t.top, width: t.width, height: t.height }} />;
             })}
           </Animated.View>
         )}
