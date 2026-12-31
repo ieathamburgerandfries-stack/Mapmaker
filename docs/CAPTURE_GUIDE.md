@@ -97,6 +97,8 @@ In `saved-maps/<name> [<id>]/`:
 - `map.json` is its position, paths, name and folder. Not a picture.
 - `legend.png`, if the legend was cut off the map; `map.previous.json`, the version before.
 
+The photos themselves are beside those folders, in `saved-maps/photos/`.
+
 Git ignores that folder, so your maps are never uploaded with the code.
 
 ## If an official version exists

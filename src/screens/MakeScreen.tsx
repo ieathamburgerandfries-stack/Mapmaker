@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 
+import { keepsPhotos } from '../keep';
 import type { MapDoc } from '../lib/types';
+import { pooled, uploadsOf } from '../lib/uploads';
 import { FINISH, PATHS, PICTURE, PLACE, reached, StepBar, STRAIGHTEN } from '../steps';
 import { current, fileAway, setPicture, updateMap, useMaps } from '../store';
 import { draw, fresh, hold, jobOf } from '../work';
@@ -57,7 +59,7 @@ export function MakeScreen(props: { map: MapDoc; step?: number; onMap: (id: stri
       <AddMapScreen replace={map} reached={reached(map)} onStep={go} onAdded={() => {}} onCancel={() => setStep(Math.max(STRAIGHTEN, props.step ?? STRAIGHTEN))}
         onReplace={(shot, takenAt, kind) => {
           setPicture(map.id, { image: shot.image, width: shot.width, height: shot.height }, (m) => ({
-            ...fresh(m), kind, takenAt: takenAt ?? m.takenAt, source: { image: shot.image, width: shot.width, height: shot.height, lens: shot.lens }, base: shot.base, making: STRAIGHTEN, corners: undefined, matte: undefined, whole: undefined, due: undefined,
+            ...fresh(m), kind, takenAt: takenAt ?? m.takenAt, source: { image: shot.image, width: shot.width, height: shot.height, lens: shot.lens }, base: shot.base, shots: keepsPhotos() ? pooled([{ image: shot.image, width: shot.width, height: shot.height, lens: shot.lens, takenAt }], uploadsOf(m)) : undefined, making: STRAIGHTEN, corners: undefined, matte: undefined, whole: undefined, due: undefined,
           }));
           setStep(STRAIGHTEN);
         }} />

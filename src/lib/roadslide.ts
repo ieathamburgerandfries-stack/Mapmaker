@@ -352,6 +352,13 @@ export async function placeByStreets(r: Raster, scale: number, lines: LatLng[][]
 }
 
 /**
+ * However a sign draws its roads, tried in turn. In the grey of the cleaned print first, if it was recognised: that is free of
+ * stains and reflections. Else darker than the paper, as most are; or pale on a darker ground, as on maps drawn from the air.
+ */
+export const anyRoads = async <P>(plain: P, clean: P | null, slide: (image: P, as: RoadsAs, turn: number) => Promise<OnStreets | null>): Promise<OnStreets | null> =>
+  (clean && await slide(clean, 'grey', 0)) ?? await slide(plain, 'dark', 1) ?? slide(plain, 'light', 2);
+
+/**
  * A placement from elsewhere (a park's outline), settled by whatever roads the sign shows: null where those say nothing.
  * The edge of the park keeps its say, so that a few roads cannot pull the sign off it. `drawn`, `rings`: the green areas as
  * drawn, in raster pixels, and the real parks they were found to be.

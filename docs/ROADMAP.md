@@ -5,7 +5,7 @@ Last updated 31 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (176 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (180 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: five numbered steps, any of which can be redone from a dropdown: Picture, Straighten, Place, Final map, Name and finish.
@@ -228,6 +228,17 @@ engine, not yet on a phone.
 
 If it still looks blurred when zoomed in, the map now says so: *Sharpening…* while squares are being cut, or why they cannot be.
 An iPhone opened the whole picture again for every square, which could take minutes; it is now opened once, and what is being looked at is cut first.
+
+## Trying a change on every map
+
+Built 31 Dec 2026. `npm run check` makes every map in `saved-maps/` anew from its photos with the code as it is, the way the app does (joining,
+straightening, cleaning, circle, legend, colours, placing), and compares with the last run that was kept: placed or not, share of
+drawn roads on real ones and how far off they typically are, circle, legend, size, and how much of the picture looks different. It
+writes `saved-maps/.check/report.html`, before and after side by side. `npm run check -- kallang` does only some; `npm run check -- --keep` makes the
+present state the one to compare with. Where one place has several maps, it is also made from all their photos at once. Real roads are
+fetched once and kept in `.check/web`. Placed by hand, and what was cropped by hand, are not part of it.
+
+Photos are kept from this version on (`shots` in `types.ts`, `uploads.ts`); older maps have their first photo, and what others were joined to.
 
 ## Only the map: circles and cropping
 

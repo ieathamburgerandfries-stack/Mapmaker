@@ -51,6 +51,7 @@
     "share": "node tools/engine.js && npx --yes eas-cli@latest update --channel main --auto --environment production",
     "engine": "node tools/engine.js",
     "sync": "node tools/sync.js",
+    "check": "node tools/check.js",
     "prestart": "node tools/engine.js"
   },
   "private": true

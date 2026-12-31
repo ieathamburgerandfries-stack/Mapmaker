@@ -15,8 +15,9 @@ import { findComputer, pair, Paired, proofOf } from './lib/pair';
 import { looksLikePdf, readPdf, writePdf } from './lib/pdf';
 import { looksLikePng } from './lib/png';
 import type { MapDoc } from './lib/types';
+import { uploadId, uploadsOf } from './lib/uploads';
 import { once } from './once';
-import { current, imageUri, newId, onChange, readBytes, readPicture, restore } from './store';
+import { current, imageUri, newId, onChange, readBytes, readPicture, restore, sentUploads } from './store';
 
 /**
  * Copies of the maps outside the app. Run from the computer (`npx expo start`), every map is copied there by itself
@@ -134,12 +135,35 @@ let paired: Paired | null = null, there: string | null = null;
 export const canPair = base === null && Platform.OS !== 'web';
 const PAIRED = 'mapmaker.computer.v1';
 const call = (rest: string, init: RequestInit = {}) => {
-  const path = `/mapmaker/maps${rest}`;
+  const path = `/mapmaker/${rest}`;
   return fetch(`${base ?? there}${path}`, { ...init, headers: { 'Content-Type': 'application/json', 'X-Mapmaker': '1', ...(base === null && paired ? proofOf(paired, init.method ?? 'GET', path) : {}) } });
 };
 
-let kept: Map<string, { name: string; changedAt: number }> | null = null;
+/** Is there a computer of the user's own that wants every photo, not only the maps? */
+export const keepsPhotos = () => Platform.OS !== 'web' && (!!paired || (__DEV__ && base !== null));
+
+let kept: Map<string, { name: string; changedAt: number; made?: boolean }> | null = null;
+/** The photos that are there. Null: not asked yet; 'no': an older version runs there, which takes none. */
+let photos: Set<string> | 'no' | null = null;
 let busy = false, again = false;
+
+/** The photos the maps were made from, one at a time, after the maps themselves. Behind everything: nothing says so in the app. */
+async function sendPhotos(there: Set<string>) {
+  const sent = new Set<string>();
+  for (const u of current().maps.flatMap(uploadsOf)) {
+    const id = uploadId(u);
+    if (!id) continue;
+    if (!there.has(id)) {
+      const p = u.sent ? null : await readPicture(u);
+      if (!p) continue;
+      const r = await call(`photos/${id}`, { method: 'POST', body: JSON.stringify({ ...p, type: u.image.split('.').pop()!.toLowerCase() }) });
+      if (!r.ok) continue;
+      there.add(id);
+    }
+    sent.add(u.image);
+  }
+  sentUploads(sent);
+}
 
 async function toMac() {
   if (busy) { again = true; return; }
@@ -148,26 +172,28 @@ async function toMac() {
     if (base === null) {
       if (!paired) return say({ at: 'off' });
       there = await findComputer(paired);
-      if (!there) { kept = null; return say({ at: 'away' }); }
+      if (!there) { kept = null; photos = null; return say({ at: 'away' }); }
     }
     if (!kept) {
-      const r = await call('');
+      const r = await call('maps');
       if (!r.ok) return say({ at: paired ? 'away' : 'off' });
-      kept = new Map(((await r.json()) as { id: string; name: string; changedAt: number }[]).map((k) => [k.id, k]));
+      kept = new Map(((await r.json()) as { id: string; name: string; changedAt: number; made?: boolean }[]).map((k) => [k.id, k]));
     }
+    if (!photos) { const r = await call('photos'); photos = r.ok ? new Set((await r.json()) as string[]) : 'no'; }
     const { maps } = current(), age = (m: MapDoc) => m.changedAt ?? m.createdAt;
-    const due = maps.filter((m) => age(m) > (kept!.get(m.id)?.changedAt ?? -1));
+    const due = maps.filter((m) => age(m) > (kept!.get(m.id)?.changedAt ?? -1) || (photos !== 'no' && !kept!.get(m.id)?.made && uploadsOf(m).some(uploadId)));
     if (due.length) say({ at: 'saving' });
     let ok = true;
     for (const m of due) {
       const { backup, missing } = await pack([m]);
-      const r = await call(`/${m.id}`, { method: 'POST', body: JSON.stringify(backup) });
-      if (r.ok && !missing.length) kept.set(m.id, { name: m.name, changedAt: age(m) }); else ok = false;
+      const r = await call(`maps/${m.id}`, { method: 'POST', body: JSON.stringify(backup) });
+      if (r.ok && !missing.length) kept.set(m.id, { name: m.name, changedAt: age(m), made: true }); else ok = false;
     }
+    if (photos !== 'no') await sendPhotos(photos);
     const here = new Set(current().maps.map((m) => m.id));
     say({ at: ok ? 'saved' : 'failed', only: [...kept].filter(([id]) => !here.has(id)).map(([id, k]) => ({ id, name: k.name })) });
   } catch {
-    kept = null; // the computer went away; ask again next time
+    kept = null; photos = null; // the computer went away; ask again next time
     say({ at: base === null ? 'away' : mac.at === 'off' ? 'off' : 'failed' });
   } finally {
     busy = false;
@@ -192,20 +218,20 @@ export function keepOnMac(): () => void {
 export async function pairWith(address: string, code: string): Promise<void> {
   const p = await pair(address, code);
   await AsyncStorage.setItem(PAIRED, JSON.stringify(p));
-  paired = p; kept = null;
+  paired = p; kept = null; photos = null;
   say({ paired: true, at: 'saving' });
   void toMac();
 }
 export async function unpair(): Promise<void> {
   await AsyncStorage.removeItem(PAIRED);
-  paired = null; there = null; kept = null;
+  paired = null; there = null; kept = null; photos = null;
   say({ paired: false, at: 'off', only: [] });
 }
 
 export async function restoreFromMac(ids: string[]): Promise<number> {
   let n = 0;
   for (const id of ids) {
-    const r = await call(`/${id}`);
+    const r = await call(`maps/${id}`);
     if (!r.ok) throw new Error('The computer did not answer.');
     n += (await restore(parseBackup(await r.text()))).added;
   }

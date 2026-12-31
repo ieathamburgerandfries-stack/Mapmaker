@@ -1137,10 +1137,10 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             <Button label="Keep both" kind="primary" onPress={() => { setTwins(null); updateMap(map.id, (m) => ({ ...m, apart: true })); onNext?.(); }} />
             <Button label="Replace the old one with this" onPress={() => { const old = twins[0].map;
               confirm(`Replace ${old.name}?`, 'The old map and its paths are deleted. This one takes its name and folder.', 'Replace', () => {
-                setTwins(null); removeMap(old.id); updateMap(map.id, (m) => ({ ...m, name: old.name, folder: old.folder, filed: 'user' })); onNext?.();
+                setTwins(null); removeMap(old.id, map.id); updateMap(map.id, (m) => ({ ...m, name: old.name, folder: old.folder, filed: 'user' })); onNext?.();
               }); }} />
             {onKeepOld && <Button label="Drop this one, open the old one" onPress={() => { const old = twins[0].map;
-              confirm('Drop this new map?', `It is deleted, and ${old.name} opens.`, 'Drop it', () => { onKeepOld(old.id); removeMap(map.id); }); }} />}
+              confirm('Drop this new map?', `It is deleted, and ${old.name} opens.`, 'Drop it', () => { onKeepOld(old.id); removeMap(map.id, old.id); }); }} />}
           </Sheet>
         </View>
       )}

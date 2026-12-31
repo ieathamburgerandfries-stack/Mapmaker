@@ -1,13 +1,15 @@
 import { run } from './engine';
 import { savePicture } from './imageio';
+import { keepsPhotos } from './keep';
+import { joinUp, Kind } from './lib/joinUp';
 import type { MapDoc } from './lib/types';
+import { pooled, uploadsOf } from './lib/uploads';
 import { getPictures, Shot } from './pick';
 import { fileUri, importImage, newId } from './store';
 import { notify } from './ui';
 import { photoOf, workOf } from './work';
 
-type Kind = 'angle' | 'closeup' | null;
-type Joined = Pick<MapDoc, 'base' | 'corners'>;
+type Joined = Pick<MapDoc, 'base' | 'corners'> & Partial<Pick<MapDoc, 'shots'>>;
 
 /**
  * More photos of the same board, as many as wanted: from the side against reflections, close-ups for detail, neighbouring
@@ -21,24 +23,15 @@ export async function addPhotos(map: MapDoc, say: (what: string) => void): Promi
 async function joinOnto(map: MapDoc, shots: Shot[], say: (what: string) => void, told?: Kind[]): Promise<Joined> {
   const what = `Combining ${shots.length + 1} photos…`, p = photoOf(map), refs = shots.map((b) => ({ uri: b.uri, width: b.width, height: b.height }));
   say(what);
-  let base = { uri: fileUri(p.image), width: p.width, height: p.height }, settings = workOf(map).settings, done: MapDoc['base'], corners = map.corners;
-  const kinds = told ?? (await run('sort', { base, others: refs })), of = (k: string) => refs.filter((_, i) => kinds[i] === k);
-  const add = async (mode: 'angles' | 'closeups', others: typeof refs) => {
-    // Close-ups are joined to the straightened board: joined to the slanted photo, the result could no longer be straightened.
-    const r = others.length ? await run('join', { mode, base, others, look: mode === 'closeups' ? { photo: base, settings } : undefined }, (v) => say(`${what} ${Math.round(v * 100)}%`)) : null;
-    if (!r) return;
-    const k = r.image.w / base.width;
-    corners = r.flat ? undefined : corners && { ...corners, quad: corners.quad.map((q) => ({ x: q.x * k, y: q.y * k })) };
-    done = { image: await savePicture(r.image.bytes, newId(), 'jpg'), width: r.image.w, height: r.image.h, cover: r.cover, ...(r.flat ? { flat: true } : {}) };
-    base = { uri: fileUri(done.image), width: done.width, height: done.height };
-    settings = { ...settings, width: base.width, height: base.height, corners, cover: r.cover, flat: r.flat || settings.flat };
-  };
-  await add('angles', of('angle'));
-  await add('closeups', of('closeup'));
+  const base = { uri: fileUri(p.image), width: p.width, height: p.height }, kinds = told ?? (await run('sort', { base, others: refs }));
+  let image = '';
+  const done = await joinUp(base, workOf(map).settings, refs, kinds, (a) => run('join', a, (v) => say(`${what} ${Math.round(v * 100)}%`)), async (bytes) => { image = await savePicture(bytes, newId(), 'jpg'); return fileUri(image); });
   if (!done) throw new Error('None of those photos could be matched. Each has to show some lines or names of this same board.');
   const used = kinds.filter(Boolean).length;
   if (used < shots.length) notify('Some were left out', `${used} of ${shots.length} photos could be matched and were used.`);
-  return { base: done, corners };
+  // As they came, for the user's own computer: only what they were made into is needed here.
+  const kept = keepsPhotos() ? { shots: pooled(uploadsOf(map), await Promise.all(shots.map(async (b) => ({ image: await importImage(b.uri, newId()), width: b.width, height: b.height, lens: b.lens, takenAt: b.takenAt })))) } : {};
+  return { base: { image, width: done.width, height: done.height, cover: done.cover, ...(done.flat ? { flat: true } : {}) }, corners: done.corners, ...kept };
 }
 
 /** Photos chosen together that all show one sign: its corners, say, or the same view from two sides. Makes the map's first picture of them. */

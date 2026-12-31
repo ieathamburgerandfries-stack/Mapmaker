@@ -8,7 +8,7 @@ const path = require('path');
 const keepMaps = require('./keep-maps');
 
 /**
- * Copies the maps on your own phone to `saved-maps/` on this computer by itself, whenever both are on the same Wi-Fi.
+ * Copies the maps on your own phone, and the photos they were made from, to `saved-maps/` on this computer by itself, whenever both are on the same Wi-Fi.
  *
  *   npm run sync            starts it (on a Mac: now, and at every login) and shows a code to pair a phone with
  *   npm run sync -- --off   stops it and forgets the phones
@@ -72,6 +72,8 @@ if (require.main === module) {
     console.log('Syncing is off. The maps in saved-maps/ stay.');
   } else if (has('--serve')) {
     s.server.listen(PORT);
+    // After an update of these files macOS starts it afresh.
+    for (const f of [__filename, path.join(__dirname, 'keep-maps.js')]) fs.watchFile(f, { interval: 15000 }, (now, was) => { if (now.mtimeMs !== was.mtimeMs) process.exit(0); });
   } else {
     if (mac) {
       const xml = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');

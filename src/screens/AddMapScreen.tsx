@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { oneSign } from '../addPhotos';
 import { InfoButton, useGuide } from '../components/Guide';
-import { restoreFromFile } from '../keep';
+import { keepsPhotos, restoreFromFile } from '../keep';
 import { nextName, parseFloor } from '../lib/library';
 import type { MapDoc, MapKind } from '../lib/types';
 import { getPictures, Shot } from '../pick';
@@ -56,7 +56,7 @@ export function AddMapScreen(props: {
         addMap({
           id, name: nextName(current().maps, kind === 'floorplan' ? 'Floor plan' : 'Park map'), kind, folder: props.folder, image, width, height, takenAt: a.takenAt,
           floor: kind === 'floorplan' && a.fileName ? parseFloor(a.fileName.replace(/\.\w+$/, '')) ?? undefined : undefined,
-          source: { image, width, height, lens: a.lens },
+          source: { image, width, height, lens: a.lens }, shots: keepsPhotos() ? [{ image, width, height, lens: a.lens, takenAt: a.takenAt }] : undefined,
           controlPoints: [], nodes: [], edges: [], making: STRAIGHTEN, batch, createdAt: now - i,
         });
         first ||= id;

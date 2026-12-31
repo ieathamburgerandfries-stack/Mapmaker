@@ -23,6 +23,13 @@ export type From = { x: number; y: number; k: number; w: number };
 
 export type MapKind = 'outdoor' | 'floorplan';
 
+/** A photo as it was chosen. */
+export type Upload = {
+  image: string; width: number; height: number; lens?: number; takenAt?: LatLng;
+  /** It is on the user's own computer; the phone keeps it only as long as the map is made on it. */ sent?: true;
+  /** Not a photo, but several already made into one, on a map from before each was kept. */ joined?: true; flat?: boolean; cover?: Px[][];
+};
+
 export type MapDoc = {
   id: string;
   name: string;
@@ -69,6 +76,10 @@ export type MapDoc = {
   batch?: string;
   /** The picture as it came, so that the clean-up can be done again from the start. */
   source?: { image: string; width: number; height: number; lens?: number };
+  /** Every photo ever chosen for this place, kept for the user's own computer. Only on a phone that is paired with one. */
+  shots?: Upload[];
+  /** On the computer: what the map was made from. `corners`: on the photo at this size. */
+  made?: { photos: (Omit<Upload, 'image' | 'sent'> & { id: string })[]; corners?: { quad: Px[]; openBottom?: boolean; aspect?: number; width: number; height: number } };
   /** The map's picture before its paper was made white. Roads are easier to find on it. Same view as `image`, but smaller. */
   plain?: string;
   /** What is printed beside the map: its legend, warnings, a title. Shown under the map, and can be hidden. */

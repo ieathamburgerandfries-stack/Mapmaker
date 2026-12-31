@@ -1,5 +1,6 @@
 import type { Folder } from './library';
 import type { MapDoc } from './types';
+import { madeOf } from './uploads';
 
 /** Everything needed to rebuild the library: one file, pictures included. */
 export type Backup = {
@@ -41,8 +42,9 @@ export function parseBackup(text: string): Backup {
 
 /** A map as it goes into a backup: without the files that only exist on this phone. */
 export function portable(m: MapDoc): MapDoc {
-  const { source: _source, plain: _plain, batch: _batch, base: _base, corners: _corners, due: _due, next: _next, from: _from, ...rest } = m;
-  return rest;
+  const { source: _source, plain: _plain, batch: _batch, base: _base, corners: _corners, due: _due, next: _next, from: _from, shots: _shots, ...rest } = m;
+  const made = madeOf(m);
+  return made ? { ...rest, made } : rest;
 }
 
 const age = (m: MapDoc) => m.changedAt ?? m.createdAt ?? 0;

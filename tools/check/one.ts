@@ -1,0 +1,123 @@
+import fs from 'fs';
+import jpeg from 'jpeg-js';
+import path from 'path';
+
+import { core, PhotoRef } from '../../src/engine/core';
+import { fetchBuildings } from '../../src/lib/footprint';
+import { geoToPx, GeoRef, pxToGeo } from '../../src/lib/georef';
+import { joinUp, Kind } from '../../src/lib/joinUp';
+import { KNOWN } from '../../src/lib/known.generated';
+import { mapsOf } from '../../src/lib/known';
+import { get } from '../../src/lib/onemap';
+import { fetchParks, fetchRoads } from '../../src/lib/osm';
+import { decodePng, looksLikePng } from '../../src/lib/png';
+import type { Settings } from '../../src/lib/prepare';
+import type { Raster } from '../../src/lib/raster';
+import { anyRoads, RoadsAs, strokesOf } from '../../src/lib/roadslide';
+import type { LatLng } from '../../src/lib/types';
+import type { Case, Result } from './cases';
+import { box, turned } from './pictures';
+
+/** Makes one map from its photos the way the app does, and says how it went. Run by tools/check.js, each in a process of its own. */
+const open = new Map<string, Raster>();
+function picture(file: string): Raster {
+  let r = open.get(file);
+  if (!r) {
+    const b = fs.readFileSync(file);
+    if (looksLikePng(b)) r = decodePng(b);
+    else { const j = jpeg.decode(b, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 8192, maxResolutionInMP: 200 }); r = turned({ w: j.width, h: j.height, data: j.data }, b); }
+    open.set(file, r);
+    if (open.size > 6) open.delete(open.keys().next().value!);
+  }
+  return r;
+}
+
+const MOST = 24e6;
+const make = core({
+  photo: async (p) => async (b, most) => box(picture(p.uri), b, most),
+  get, buildings: fetchBuildings, pause: async () => {}, most: MOST, rows: 512, known: mapsOf(KNOWN),
+});
+
+/** How far each bit of drawn road is from the nearest real one, in metres. */
+function offRoads(r: Raster, k: number, ref: GeoRef, lines: LatLng[][], as: RoadsAs, ring?: { x: number; y: number }[]): Result['roads'] {
+  const at = pxToGeo(ref, { x: (r.w * k) / 2, y: (r.h * k) / 2 }), ky = 111195, kx = ky * Math.cos((at.lat * Math.PI) / 180), L = lines.map((l) => l.map((g) => ({ x: (g.lng - at.lng) * kx, y: (g.lat - at.lat) * ky })));
+  const off = strokesOf(r, 500, as, ring).map((s) => {
+    const g = pxToGeo(ref, { x: s.x * k, y: s.y * k }), x = (g.lng - at.lng) * kx, y = (g.lat - at.lat) * ky;
+    let best = 1e9;
+    for (const l of L) for (let i = 1; i < l.length; i++) { const a = l[i - 1], b = l[i], dx = b.x - a.x, dy = b.y - a.y, t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1))); best = Math.min(best, Math.hypot(a.x + t * dx - x, a.y + t * dy - y)); }
+    return best;
+  }), near = off.filter((v) => v < 25).sort((a, b) => a - b);
+  return near.length ? { on: near.length / off.length, median: near[near.length >> 1] } : undefined;
+}
+
+async function run(c: Case, out: string): Promise<Result> {
+  const began = Date.now(), res: Result = { name: c.name, id: c.id, photos: c.photos.length }, save = async (b: Uint8Array) => { const f = path.join(out, `${c.id}-${Math.random().toString(36).slice(2, 8)}.tmp`); fs.writeFileSync(f, b); return f; };
+  const refs: PhotoRef[] = c.photos.map((p) => { const r = picture(p.file); return { uri: p.file, width: r.w, height: r.h }; });
+  let lead = 0, kinds: Kind[] = [];
+  if (refs.length > 1) ({ lead, kinds } = await make.together({ photos: refs }));
+  const first = c.photos[lead], from = first.corners;
+  // Corners were placed on this photo, or on what it had been made into, which shows the same at another size.
+  const k = from ? refs[lead].width / from.width : 1, corners = from && { quad: from.quad.map((p) => ({ x: p.x * k, y: p.y * k })), openBottom: from.openBottom, aspect: from.aspect };
+  let photo = refs[lead], settings: Settings = { width: photo.width, height: photo.height, lens: first.lens, indoor: c.indoor, corners, flat: first.flat, cover: first.cover, matte: c.matte, whole: c.whole, asPhoto: c.asPhoto };
+  const others = refs.filter((_, i) => i !== lead), rest = kinds.filter((_, i) => i !== lead);
+  if (others.length) {
+    res.used = 1 + rest.filter(Boolean).length;
+    const j = await joinUp(photo, settings, others, rest, (a) => make.join(a, () => {}), save);
+    if (j) { photo = { uri: j.uri, width: j.width, height: j.height }; settings = { ...settings, width: j.width, height: j.height, corners: j.corners, cover: j.cover, flat: j.flat || settings.flat }; }
+  }
+  const work = { photo, settings }, s = await make.straighten(work), l = await make.look(work), seen = await make.preview({ ...work, parts: l.info.parts });
+  res.straight = s.info.how; res.known = s.info.known?.name; res.circle = !!l.info.parts.ring; res.recoloured = seen.printed; res.shine = l.info.shine;
+  const straight: PhotoRef = { uri: await save(s.image.bytes), width: s.image.w, height: s.image.h };
+  const d = await make.draw({ ...work, parts: l.info.parts }, () => {});
+  res.size = [d.map.w, d.map.h]; res.legend = !!d.legend;
+  const png = path.join(out, `${c.id}.png`);
+  fs.writeFileSync(png, d.map.bytes);
+  const small = box(picture(png), { x0: 0, y0: 0, x1: d.map.w, y1: d.map.h }, 1e6).raster;
+  fs.writeFileSync(path.join(out, `${c.id}.jpg`), jpeg.encode({ width: small.w, height: small.h, data: small.data as Uint8Array }, 85).data);
+
+  const at = c.photos.find((p) => p.takenAt)?.takenAt;
+  if (!at) res.place = 'no location in the photo';
+  else try {
+    if (c.indoor) {
+      const f = (await make.seek({ image: { uri: png, width: d.map.w, height: d.map.h }, walls: d.outline, here: d.here, takenHere: true, at, reach: 60 })).places[0];
+      if (f) { res.place = 'building'; res.match = f.match; res.centre = pxToGeo(f.ref, { x: d.map.w / 2, y: d.map.h / 2 }); } else res.place = 'not placed';
+    } else {
+      const lines = await fetchRoads(at, 4500), p = await make.parks({ image: straight, parks: await fetchParks(at, 2500).catch(() => []), lines, at });
+      let ref: GeoRef | null = null, as: RoadsAs = 'dark';
+      if (p.sure) { ref = (p.fits[0].roads ?? p.fits[0]).ref; res.place = 'park'; res.match = p.fits[0].match; }
+      else {
+        const clean: PhotoRef | null = seen.printed ? { uri: await save(seen.image.bytes), width: seen.image.w, height: seen.image.h } : null;
+        const fit = await anyRoads(straight, clean, (image, how) => { as = how; return make.roads({ image, width: straight.width, as: how, lines, at }, () => {}); });
+        if (fit) { ref = fit.ref; res.place = `roads, ${as}`; res.match = fit.match; }
+        else if (p.fits[0]?.match >= 0.72) { ref = (p.fits[0].roads ?? p.fits[0]).ref; res.place = 'park, unsure'; res.match = p.fits[0].match; } else res.place = 'not placed';
+      }
+      if (ref) {
+        res.centre = pxToGeo(ref, { x: straight.width / 2, y: straight.height / 2 });
+        res.here = geoToPx(ref, at);
+        const grey = seen.printed, on = grey ? picture(await save(seen.image.bytes)) : picture(straight.uri), ring = l.info.parts.ring?.map((q) => ({ x: (q.x * on.w) / l.info.w, y: (q.y * on.h) / l.info.h2 })), k = straight.width / on.w;
+        res.roads = offRoads(on, k, ref, lines, grey ? 'grey' : as, ring);
+      }
+    }
+  } catch (e) { res.place = `could not look: ${String((e as Error)?.message ?? e).slice(0, 120)}`; res.offline = true; }
+  res.seconds = Math.round((Date.now() - began) / 1000);
+  return res;
+}
+
+const [file, out] = process.argv.slice(2), c = JSON.parse(fs.readFileSync(file, 'utf8')) as Case;
+// What comes from the internet is kept, so that a second run is quick and sees the same roads.
+const web = globalThis.fetch, store = path.join(out, '..', 'web');
+globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { createHash } = require('crypto') as typeof import('crypto'), name = path.join(store, createHash('sha256').update(`${String(url).replace(/^https:\/\/[^/]*(overpass|kumi)[^/]*/, 'overpass')} ${String(init?.body ?? '')}`).digest('hex').slice(0, 24));
+  if (fs.existsSync(name)) return new Response(fs.readFileSync(name));
+  const r = await web(url, init);
+  if (!r.ok) return r;
+  const b = Buffer.from(await r.arrayBuffer());
+  fs.mkdirSync(store, { recursive: true });
+  fs.writeFileSync(name, b);
+  return new Response(b);
+}) as typeof fetch;
+run(c, out).catch((e): Result => ({ name: c.name, id: c.id, photos: c.photos.length, failed: String((e as Error)?.message ?? e) })).then((r) => {
+  for (const f of fs.readdirSync(out)) if (f.startsWith(`${c.id}-`) && f.endsWith('.tmp')) fs.rmSync(path.join(out, f));
+  fs.writeFileSync(path.join(out, `${c.id}.json`), JSON.stringify(r, null, 1));
+});

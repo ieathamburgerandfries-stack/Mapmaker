@@ -1,3 +1,5 @@
+const { execFile } = require('child_process');
+const { createHash } = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -10,11 +12,13 @@ const path = require('path');
  *   GET  /mapmaker/maps        what is kept: [{ id, name, changedAt }]
  *   GET  /mapmaker/maps/<id>   one map, as a backup file
  *   POST /mapmaker/maps/<id>   keep this one (same format)
+ *   GET  /mapmaker/photos      which photos are kept, by name
+ *   POST /mapmaker/photos/<id> keep this one: { type, data }. The same photo under two names is kept once.
  */
-const ROUTE = '/mapmaker/maps', LIMIT = 80 * 1024 * 1024;
+const ROUTE = '/mapmaker/maps', PHOTOS = '/mapmaker/photos', LIMIT = 80 * 1024 * 1024;
 const LOCAL = /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|[\w-]+\.local)(:\d+)?$/i;
 const goodId = (id) => /^[\w-]{1,64}$/.test(id);
-const TYPES = ['jpg', 'jpeg', 'png', 'webp', 'heic', 'gif'];
+const TYPES = ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'gif'];
 
 module.exports = function keepMaps(root) {
   const read = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(root, dir, 'map.json'), 'utf8')); } catch { return null; } };
@@ -25,7 +29,7 @@ module.exports = function keepMaps(root) {
   const write = (file, data) => { fs.writeFileSync(`${file}.tmp`, data); fs.renameSync(`${file}.tmp`, file); };
 
   function list() {
-    return dirs().map(read).filter((k) => k && k.map).map(({ map }) => ({ id: map.id, name: map.name, changedAt: age(map) }));
+    return dirs().map(read).filter((k) => k && k.map).map(({ map }) => ({ id: map.id, name: map.name, changedAt: age(map), ...(map.made ? { made: true } : {}) }));
   }
   function load(id) {
     const dir = dirOf(id), kept = dir && read(dir);
@@ -54,17 +58,35 @@ module.exports = function keepMaps(root) {
     return true;
   }
 
+  const album = path.join(root, 'photos'), index = path.join(album, 'index.json');
+  /** Name of a photo -> its file here. */
+  const photos = () => { try { return JSON.parse(fs.readFileSync(index, 'utf8')); } catch { return {}; } };
+  function keepPhoto(id, p) {
+    if (!p || !TYPES.includes(p.type) || typeof p.data !== 'string' || !p.data) return false;
+    const data = Buffer.from(p.data, 'base64'), hash = createHash('sha256').update(data).digest('hex').slice(0, 20), all = photos(), file = `${hash}.${p.type}`;
+    fs.mkdirSync(album, { recursive: true });
+    if (!fs.existsSync(path.join(album, file))) {
+      write(path.join(album, file), data);
+      // Only Apple's own programs open these everywhere: a JPEG beside it, for tools/check.
+      if (/^hei[cf]$/.test(p.type) && process.platform === 'darwin') execFile('sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '95', path.join(album, file), '--out', path.join(album, `${hash}.jpg`)], () => {});
+    }
+    write(index, JSON.stringify({ ...all, [id]: file }, null, 1));
+    return true;
+  }
+
   return (req, res, next) => {
     const url = (req.url || '').split('?')[0];
-    if (url !== ROUTE && !url.startsWith(`${ROUTE}/`)) return next();
+    const own = [ROUTE, PHOTOS].find((r) => url === r || url.startsWith(`${r}/`)), photo = own === PHOTOS;
+    if (!own) return next();
     const send = (code, body) => { res.statusCode = code; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(body)); };
     // A tunnel makes this server public. Maps can show private places, so this answers only at a home-network address.
     // The own header keeps other web pages open on this computer from calling it: a browser asks first, and gets no.
     const forwarded = ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded'].some((h) => req.headers[h]);
     if (forwarded || !LOCAL.test(req.headers.host || '') || req.headers['x-mapmaker'] !== '1') return send(403, { error: 'local only' });
-    const id = url.slice(ROUTE.length + 1);
+    const id = url.slice(own.length + 1);
     if (id && !goodId(id)) return send(400, { error: 'bad id' });
     try {
+      if (req.method === 'GET' && photo) return id ? send(405, { error: 'not supported' }) : send(200, Object.keys(photos()));
       if (req.method === 'GET') { const out = id ? load(id) : list(); return out ? send(200, out) : send(404, { error: 'not kept here' }); }
       if (req.method !== 'POST' || !id) return send(405, { error: 'not supported' });
     } catch (e) { return send(500, { error: String(e.message) }); }
@@ -72,7 +94,7 @@ module.exports = function keepMaps(root) {
     req.on('data', (d) => { size += d.length; if (size <= LIMIT) parts.push(d); });
     req.on('end', () => {
       if (size > LIMIT) return send(413, { error: 'too large' });
-      try { return keep(id, JSON.parse(Buffer.concat(parts).toString('utf8'))) ? send(200, { ok: true }) : send(400, { error: 'not a map' }); }
+      try { return (photo ? keepPhoto : keep)(id, JSON.parse(Buffer.concat(parts).toString('utf8'))) ? send(200, { ok: true }) : send(400, { error: photo ? 'not a photo' : 'not a map' }); }
       catch (e) { return send(500, { error: String(e.message) }); }
     });
   };

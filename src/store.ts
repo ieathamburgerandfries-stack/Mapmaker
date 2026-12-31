@@ -10,6 +10,7 @@ import { refOf } from './lib/levels';
 import { autoFile, Folder, within } from './lib/library';
 import { onParkConnector } from './lib/pcn';
 import type { MapDoc } from './lib/types';
+import { pooled, uploadsOf } from './lib/uploads';
 import { toBase64 } from './imageio';
 
 /**
@@ -159,7 +160,7 @@ export function fileAway(id: string): string | undefined {
   return r.into;
 }
 
-const filesOf = (m: MapDoc) => [m.image, m.plain, m.source?.image, m.base?.image, m.legend?.image, m.next?.image, m.next?.plain, m.next?.legend?.image];
+const filesOf = (m: MapDoc) => [m.image, m.plain, m.source?.image, m.base?.image, m.legend?.image, m.next?.image, m.next?.plain, m.next?.legend?.image, ...(m.shots ?? []).filter((u) => !u.sent).map((u) => u.image)];
 /** Deletes a picture file, unless some map still uses it. */
 function dropFile(name: string | undefined) {
   if (!name || Platform.OS === 'web' || name.includes(':')) return;
@@ -185,8 +186,10 @@ export function updateMap(id: string, change: (m: MapDoc) => MapDoc) {
   set(state.maps.map((m) => (m.id === id ? { ...change(m), changedAt: Date.now() } : m)));
 }
 
-export function removeMap(id: string) {
+/** `into`: the map of the same place that stays. The photos of both are then kept together. */
+export function removeMap(id: string, into?: string) {
   const doc = state.maps.find((m) => m.id === id);
+  if (doc && into && (doc.shots || state.maps.find((m) => m.id === into)?.shots)) updateMap(into, (m) => ({ ...m, shots: pooled(uploadsOf(m), uploadsOf(doc)) }));
   set(state.maps.filter((m) => m.id !== id));
   if (doc) for (const f of filesOf(doc)) dropFile(f);
 }
@@ -208,6 +211,13 @@ export const imageUri = (doc: { image: string }): string => fileUri(doc.image);
 export function fileUri(name: string): string {
   if (name.includes(':')) return name; // already a full URI (web, or bundled asset)
   return new File(Paths.document, name).uri;
+}
+
+/** These photos are on the user's computer now: the phone lets go of those no map is being made on. No change to the maps. */
+export function sentUploads(names: Set<string>) {
+  if (!state.maps.some((m) => m.shots?.some((u) => names.has(u.image) && !u.sent))) return;
+  set(state.maps.map((m) => (m.shots ? { ...m, shots: m.shots.map((u) => (names.has(u.image) ? { ...u, sent: true as const } : u)) } : m)));
+  names.forEach(dropFile);
 }
 
 /** A picture file as it is. Null if it has gone. */

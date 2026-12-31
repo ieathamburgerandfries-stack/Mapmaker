@@ -11,7 +11,7 @@ import type { Settings } from './lib/prepare';
 import { fetchFootpaths, fetchParks, fetchRoads, inSingapore } from './lib/osm';
 import { connectorsNear } from './lib/pcn';
 import type { ParkFit } from './lib/parks';
-import type { OnStreets, RoadsAs } from './lib/roadslide';
+import { anyRoads, OnStreets, RoadsAs } from './lib/roadslide';
 import { realNet } from './lib/net';
 import type { Network } from './lib/raster';
 import type { LatLng, MapDoc, Px } from './lib/types';
@@ -326,12 +326,9 @@ export function seekRoads(m: MapDoc, at: LatLng, note?: (share: number) => void)
   const done = (async (): Promise<OnRoads> => {
     // Roads show best before the paper was made white.
     const lines = await roadsAround(at);
-    // In the grey of the cleaned print, if it was recognised: that is free of stains and reflections. Else darker than the
-    // paper, as most are; or pale on a darker ground, as on maps drawn from the air.
     const plain: PhotoRef = { uri: fileUri(m.plain ?? m.image), width: m.width, height: m.height }, north = m.north === undefined ? undefined : m.north + Math.PI / 2;
     const slide = (image: PhotoRef, as: RoadsAs, i: number) => run('roads', { image, width: m.width, as, lines, at, north, ring: m.ring }, (v) => heard.forEach((h) => h((i + v) / 3)));
-    const c = await cleanOf(m);
-    return { lines, fit: (c && await slide(c, 'grey', 0)) ?? await slide(plain, 'dark', 1) ?? await slide(plain, 'light', 2) };
+    return { lines, fit: await anyRoads(plain, await cleanOf(m), slide) };
   })();
   sign = { key, done, heard };
   done.catch(() => { if (sign?.key === key) sign = null; });
