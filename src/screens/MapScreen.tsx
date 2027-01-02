@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   BackHandler,
   KeyboardAvoidingView,
@@ -28,6 +28,8 @@ import { averageFixes, Fix } from '../lib/filter';
 import { Building, Exit, fetchBuilding, findExits, findBuildings, fitOutline, NamedBuilding, OutlineFit, Stretch, stretchToOutline } from '../lib/footprint';
 import { officialOutline, ONEMAP_CREDIT } from '../lib/onemap';
 import { certain, Placement } from '../lib/slide';
+import { over as onMap, squareByGround } from '../lib/level';
+import { OnStreets, WELL, World } from '../lib/roadslide';
 import { applyH } from '../lib/homography';
 import { floorTitle, isGround } from '../lib/library';
 import { STRAIGHTEN } from '../steps';
@@ -45,7 +47,7 @@ import { findRoute, Route } from '../lib/routing';
 import type { ControlPoint, LatLng, MapDoc, Px } from '../lib/types';
 import { fileUri, imageUri, newId, removeMap, setPicture, updateMap, useMaps } from '../store';
 import { Button, colors, confirm, notify, Sheet } from '../ui';
-import { cornersFor, draw, foundOn, look, PHOTO_REACH, pictureOf, seek, seekParks, seekRoads, lieOf, waysOn, useJob } from '../work';
+import { cornersFor, draw, foundOn, look, PHOTO_REACH, pictureOf, seek, seekParks, seekRegion, seekRoads, lieOf, waysOn, useJob } from '../work';
 
 type Mode = 'navigate' | 'calibrate' | 'final';
 
@@ -54,6 +56,16 @@ const pts = (a: Px[]) => a.map((p) => `${p.x},${p.y}`).join(' ');
 
 /** On the floor buttons: the building's name is on screen already. */
 const floorName = (f: MapDoc) => (f.floor ? floorTitle(f.floor) : f.name.split(': ').pop() ?? f.name);
+
+/** How far something has got, told to nobody but the note that shows it: the map under it is too much to draw again at every percent. */
+function meter() {
+  let v: number | null = null; const all = new Set<() => void>();
+  return { set: (n: number | null) => { const r = n === null ? null : Math.round(n * 100); if (r !== v) { v = r; all.forEach((l) => l()); } }, get: () => v, sub: (l: () => void) => { all.add(l); return () => { all.delete(l); }; } };
+}
+function BusyText({ text, of }: { text: string; of: ReturnType<typeof meter> }) {
+  const v = useSyncExternalStore(of.sub, of.get, of.get);
+  return <Text style={s.busyText}>{v === null ? text : `${text} ${v}%`}</Text>;
+}
 
 /** What carries over when stepping between maps of the same place: where to look, where to go, where the user said they are. */
 export type Arrival = {
@@ -104,18 +116,24 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   const [borrowing, setBorrowing] = useState(false); // taking a pin's position from another map
   const [averaging, setAveraging] = useState(0); // seconds left while averaging GPS for a pin
   const fixes = useRef<Fix[]>([]);
-  const [candidate, setCandidate] = useState<{ alignment: Alignment; osm: LatLng[][]; credit: string; roads?: RoadFit; park?: ParkFit } | null>(null);
+  const [candidate, setCandidate] = useState<{ alignment: Alignment; osm: LatLng[][]; credit: string; roads?: RoadFit; park?: ParkFit; /** Park connectors and water that it was laid on as well, to show. */ more?: { green: LatLng[][]; water: LatLng[][] } } | null>(null);
   /** Parks whose outline fits, when a sign has too few roads: the best first. */
   const [green, setGreen] = useState<{ fits: ParkFit[]; at: number; sure: boolean } | null>(null);
   // Reading the map's own north arrow or scale bar: two taps each.
   const [tool, setTool] = useState<{ kind: 'north' | 'scale'; pts: Px[] } | null>(null);
   const [lengthText, setLengthText] = useState('');
+  /** Reading the arrow or the scale: whatever the search finds meanwhile waits, and leaves the view alone. */
+  const reading = useRef(false);
+  useEffect(() => { reading.current = !!tool; }, [tool]);
   const [naming, setNaming] = useState<{ text: string; found?: NamedBuilding[]; why?: string } | null>(null); // searching for a building by name
   const [bfit, setBfit] = useState<{ fits: (OutlineFit & { ring?: LatLng[]; official?: boolean })[]; at: number; ring: LatLng[]; name?: string; official?: boolean; credit?: string; stretch?: Stretch | null; /** Found by its shape around the phone; `sure`: nothing else comes close. */ found?: 'sure' | 'unsure' | /** By where the phone is now, which may not be where the photo is from. */ 'here' }>({ fits: [], at: 0, ring: [] });
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy_] = useState<string | null>(null), [far] = useState(meter);
+  const setBusy = (what: string | null) => { far.set(null); setBusy_(what); };
   /** "I'm here", outdoors: how far off GPS was said to be. It is mostly off by the same amount for a while, so the dot is moved by that and goes on moving. */
   const [nudge, setNudge] = useState<{ lat: number; lng: number } | null>(null);
 
+  /** Making the final picture goes on behind; this step shows it as soon as it is there. */
+  const making = useJob(map.id), drawn = !map.due && !map.next;
   const edit = (change: (m: MapDoc) => MapDoc) => updateMap(map.id, change);
   const diag = Math.hypot(map.width, map.height);
 
@@ -244,15 +262,13 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
 
   // ---- Taps --------------------------------------------------------------
   function onTap(p: Px, k: number) {
-    if (busy) return;
+    if (busy && !tool) return;
     if (check.on) return check.tap(p);
     if (mode === 'navigate') {
       setNamed((savedRef && outlined.find((n) => { const a = nameAt(n, k); return Math.abs(p.x - a.x) < 4 * k * n.map.name.length && Math.abs(p.y - a.y + 4 * k) < 16 * k; })?.map.id) ?? null);
       return setTapped(p);
     }
     if (mode === 'calibrate') {
-      if (candidate || averaging) return;
-      setTrouble(null);
       if (tool) {
         const ptsNow = [...tool.pts, p].slice(-2);
         if (tool.kind === 'north' && ptsNow.length === 2) {
@@ -261,6 +277,8 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         }
         return setTool({ ...tool, pts: ptsNow });
       }
+      if (candidate || averaging) return;
+      setTrouble(null);
       setCoordText('');
       return setPending(p);
     }
@@ -293,8 +311,6 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [averaging]);
 
-  /** Making the final picture goes on behind; this step shows it as soon as it is there. */
-  const making = useJob(map.id), drawn = !map.due && !map.next;
   // The real roads and paths under it, for routes. Fetched once, and kept with the map.
   useEffect(() => {
     if (job === 'place' || !drawn || indoor || !savedRef || map.ways === lieOf(map)) return;
@@ -420,7 +436,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     try {
       const at = await run('marker', { image: pictureOf(map) });
       if (!at) return void setTrouble({ title: 'No “You are here” found', why: 'No red “You are here” label stood out. Zoom in and tap that spot yourself, or any spot you can point to in real life.', again: () => void placeNew() });
-      canvas.current?.centerOn(at, 3);
+      if (!reading.current) canvas.current?.centerOn(at, 3);
       // Standing at the sign, the phone knows as much as the photo would have. If the roads then do not agree, the pin goes again.
       const now = map.takenAt ?? (quiet && live.current && (live.current.accuracy ?? 99) <= 30 ? { lat: live.current.lat, lng: live.current.lng } : null);
       if (now) {
@@ -437,15 +453,15 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     }
   }
 
-  /** Lays the sign's green areas on the parks around. `only`: just a match beyond doubt will do. */
-  async function onParks(at: LatLng, only: boolean): Promise<boolean> {
-    if (!only) setBusy('Matching the park’s outline…');
+  /** Lays the sign's green areas on the parks around. */
+  async function onParks(at: LatLng): Promise<boolean> {
+    setBusy('Matching the park’s outline…');
     try {
       const got = await seekParks(map, at);
-      if (only ? !got.sure : !got.fits[0] || got.fits[0].match < 0.72) return false;
+      if (!got.fits[0] || got.fits[0].match < 0.72) return false;
       showPark({ ...got, at: 0 });
       return true;
-    } catch { return false; /* no connection */ } finally { if (!only) setBusy(null); }
+    } catch { return false; /* no connection */ } finally { setBusy(null); }
   }
   /** The map with the placement on show taken. */
   function accepted(m: MapDoc): MapDoc {
@@ -454,7 +470,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     const by = candidate.roads ?? candidate.park?.roads ?? candidate.park, roads = by && { pins: by.pins, reach: by.reach, noise: by.noise };
     const walls = candidate.osm[0] === bfit.ring && bfit.stretch ? { pins: bfit.stretch.pins, reach: bfit.stretch.reach, noise: bfit.stretch.noise } : undefined;
     const outlineBy = candidate.osm[0] === bfit.ring && bfit.official ? 'onemap' as const : undefined;
-    return { ...(walls ? { ...m, controlPoints: candidate.alignment.controlPoints, roads: walls, osm: candidate.osm } : roads ? { ...m, roads, osm: candidate.osm } : { ...m, controlPoints: candidate.alignment.controlPoints, roads: undefined, osm: candidate.osm }), outlineBy };
+    return { ...(walls ? { ...m, controlPoints: candidate.alignment.controlPoints, roads: walls, osm: candidate.osm } : roads ? { ...m, roads, osm: candidate.park ? candidate.osm : onMap(candidate.osm, candidate.alignment.ref, m.width, m.height) } : { ...m, controlPoints: candidate.alignment.controlPoints, roads: undefined, osm: candidate.osm }), outlineBy };
   }
   function showPark(g: NonNullable<typeof green>) {
     const f = g.fits[g.at];
@@ -462,31 +478,55 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
     setCandidate({ alignment: { controlPoints: map.controlPoints, ref: (f.roads ?? f).ref, match: f.match, meanError: 0 }, osm: f.rings, credit: OSM_CREDIT, park: f });
   }
 
-  /** Where the sign's own roads put it, going only by roughly where it stands. Shows the placement, if one is beyond doubt. */
-  async function onStreets(at: LatLng, pins: ControlPoint[]): Promise<boolean> {
-    const say = (v: number) => setBusy(`Sliding its roads over the real ones… ${Math.round(v * 100)}%`);
-    setBusy('Fetching roads from OpenStreetMap…');
+  const shown = useRef(''); useEffect(() => { shown.current = `${map.width} ${map.height}`; }, [map.width, map.height]);
+  /** A placement by everything on the sign that has a real line to lie on. */
+  function showStreets(fit: OnStreets, world: World, pins: ControlPoint[]) {
+    setPending(null); setTrouble(null);
+    setCandidate({ alignment: { controlPoints: pins, ref: fit.ref, match: fit.match, meanError: 0 }, osm: world.roads, credit: OSM_CREDIT, roads: { ...fit, ties: [] }, more: { green: world.green ?? [], water: world.wide ?? [] } });
+  }
+  /** Where the sign's own roads, connectors and water put it, going only by roughly where it stands. Null: nowhere beyond doubt. */
+  async function onStreets(at: LatLng, pins: ControlPoint[], region = false): Promise<{ fit: OnStreets; world: World } | null> {
+    const what = region ? 'Nothing like it close by. Trying the whole region…' : 'Matching its roads and water…', say = (v: number) => { far.set(v); };
+    setBusy(region ? what : 'Fetching the real map…');
+    let first = true;
+    const note = (v: number) => { if (first) { first = false; setBusy(what); } say(v); };
     try {
-      const { fit, lines } = await seekRoads(map, at, say);
+      const { fit, world } = await (region ? seekRegion : seekRoads)(map, at, note);
+      // Found for a picture that has made way for another meanwhile: it would be shown in the wrong place.
+      if (shown.current !== `${map.width} ${map.height}`) return null;
       // Pins put down by hand know better.
-      if (!fit || pins.some((p) => { const q = geoToPx(fit.ref, p.geo); return Math.hypot(q.x - p.px.x, q.y - p.px.y) > 0.12 * diag; })) return false;
-      setPending(null);
-      setCandidate({ alignment: { controlPoints: pins, ref: fit.ref, match: fit.match, meanError: 0 }, osm: lines, credit: OSM_CREDIT, roads: { ...fit, ties: [] } });
+      if (!fit || pins.some((p) => { const q = geoToPx(fit.ref, p.geo); return Math.hypot(q.x - p.px.x, q.y - p.px.y) > 0.12 * diag; })) return null;
+      return { fit, world };
+    } catch { return null; /* no connection: said by whatever is tried next */ } finally { setBusy(null); }
+  }
+  /** The board could not be told from the photo, so the ground tells how the picture has to lie. */
+  async function square(by: { pins: ControlPoint[]; reach: number; noise: number; match: number }, lines: LatLng[][]) {
+    if (making?.straight?.how !== 'unsure') return false;
+    const q = squareByGround(by.pins, map.width, map.height);
+    if (!q) return false;
+    try {
+      await straightenTo(q.h, q.w, q.h2, map.controlPoints, { ref: candidate?.alignment.ref as GeoRef, ties: [], match: by.match, reach: by.reach * (q.w / map.width), noise: by.noise * (q.w / map.width), pins: by.pins.map((c) => ({ ...c, px: applyH(q.h, c.px) })) }, lines);
       return true;
-    } catch { return false; /* no connection: said by whatever is tried next */ } finally { setBusy(null); }
+    } catch { return false; /* it stays as it was photographed */ } finally { setBusy(null); }
   }
 
-  /** A new sign: its roads are slid over the real ones round the phone. Failing that, its "You are here" gives a pin to go by. */
+  /** A new sign: what is drawn on it is slid over the real map round the phone. Failing that, its "You are here" gives a pin to go by. */
   async function placeNew() {
     setTrouble(null);
     if (!map.takenAt) setBusy('Waiting for GPS…');
     const here = await position();
     if (here) {
-      setBusy('Looking for the park’s outline and the roads around…');
-      // Green areas that both find their park settle it at once: many park signs show hardly any roads.
-      if (await onParks(here.at, true)) return setBusy(null);
-      if (await onStreets(here.at, map.controlPoints)) return;
-      if (await onParks(here.at, false)) return;
+      const got = await onStreets(here.at, map.controlPoints), take = async (g: NonNullable<typeof got>) => { if (!(await square(g.fit, g.world.roads))) showStreets(g.fit, g.world, map.controlPoints); };
+      if (got && got.fit.match >= WELL) return take(got);
+      // Many park signs show hardly any roads. Green areas that find their park beyond doubt settle it then.
+      setBusy('Matching the park’s outline…');
+      const parks = await seekParks(map, here.at).catch(() => null);
+      setBusy(null);
+      if (!parks?.sure && got) return take(got);
+      const f = parks?.fits[0];
+      if (f && (parks!.sure || f.match >= 0.72)) { if (!parks!.sure || !(await square(f.roads ?? f, f.rings))) showPark({ ...parks!, at: 0 }); return; }
+      const wide = await onStreets(here.at, map.controlPoints, true);
+      if (wide) return take(wide);
     }
     const pin = await findMarker(true);
     if (!pin || (await alignRoads([pin])) || map.takenAt) return;
@@ -572,7 +612,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   async function alignRoads(pins = map.controlPoints, harder = false) {
     if (!pins.length) return;
     setTrouble(null);
-    if (!harder && (await onStreets(pins[0].geo, pins))) return true;
+    if (!harder) { const g = await onStreets(pins[0].geo, pins); if (g) { showStreets(g.fit, g.world, pins); return true; } }
     setBusy('Fetching roads from OpenStreetMap…');
     try {
       const known = savedRef ?? fitGeoRef(pins, hints);
@@ -636,10 +676,12 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
 
   // ---- Drawing -----------------------------------------------------------
   const osmLines = candidate?.osm ?? map.osm;
-  const osmPx = useMemo(
-    () => (mode === 'calibrate' && georef && osmLines ? osmLines.map((l) => pts(l.map((g) => geoToPx(georef, g)))) : null),
-    [mode, georef, osmLines],
-  );
+  /** All in one line: a thousand separate ones take seconds to put on the screen, and nothing else is heard meanwhile. */
+  const osmPx = useMemo(() => {
+    if (mode !== 'calibrate' || !georef) return null;
+    const path = (l: LatLng[][] | null | undefined) => (l ? onMap(l, georef, map.width, map.height).map((q) => q.map((g, i) => { const p = geoToPx(georef, g); return `${i ? 'L' : 'M'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`; }).join('')).join('') : '');
+    return { roads: path(osmLines), green: path(candidate?.more?.green), water: path(candidate?.more?.water) };
+  }, [mode, georef, osmLines, candidate, map.width, map.height]);
   // Paths someone drew on a floor plan with an earlier version. The real ones outdoors are for planning with, not for show.
   const lines = useMemo(() => {
     if (map.ways || !indoor) return '';
@@ -653,10 +695,10 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         <Polyline points={pts([...map.outline, map.outline[0]])} fill="none" stroke="#7a2e8e" strokeWidth={2.5 * k}
           strokeDasharray={`${8 * k} ${5 * k}`} />
       )}
-      {/* Real footpaths from OpenStreetMap, to judge the calibration by eye */}
-      {osmPx?.map((p, i) => (
-        <Polyline key={`o${i}`} points={p} fill="none" stroke="#7a2e8e" strokeWidth={2 * k} opacity={0.85} />
-      ))}
+      {/* The real map, to judge the placement by eye */}
+      {!!osmPx?.water && <Path d={osmPx.water} fill="none" stroke="#0b5cad" strokeWidth={2 * k} opacity={0.85} />}
+      {!!osmPx?.roads && <Path d={osmPx.roads} fill="none" stroke="#7a2e8e" strokeWidth={2 * k} opacity={0.85} />}
+      {!!osmPx?.green && <Path d={osmPx.green} fill="none" stroke="#d6336c" strokeWidth={2 * k} opacity={0.9} />}
 
       {/* Where a more detailed map takes over */}
       {mode !== 'final' && !candidate && savedRef && outlined.map((n) => {
@@ -817,7 +859,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       </View>
     </>
   );
-  const calibratePanel = candidate ? (
+  const calibratePanel = candidate && !tool ? (
     <>
       <Text style={s.panelTitle}>
         {candidate.osm[0] === bfit.ring
@@ -825,7 +867,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
           : candidate.park
             ? green?.sure && !green.at ? (candidate.park.roads ? 'Placed by the park’s outline and the roads by it' : `Placed by the park’s outline · ${Math.round(candidate.park.match * 100)}% overlap`) : `Is it ${candidate.park.name ?? 'this park'}?`
           : candidate.roads
-            ? candidate.roads.ties.length ? `Placed by ${candidate.roads.ties.length} road junctions` : `Placed by its roads · ${Math.round(candidate.roads.match * 100)}% lie on real ones`
+            ? candidate.roads.ties.length ? `Placed by ${candidate.roads.ties.length} road junctions` : `${candidate.roads.match >= 0.68 ? 'Placed' : 'Is this right?'} · ${Math.round(candidate.roads.match * 100)}% agrees with the real map`
             : `Proposed alignment · ${Math.round(candidate.alignment.match * 100)}% of walkways match`}
       </Text>
       <Text style={s.hint}>
@@ -836,7 +878,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
           : candidate.park
             ? `The purple line is the real outline of ${candidate.park.name ?? 'the park'}. If it lies round the green on the sign, use it. `
           : candidate.roads
-            ? 'The purple lines are real roads. If they lie on the drawn ones, use it. '
+            ? candidate.more ? `${candidate.more.green.length ? 'Purple: real roads. Pink: park connectors. Blue: water.' : 'Purple: real roads. Blue: water.'} If they lie on the drawn ones, use it. ` : 'The purple lines are real roads. If they lie on the drawn ones, use it. '
             : `The purple lines are real footpaths. If they sit on the picture's walkways, use it. Typical offset ${candidate.alignment.meanError.toFixed(1)} m. `}
         {candidate.credit}
       </Text>
@@ -980,7 +1022,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             : floors.length > 1
             ? 'For a station, tap two exits on this plan and pick them by name: far apart is best. The other floors follow. For an ordinary building, fit the plan to its outline instead.'
             : 'Placed by its shape. If that finds nothing, search for the building by name, or stand on two spots and tap each.'
-          : 'A sign is placed by its roads, or by the outline of its park, from where the photo was taken or where you are now. If that finds nothing, start with the "You are here" marker, or tap a spot you can find in real life. Two pins far apart are enough; four or more, spread out, correct a distorted drawing.'}
+          : 'A sign is placed by its roads and water, or by the outline of its park, from where the photo was taken or where you are now. If that finds nothing, start with the "You are here" marker, or tap a spot you can find in real life. Two pins far apart are enough; four or more, spread out, correct a distorted drawing.'}
         {georef && map.controlPoints.length > 1 && spread < 50 ? ` Your pins are only ${Math.round(spread)} m apart: spread them out for a steadier fit.` : ''}
       </Text>
       {!byHand && !!georef && !busy && <Button label="Improve it, or place it again" style={{ marginTop: 8 }} onPress={() => setByHand(true)} />}
@@ -999,7 +1041,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       ) : (
         <View style={[s.grow, { marginTop: 8 }]}>
           {!map.controlPoints.length && <Button label="Match it to the real map" kind={georef ? 'plain' : 'primary'} style={s.wide} disabled={!!busy} onPress={() => void placeNew()} />}
-          <Button label="By the park’s outline" style={s.wide} disabled={!!busy} onPress={async () => { const at = map.controlPoints[0] ? { at: map.controlPoints[0].geo } : await position(); if (!at) return notify('Where is it?', 'Add a pin first, or wait for GPS.'); if (!(await onParks(at.at, false))) setTrouble({ title: 'No park fits', why: 'None of the parks around has the shape of the green on this sign.' }); }} />
+          <Button label="By the park’s outline" style={s.wide} disabled={!!busy} onPress={async () => { const at = map.controlPoints[0] ? { at: map.controlPoints[0].geo } : await position(); if (!at) return notify('Where is it?', 'Add a pin first, or wait for GPS.'); if (!(await onParks(at.at))) setTrouble({ title: 'No park fits', why: 'None of the parks around has the shape of the green on this sign.' }); }} />
           <Button label={'Find "You are here"'} style={s.wide} disabled={!!busy} onPress={() => findMarker()} />
         </View>
       )}
@@ -1028,9 +1070,6 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
             <Text style={s.chipText}>{map.osm && map.osm.length < 7 && map.roads.pins[0]?.id.startsWith('auto-park') ? 'Placed by the park’s outline' : 'Placed by its roads'}  ✕</Text>
           </Pressable>
         </View>
-      )}
-      {!indoor && map.controlPoints.length > 0 && (
-        <Button label="Straighten by the roads (slow)" style={{ marginTop: 8 }} disabled={!!busy} onPress={() => alignRoads(map.controlPoints, true)} />
       )}
       </>}
     </>
@@ -1079,7 +1118,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
         </MapCanvas>
         {(busy || (job === 'final' && !failedDraw && !drawn)) && (
           <View style={s.busy}>
-            <Text style={s.busyText}>{busy ?? (making?.phase === 'drawing' ? `Turning to its final colours… ${Math.round(making.share * 100)}%` : 'Whitening the paper…')}</Text>
+            {busy ? <BusyText text={busy} of={far} /> : <Text style={s.busyText}>{making?.phase === 'drawing' ? `Turning to its final colours… ${Math.round(making.share * 100)}%` : 'Whitening the paper…'}</Text>}
           </View>
         )}
         {job === 'use' && !check.on && wider.length + over.length > 0 && (

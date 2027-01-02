@@ -1,5 +1,7 @@
 import { haversine } from './geo';
 import { Park, parksQuery, parseParks } from './parks';
+import { connectorsNear } from './pcn';
+import type { World } from './roadslide';
 import type { LatLng } from './types';
 
 /**
@@ -52,6 +54,39 @@ export function roadsQuery(centre: LatLng, radius: number): string {
 
 export async function fetchRoads(centre: LatLng, radius: number): Promise<LatLng[][]> {
   return parseOverpass(await overpass(roadsQuery(centre, radius)));
+}
+
+/** What a sign draws that stays where it is: streets, and the edges of rivers, lakes and the sea. */
+export function worldQuery(centre: LatLng, radius: number): string {
+  const a = `(around:${Math.round(radius)},${centre.lat.toFixed(6)},${centre.lng.toFixed(6)})`;
+  return roadsQuery(centre, radius).replace(';way(', ';(way(').replace(/;out geom;$/, `;way${a}[natural~"^(water|coastline)$"];relation${a}[natural=water];way${a}[waterway~"^(river|canal|stream|drain)$"];);out tags geom;`);
+}
+type Way = { type: string; tags?: Record<string, string>; geometry?: { lat: number; lon: number }[]; members?: { geometry?: { lat: number; lon: number }[] }[] };
+/** Park connectors come from NParks' own lines, which the app carries with it. */
+export function parseWorld(json: unknown, centre: LatLng, radius: number, green: LatLng[][] = []): World {
+  const w: Required<World> = { roads: [], big: [], green, water: [], wide: [], rims: [] };
+  // A reservoir's outline, or the coast, goes on for miles: only what is near is of use.
+  const near = (g: { lat: number; lon: number }[]) => { const out: LatLng[][] = []; let run: LatLng[] = []; for (const p of g) { const q = { lat: p.lat, lng: p.lon }; run.push(q); if (haversine(q, centre) > 1.15 * radius) { if (run.length > 2) out.push(run); run = [q]; } } if (run.length > 1) out.push(run); return out; };
+  for (const e of (json as { elements?: Way[] })?.elements ?? []) {
+    const lines = (e.geometry ? [e.geometry] : (e.members ?? []).map((m) => m.geometry ?? [])).filter((g) => g.length > 1);
+    for (const g of lines) {
+      const l = near(g);
+      if (e.tags?.highway) { w.roads.push(...l); if (/^(motorway|trunk|primary)/.test(e.tags.highway)) w.big.push(...l); continue; }
+      w.water.push(...l);
+      let long = 0; for (let i = 1; i < g.length && long < 900; i++) long += haversine({ lat: g[i - 1].lat, lng: g[i - 1].lon }, { lat: g[i].lat, lng: g[i].lon });
+      if (e.tags?.natural && long >= 900) w.wide.push(...l);
+    }
+  }
+  return w;
+}
+export const fetchWorld = async (centre: LatLng, radius: number): Promise<World> =>
+  parseWorld(await overpass(worldQuery(centre, radius)), centre, radius, inSingapore(centre) ? connectorsNear(centre, radius) : []);
+
+/** For a map of a whole region, such as the overview of the Park Connector Network: expressways, the coast and the large lakes. */
+export const WIDE = 22000;
+export async function fetchRegion(centre: LatLng): Promise<World> {
+  const a = `(around:${WIDE},${centre.lat.toFixed(6)},${centre.lng.toFixed(6)})`;
+  return parseWorld(await overpass(`[out:json][timeout:60];(way${a}[highway~"^(motorway|trunk)$"];way${a}[natural=coastline];relation${a}[natural=water][name];);out tags geom;`), centre, WIDE, inSingapore(centre) ? connectorsNear(centre, WIDE) : []);
 }
 
 /** Parks and reserves around, as outlines. */

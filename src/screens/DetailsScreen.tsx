@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { AppState, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { autoFile, floorTitle, nextFloor, outline, parseFloor, pathTo, sameBuilding } from '../lib/library';
@@ -25,10 +25,16 @@ export function DetailsScreen({ map, onStep, onNext, onExit }: { map: MapDoc; on
   const before = maps.find((m) => m.id !== map.id && m.batch && m.batch === map.batch && m.building);
   const [building, setBuilding] = useState(map.building ?? before?.building ?? '');
   const [newFolder, setNewFolder] = useState<string | null>(null);
+  /** What is being typed. It goes to the map when typing ends: to save everything at each letter would hold the keyboard up. */
+  const [typed, setTyped] = useState<string | null>(null), latest = useRef<string | null>(null);
+  const keepName = () => { const t = latest.current?.trim(); latest.current = null; setTyped(null); if (t) updateMap(map.id, (m) => ({ ...m, name: t })); };
+  const save = useRef(keepName); useEffect(() => { save.current = keepName; });
+  useEffect(() => { const sub = AppState.addEventListener('change', (to) => { if (to !== 'active') save.current(); }); return () => { sub.remove(); save.current(); }; }, []);
   const known = [...new Set(maps.filter((m) => m.id !== map.id && m.building && !family.includes(m)).map((m) => m.building!))].slice(0, 6);
   const name = building.trim();
 
   function commit() {
+    keepName();
     if (!indoor) return;
     for (const m of family) updateMap(m.id, (d) => ({ ...d, building: name || undefined, floor: d.floor ?? (family.length === 1 && name ? nextFloor(maps.filter((x) => x.id !== d.id), name) : undefined) }));
   }
@@ -94,7 +100,7 @@ export function DetailsScreen({ map, onStep, onNext, onExit }: { map: MapDoc; on
           <Chip label="Choose myself" on={byHand} onPress={() => { commit(); edit((m) => ({ ...m, filed: 'user', name: indoor && name ? `${name}${floor ? `: ${floorTitle(floor)}` : ''}` : m.name })); }} />
         </View>
         {(byHand || !indoor) && (
-          <TextInput style={[s.input, { marginTop: 10 }]} value={map.name} onChangeText={(t) => edit((m) => ({ ...m, name: t }))} selectTextOnFocus accessibilityLabel="Name" placeholder="Name" placeholderTextColor={colors.mute} />
+          <TextInput style={[s.input, { marginTop: 10 }]} value={typed ?? map.name} onChangeText={(t) => { latest.current = t; setTyped(t); }} onEndEditing={keepName} selectTextOnFocus accessibilityLabel="Name" placeholder="Name" placeholderTextColor={colors.mute} />
         )}
         {byHand && <View style={{ marginTop: 10 }}>{folderChips}</View>}
         {newFolder !== null && (

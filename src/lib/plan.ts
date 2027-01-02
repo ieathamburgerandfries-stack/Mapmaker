@@ -112,9 +112,13 @@ export function planParts(r: Raster, all = false): Parts {
   return { parts, grid, gw, gh, cell, rest: all };
 }
 
+/** More of it printed than this, and it is a picture, not a list. */
+const DRAWN = 0.34;
+
 /**
  * The same for a map with a border of its own, such as the circle of a park connector's sign: what is inside is the map, and
- * nothing outside is. A legend is still looked for there; warnings, web addresses and the title are left out.
+ * so are the small things right outside ("To Pasir Ris Park", the scale, the north arrow). A legend is still looked for there;
+ * warnings, web addresses and the title are left out.
  */
 export function ringParts(r: Raster, ring: Px[]): Parts {
   const xs = ring.map((p) => p.x), ys = ring.map((p) => p.y), box = { x0: Math.max(0, Math.min(...xs)), y0: Math.max(0, Math.min(...ys)), x1: Math.min(r.w, Math.max(...xs)), y1: Math.min(r.h, Math.max(...ys)) }, mx = (box.x0 + box.x1) / 2, my = (box.y0 + box.y1) / 2;
@@ -125,14 +129,18 @@ export function ringParts(r: Raster, ring: Px[]): Parts {
   const p = planParts(rest, true), { cell, gw, gh } = p, grid = new Int16Array(p.grid.length), parts: Part[] = [{ box, role: 'map' }], id = p.parts.map((q) => { parts.push({ ...q, role: 'out' }); return parts.length - 1; });
   for (let i = 0; i < grid.length; i++) { const x = (i % gw) * cell, y = Math.floor(i / gw) * cell, near = [0, cell].some((u) => [0, cell].some((v) => inRing(ring, { x: x + u, y: y + v }))); grid[i] = near ? 0 : p.grid[i] < 0 ? -1 : id[p.grid[i]]; }
   // The legend: lists of short lines, with their symbols, right under or beside the map. Of several, the nearest; its columns go together.
-  const lists = parts.filter((q, i) => i > 0 && (q.rows ?? 0) >= 3 && q.box.y0 > box.y0 + 0.5 * (box.y1 - box.y0) && areaOf(q.box) < 0.5 * areaOf(box)).sort((a, b) => a.box.y0 - b.box.y0), first = lists[0];
+  // A second map beside it, often cut off by the edge of the photo, has lettering too, but a legend is mostly paper.
+  const printed = (b: Part['box']) => { let on = 0, all = 0; for (let y = Math.floor(b.y0); y < Math.min(r.h, b.y1); y += 2) for (let x = Math.floor(b.x0); x < Math.min(r.w, b.x1); x += 2) { all++; if (darkness(r, (y * r.w + x) * 4) > 50) on++; } return on / Math.max(1, all); };
+  const lists = parts.filter((q, i) => i > 0 && (q.rows ?? 0) >= 3 && printed(q.box) < DRAWN && q.box.y0 > box.y0 + 0.5 * (box.y1 - box.y0) && areaOf(q.box) < 0.5 * areaOf(box)).sort((a, b) => a.box.y0 - b.box.y0), first = lists[0];
   if (first) {
     const f = first.box, tall = f.y1 - f.y0;
     for (const q of parts.slice(1)) {
       const b = q.box, both = Math.min(b.y1, f.y1) - Math.max(b.y0, f.y0), gap = Math.max(b.x0 - f.x1, f.x0 - b.x1), h = b.y1 - b.y0;
-      if (q === first || (both > 0.6 * Math.min(h, tall) && h > 0.5 * tall && h < 2.6 * tall && gap < 0.35 * (box.x1 - box.x0) && areaOf(b) < 0.14 * areaOf(box) && b.x0 > 0.01 * r.w)) q.role = 'legend';
+      if (q === first || (both > 0.6 * Math.min(h, tall) && h > 0.5 * tall && h < 2.6 * tall && gap < 0.35 * (box.x1 - box.x0) && areaOf(b) < 0.14 * areaOf(box) && b.x0 > 0.01 * r.w && printed(b) < DRAWN)) q.role = 'legend';
     }
   }
+  const R_ = (box.x1 - box.x0 + box.y1 - box.y0) / 4;
+  for (const q of parts.slice(1)) { const b = q.box; if (q.role === 'out' && b.x0 > mx - 1.5 * R_ && b.x1 < mx + 1.5 * R_ && b.y0 > my - 1.07 * R_ && b.y1 < my + 1.07 * R_ && b.x1 - b.x0 < 0.6 * R_ && b.y1 - b.y0 < 0.25 * R_) q.role = 'map'; }
   return { parts, grid, gw, gh, cell, rest: false, ring };
 }
 
@@ -210,8 +218,7 @@ export function keptBox(p: Parts, w: number, h: number): { x0: number; y0: numbe
   const k = p.parts.filter((q) => q.role === 'map').map((q) => q.box);
   if (!k.length) return null;
   const x0 = Math.min(...k.map((b) => b.x0)), y0 = Math.min(...k.map((b) => b.y0)), x1 = Math.max(...k.map((b) => b.x1)), y1 = Math.max(...k.map((b) => b.y1));
-  if (p.ring) return { x0: Math.floor(x0), y0: Math.floor(y0), x1: Math.min(w, Math.ceil(x1)), y1: Math.min(h, Math.ceil(y1)) };
-  const m = Math.round(MARGIN * Math.max(x1 - x0, y1 - y0));
+  const m = Math.round((p.ring ? 0.4 : 1) * MARGIN * Math.max(x1 - x0, y1 - y0));
   return { x0: Math.max(0, x0 - m), y0: Math.max(0, y0 - m), x1: Math.min(w, x1 + m), y1: Math.min(h, y1 + m) };
 }
 

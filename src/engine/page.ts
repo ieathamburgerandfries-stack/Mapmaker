@@ -85,7 +85,7 @@ async function photo(p: PhotoRef, most: number): Promise<Reader> {
  * finding the map's place, goes to a helper with a thread of its own. It has no photos and no app to ask:
  * it asks the page. If there is no helper to be had, the page does it all.
  */
-const LIGHT: Op[] = ['roads', 'parks', 'seek', 'marker', 'walls', 'ring', 'together', 'junctions'];
+const LIGHT: Op[] = ['roads', 'parks', 'seek', 'marker', 'walls', 'together', 'junctions'];
 type Plain = { [k: string]: unknown };
 type Ask = { ask: number; what: 'photo' | 'get' | 'buildings'; args: Plain & { p?: PhotoRef; most?: number; box?: Parameters<Reader>[0]; limit?: number; url?: string; at?: LatLng; radius?: number } };
 type ToHelper = { run: number; op: Op; args: unknown } | { ask: number; ok?: unknown; no?: string };

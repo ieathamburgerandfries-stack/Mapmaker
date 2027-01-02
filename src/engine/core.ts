@@ -12,9 +12,9 @@ import { encodePng, pngWriter } from '../lib/png';
 import { Park, ParkFit, placeByParks, surePark, withRoads } from '../lib/parks';
 import { drawIt, drawSheet, drawStraight, finish, inksOf, Look, lookAt, preview, Reader, Settings, Straight } from '../lib/prepare';
 import { buildingOutline, findYouAreHere, lightLines, Raster } from '../lib/raster';
-import { OnStreets, placeByStreets, RoadsAs } from '../lib/roadslide';
+import { OnStreets, placeByStreets, RoadsAs, World } from '../lib/roadslide';
 import { bareBeyond } from '../lib/cutout';
-import { findRing, ringOf, roughShape } from '../lib/ring';
+import { findRing, ringOf } from '../lib/ring';
 import { Placement, placeByShape } from '../lib/slide';
 import { squareByRoads, Squared } from '../lib/square';
 import type { ControlPoint, LatLng, Px } from '../lib/types';
@@ -139,25 +139,20 @@ export function core(host: Host) {
       return { outline, places: await placeByShape(outline, a.image.width, a.image.height, a.at, a.reach, { here: (a.takenHere && a.here) || (mark ? { x: mark.tip.x * scale, y: mark.tip.y * scale } : undefined), pause: host.pause, buildings: host.buildings, load: host.get }) };
     },
     /** Slides a park sign's roads over the real ones. `as`: how it draws them. `ring`: its border, on a picture `width` wide. */
-    async roads(a: { image: PhotoRef; width: number; as: RoadsAs; ring?: Px[]; lines: LatLng[][]; at: LatLng; north?: number }, note: (share: number) => void): Promise<OnStreets | null> {
+    async roads(a: { image: PhotoRef; width: number; as: RoadsAs; ring?: Px[]; lines: World; at: LatLng; /** The photo was taken there, in front of the sign: the same view as photographed, to look for "You are here" on. */ photo?: PhotoRef; north?: number; /** A map of a whole region, tens of kilometres across. */ wide?: boolean }, note: (share: number) => void): Promise<OnStreets | null> {
       const { raster, scale: own } = await small(a.image, 1000), scale = (own * a.width) / a.image.width, e = a.ring ? null : findRing(raster), ring = a.ring?.map((p) => ({ x: p.x / scale, y: p.y / scale })) ?? (e ? ringOf(e) : undefined);
-      return placeByStreets(raster, scale, a.lines, a.at, { as: a.as, ring, north: a.north, range: a.as === 'light' ? [300, 4500] : undefined, pause: host.pause, note });
+      const fine = a.photo ? (await small(a.photo, 1600)).raster : null, mark = fine && findYouAreHere(fine), k = fine ? raster.w / fine.w : 1; // the pointer is thin: needs detail
+      return placeByStreets(raster, scale, a.lines, a.at, { as: a.as, ring, mark: mark ? { x: mark.tip.x * k, y: mark.tip.y * k } : undefined, north: a.north, range: a.wide ? [8000, 60000] : a.as === 'light' ? [300, 4500] : undefined, pause: host.pause, note });
     },
     /** Lays a park sign's green areas on the outlines of the real parks around. */
-    async parks(a: { image: PhotoRef; parks: Park[]; lines: LatLng[][]; at: LatLng }): Promise<{ fits: ParkFit[]; sure: boolean }> {
+    async parks(a: { image: PhotoRef; parks: Park[]; lines: World; at: LatLng }): Promise<{ fits: ParkFit[]; sure: boolean }> {
       const { raster, scale } = await small(a.image, 1000), alone = await placeByParks(raster, scale, a.parks, a.at, host.pause), both = await withRoads(raster, scale, alone, a.lines, a.at, host.pause);
-      return { fits: both.fits, sure: both.sure || (surePark(alone) && both.fits[0].name === alone[0].name && both.fits[0].areas === alone[0].areas) };
+      return { fits: both.fits, sure: both.sure || (surePark(alone) && both.fits[0]?.name === alone[0].name && both.fits[0].areas === alone[0].areas) };
     },
     /** Where the sign's red "You are here" points. */
     async marker(a: { image: PhotoRef }): Promise<Px | null> {
       const { raster, scale } = await small(a.image, 1600), hit = findYouAreHere(raster); // the pointer is thin: needs detail
       return hit && { x: hit.tip.x * scale, y: hit.tip.y * scale };
-    },
-    /** The circle a finished map is drawn in, as a polygon on it; failing that, a rough shape round it. */
-    async ring(a: { image: PhotoRef }): Promise<{ ring: Px[]; round: boolean } | null> {
-      const { raster, scale } = await small(a.image, 1500), e = findRing(raster);
-      const l = e ? ringOf({ ...e, a: e.a * 1.004, b: e.b * 1.004 }, 240) : roughShape(raster);
-      return l && { ring: l.map((q) => ({ x: q.x * scale, y: q.y * scale })), round: !!e };
     },
     /** A finished picture cut down to its border: white beyond it, and no larger. `x`, `y`: where it began on the old one. */
     async trim(a: { image: PhotoRef; plain?: PhotoRef; ring: Px[] }): Promise<{ image: Pic; plain: Pic; x: number; y: number }> {

@@ -6,6 +6,7 @@ import { findBoard, keptBox, legendPieces, Parts, planParts, ringParts, shows, s
 import { encodePng, pngWriter } from './png';
 import { findYouAreHere, isDark, Raster } from './raster';
 import { findRing, ringOf } from './ring';
+import { squareByCircle } from './round';
 import type { Px } from './types';
 import { findUpright, frameOf, moved, straightLines } from './upright';
 import { Fill, fillAreas } from './fill';
@@ -41,7 +42,7 @@ export type Look = {
   /** The straightened photo before and after cleaning, small. */ plain: Raster; clean: Raster;
   parts: Parts;
   dark: boolean;
-  /** How it was straightened: by hand, by its lines, not needing it, or not possible to tell. */ how: 'hand' | 'known' | 'lines' | 'flat' | 'unsure';
+  /** How it was straightened: by hand, by its lines, by its circle, not needing it, or not possible to tell. */ how: 'hand' | 'known' | 'lines' | /** By the circle the map is drawn in. */ 'circle' | 'flat' | 'unsure';
   /** Degrees it was turned by. */ tilt: number;
   /** The published map it was recognised as (see known.ts), and that map's set of colours. */ known?: { name: string; set?: string };
   /** Share of the board hidden under a reflection, 0 to 1. */ shine: number;
@@ -134,6 +135,11 @@ export async function lookAt(read: Reader, s: Settings, pause: () => Promise<voi
         box = { x0: 0, y0: 0, x1: f.w, y1: f.h2 };
       }
     } else if (s.flat || (u && u.square > 0.75 && Math.hypot(u.yaw, u.pitch, u.roll) < 1.5)) how = 'flat';
+    if (!indoor && how === 'unsure' && !s.cover) {
+      const e = findRing(all.raster, 0.55), c = e && squareByCircle({ ...e, cx: e.cx * all.k, cy: e.cy * all.k, a: e.a * all.k, b: e.b * all.k }, W, H_, s.lens, lines), f = c && frameOf(c.h, whole, 1600);
+      if (f) { how = 'circle'; tilt = c.tilt; h = f.h; box = { x0: 0, y0: 0, x1: f.w, y1: f.h2 }; }
+      await pause();
+    }
     if (indoor && how !== 'unsure') {
       const b = findBoard(seen, now.map((l) => ({ a: { x: l.a.x / k, y: l.a.y / k }, b: { x: l.b.x / k, y: l.b.y / k } })), blank ? (p) => !!blank![p] : undefined);
       if (b) { const m = 0.004 * Math.max(b.x1 - b.x0, b.y1 - b.y0); box = { x0: (b.x0 + m) * k, y0: (b.y0 + m) * k, x1: (b.x1 - m) * k, y1: (b.y1 - m) * k }; }
@@ -255,7 +261,6 @@ export async function drawIt(read: Reader, l: Look, pause: () => Promise<void> =
         if ((data[i] & data[i + 1] & data[i + 2]) === 255 || !shows(l.parts, x + bx + area.x0 * g, Y + area.y0 * g, g)) continue;
         out[o] = data[i]; out[o + 1] = data[i + 1]; out[o + 2] = data[i + 2];
       }
-      if (l.parts.ring) { const s: Raster = { w, h: to - from, data: out }; bareBeyond(s, l.parts.ring, g, area.x0 + bx / g, area.y0 + from / g); for (let o = 0; o < out.length; o += 4) if (!out[o + 3]) out[o] = out[o + 1] = out[o + 2] = out[o + 3] = 255; }
       if (whole) (whole.data as Uint8ClampedArray).set(out, (from - by) * w * 4); else png!.add(out, to - from);
     }
     for (const p of key) for (let Y = Math.max(y, p.y - oy); Y < Math.min(y + rows, p.y - oy + p.h); Y++) for (let x = 0; x < p.w; x++) {

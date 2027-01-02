@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -73,7 +73,9 @@ export function StraightenScreen({ map, ahead, onStep, onNext, onExit, onReplace
     });
   };
 
-  const guard = (go: () => void) => () => (measured(map) ? confirm('Straighten it again?', 'Pins, paths and placement belong to the picture as it is now, so they will be cleared. Name and folder stay.', 'Do it again', go) : go());
+  // Asked once, before anything is done again; not a second time when what was done is taken.
+  const told = useRef(false);
+  const guard = (go: () => void) => () => (measured(map) && !told.current ? confirm('Straighten it again?', 'Pins, paths and placement belong to the picture as it is now, so they will be cleared. Name and folder stay.', 'Do it again', () => { told.current = true; go(); }) : go());
   const photo = photoOf(map), old = agreed && !job, view = l && job?.uri ? { uri: job.uri, width: l.w, height: l.h2 } : old ? { uri: imageUri(map), width: map.width, height: map.height } : { uri: fileUri(photo.image), width: photo.width, height: photo.height };
 
   if (open === 'floors' && job?.look && l) return <FloorsScreen {...view} uri={job.clean ?? view.uri} suggest={job.look.parts.parts.filter((p) => p.role !== 'legend').map((p) => p.box)} onCancel={() => setOpen(null)} onDone={saveFloors} />;
@@ -90,9 +92,9 @@ export function StraightenScreen({ map, ahead, onStep, onNext, onExit, onReplace
   const parts = job?.look?.parts.parts ?? [], size = (b: { x0: number; y0: number; x1: number; y1: number }) => (b.x1 - b.x0) * (b.y1 - b.y0);
   const second = indoor && !!l && parts.slice(1).some((p) => p.role === 'out' && size(p.box) > 0.15 * size(parts[0].box) && p.box.x1 - p.box.x0 > 0.5 * (parts[0].box.x1 - parts[0].box.x0) && p.box.y0 > 0.02 * l.h2 && p.box.y1 < 0.98 * l.h2);
   const working = busy ?? (job?.phase === 'straightening' ? 'Straightening…' : null), failed = trouble ?? (job?.phase === 'failed' ? job.error ?? 'Something went wrong.' : null);
-  const how = !l ? '' : l.how === 'known' ? `Recognised as NParks’ map of ${l.known?.name}, and straightened to match it.` : l.how === 'hand' ? 'Straightened by your corners.' : l.how === 'lines' ? `Straightened by itself (it was ${Math.max(1, Math.round(l.tilt))}° off).`
+  const how = !l ? '' : l.how === 'known' ? `Recognised as NParks’ map of ${l.known?.name}, and straightened to match it.` : l.how === 'hand' ? 'Straightened by the corners of the board.' : l.how === 'circle' ? `Straightened by the circle the map is drawn in (it was ${Math.max(1, Math.round(l.tilt))}° off).` : l.how === 'lines' ? `Straightened by itself (it was ${Math.max(1, Math.round(l.tilt))}° off).`
     : l.how === 'flat' ? 'Already straight.' : indoor ? 'It could not tell how the board was held. If it looks slanted, place its corners.'
-    : l.cut ? 'The board was cut out of its surroundings. If the photo was taken from well to one side, place its corners.' : 'Not straightened: the app could not tell where the board ends. Placing its corners makes your position more accurate.';
+    : l.cut ? 'The board was cut out of its surroundings. If it still looks slanted, its roads or its park will straighten it in the next step.' : 'The app could not tell where the board ends. Its roads or its park will straighten it in the next step. If you can see the corners of the board, placing them is surer.';
   const unsure = !!l && l.how === 'unsure' && !l.cut && !indoor;
   const next = () => { void attempt('One moment…', async () => { await agree(map.id); onNext(); }); };
 
@@ -128,8 +130,8 @@ export function StraightenScreen({ map, ahead, onStep, onNext, onExit, onReplace
                 <Text style={[s.hint, { color: colors.warn }]}>{`A reflection covers about ${Math.round(job!.look!.shine * 100)}% of the board. If print is missing there, add one taken from a step to the side: More.`}</Text>
               )}
               {second && <Text style={[s.hint, { color: colors.warn }]}>There seems to be another floor on this sheet.</Text>}
-              {unsure && <Button label="Place the corners" kind="primary" disabled={!!busy} onPress={guard(() => setOpen('corners'))} />}
-              <Button label={unsure ? 'Use it as it is' : 'Continue'} kind={unsure ? undefined : 'primary'} disabled={!!busy} onPress={guard(next)} />
+              {unsure && <Button label="Place the corners of the board" disabled={!!busy} onPress={guard(() => setOpen('corners'))} />}
+              <Button label="Continue" kind="primary" disabled={!!busy} onPress={job?.agreed && agreed ? onNext : guard(next)} />
               {(!unsure || indoor) && (
                 <View style={s.row}>
                   {!unsure && <Button label={l.how === 'hand' ? 'Move the corners' : 'Place the corners'} style={s.half} disabled={!!busy} onPress={guard(() => setOpen('corners'))} />}

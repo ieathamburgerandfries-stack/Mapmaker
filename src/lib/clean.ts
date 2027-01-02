@@ -219,6 +219,25 @@ function measureLight(r: Raster, matte = false, pale = false): { over: Float32Ar
     known[p] = 1;
     over[p] = Math.max(0, level[p] - b);
   }
+  // A pale ink can have the same differences as a dark one (a beach and a brown trail) and then looks like the dark one under a
+  // strong light. But light does not stop at the edge of an area: if what lies right round it, in other inks, has none, this has none either.
+  const seen = new Uint8Array(n);
+  for (let s = 0; s < n; s++) {
+    if (seen[s] || !known[s] || over[s] < 40 || isPaper[s]) continue;
+    const piece = [s], beside: number[] = []; let same = 0; seen[s] = 1;
+    for (let i = 0; i < piece.length; i++) {
+      const p = piece[i], x = p % w;
+      for (const d of [-1, 1, -w, w]) for (let t = 1, q = p + d; t < 9 && q >= 0 && q < n && (d === w || d === -w || Math.abs((q % w) - x) < 9); t++, q += d) {
+        if (!known[q]) continue;
+        const kindred = kin(p, q);
+        if (kindred && over[q] >= 40) { if (!seen[q]) { seen[q] = 1; piece.push(q); } } else if (kindred) same++; else beside.push(over[q]);
+        break;
+      }
+    }
+    if (piece.length < 12 || beside.length < 2 * same + 8) continue;
+    const mid = (l: number[]) => l.sort((a, b) => a - b)[l.length >> 1], out = mid(beside), own = mid(piece.map((p) => over[p]));
+    if (out < 0.35 * own) for (const p of piece) over[p] = Math.min(over[p], out);
+  }
   // What stands on unknown ground (lettering, grey lines) takes the light measured around it.
   const R = Math.max(2, Math.round(Math.max(w, h) / 220));
   const near = blur(over, w, h, R), nk = blur(known, w, h, R), wide = blur(over, w, h, R * 4), wk = blur(known, w, h, R * 4);
@@ -455,6 +474,22 @@ export function cleanPrint(r: Raster, dark = isDark(r), opts: CleanOptions = {})
   return { w: r.w, h: r.h, data: out };
 }
 
+/**
+ * How much brighter one photo is than another, colour by colour, from pairs of the same spot on both. The brighter a spot,
+ * the more it counts: the sea on a sign has next to no red in it, and what little there is differs several times over between
+ * two photos without saying anything about the light. One camera does not change its colours by much from one photo to the next.
+ */
+export function exposure(pairs: [number, number][][]): [number, number, number] {
+  const g = pairs.map((l) => {
+    const v = l.filter(([a, b]) => a > 20 && b > 20).map(([a, b]) => [a / b, Math.min(a, b) ** 2]).sort((p, q) => p[0] - q[0]), half = v.reduce((t, p) => t + p[1], 0) / 2;
+    if (v.length < 30) return 0;
+    let t = 0, i = 0;
+    while (i < v.length - 1 && (t += v[i][1]) < half) i++;
+    return Math.min(3, Math.max(0.33, v[i][0]));
+  }), mid = [...g].sort((p, q) => p - q)[1] || g.find((v) => v > 0) || 1;
+  return g.map((v) => (v ? Math.min(1.25 * mid, Math.max(0.8 * mid, v)) : mid)) as [number, number, number];
+}
+
 /** Grey copy at 1/k size, by averaging. */
 export function greyAt(r: Raster, k: number): { w: number; h: number; v: Float32Array } {
   const w = Math.max(1, Math.floor(r.w / k)), h = Math.max(1, Math.floor(r.h / k)), v = new Float32Array(w * h), s = r.data, f = 1 / (k * k);
@@ -600,14 +635,14 @@ export function weighAngles(a: Raster, others: { raster: Raster; reg: Pick<Regis
     const first = lay(g, fine.w, fine.h, between(half, half, straight)), move = settle(fine.v, first.v, first.has, fine.w, fine.h);
     const to: Shift = (x, y) => { const m = move(x / half, y / half); return straight(x + m.x * half, y + m.y * half); };
     // The exposure is matched on the darker half of the ratio, where neither photo has a reflection.
-    const q: number[][] = [[], [], []];
+    const q: [number, number][][] = [[], [], []];
     for (let y = 3; y < h; y += 11) for (let x = 3; x < w; x += 7) {
       const s = straight(x + 0.5, y + 0.5), X = s.x | 0, Y = s.y | 0;
       if (s.x < 0 || s.y < 0 || X >= b.w || Y >= b.h) continue;
       const i = (Y * b.w + X) * 4, j = (y * w + x) * 4;
-      for (let c = 0; c < 3; c++) if (b.data[i + c] > 20) q[c].push(a.data[j + c] / b.data[i + c]);
+      for (let c = 0; c < 3; c++) q[c].push([a.data[j + c], b.data[i + c]]);
     }
-    const gain = q.map((v) => { v.sort((x, y) => x - y); return v.length ? Math.min(3, Math.max(0.33, v[v.length >> 1])) : 1; });
+    const gain = exposure(q);
     const seen = lay(g, sw, sh, between(k, half, to)), full = blur(seen.has, sw, sh, R), low = blur(seen.v, sw, sh, R), bright = 0.299 * gain[0] + 0.587 * gain[1] + 0.114 * gain[2];
     for (let p = 0; p < low.length; p++) low[p] = full[p] > 0.98 && read(move.trust, ((p % sw) * k) / half, (((p / sw) | 0) * k) / half) > 0.7 ? (low[p] / full[p]) * bright : 1e6; // near this photo's edge it has no say
     layers.push({ to: between(1, 1, to), gain, low, share: new Float32Array(low.length) });

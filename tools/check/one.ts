@@ -9,14 +9,14 @@ import { joinUp, Kind } from '../../src/lib/joinUp';
 import { KNOWN } from '../../src/lib/known.generated';
 import { mapsOf } from '../../src/lib/known';
 import { get } from '../../src/lib/onemap';
-import { fetchParks, fetchRoads } from '../../src/lib/osm';
+import { fetchParks, fetchRegion, fetchWorld } from '../../src/lib/osm';
 import { decodePng, looksLikePng } from '../../src/lib/png';
 import type { Settings } from '../../src/lib/prepare';
 import type { Raster } from '../../src/lib/raster';
-import { anyRoads, RoadsAs, strokesOf } from '../../src/lib/roadslide';
+import { anyRoads, RoadsAs, strokesOf, WELL } from '../../src/lib/roadslide';
 import type { LatLng } from '../../src/lib/types';
 import type { Case, Result } from './cases';
-import { box, turned } from './pictures';
+import { box, plainColours, turned } from './pictures';
 
 /** Makes one map from its photos the way the app does, and says how it went. Run by tools/check.js, each in a process of its own. */
 const open = new Map<string, Raster>();
@@ -25,7 +25,7 @@ function picture(file: string): Raster {
   if (!r) {
     const b = fs.readFileSync(file);
     if (looksLikePng(b)) r = decodePng(b);
-    else { const j = jpeg.decode(b, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 8192, maxResolutionInMP: 200 }); r = turned({ w: j.width, h: j.height, data: j.data }, b); }
+    else { const j = jpeg.decode(b, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 8192, maxResolutionInMP: 200 }); r = plainColours(turned({ w: j.width, h: j.height, data: j.data }, b), b); }
     open.set(file, r);
     if (open.size > 6) open.delete(open.keys().next().value!);
   }
@@ -82,14 +82,20 @@ async function run(c: Case, out: string): Promise<Result> {
       const f = (await make.seek({ image: { uri: png, width: d.map.w, height: d.map.h }, walls: d.outline, here: d.here, takenHere: true, at, reach: 60 })).places[0];
       if (f) { res.place = 'building'; res.match = f.match; res.centre = pxToGeo(f.ref, { x: d.map.w / 2, y: d.map.h / 2 }); } else res.place = 'not placed';
     } else {
-      const lines = await fetchRoads(at, 4500), p = await make.parks({ image: straight, parks: await fetchParks(at, 2500).catch(() => []), lines, at });
-      let ref: GeoRef | null = null, as: RoadsAs = 'dark';
-      if (p.sure) { ref = (p.fits[0].roads ?? p.fits[0]).ref; res.place = 'park'; res.match = p.fits[0].match; }
+      const world = await fetchWorld(at, 4500), lines = world.roads;
+      let ref = null as GeoRef | null, as: RoadsAs = 'dark';
+      const clean: PhotoRef | null = seen.printed ? { uri: await save(seen.image.bytes), width: seen.image.w, height: seen.image.h } : null;
+      const fit = await anyRoads(straight, clean, (image, how) => { as = how; return make.roads({ image, width: straight.width, as: how, lines: world, at, photo: straight }, () => {}); });
+      const by = (f: NonNullable<typeof fit>, how: string) => { ref = f.ref; res.place = how; res.match = f.match; };
+      if (fit && fit.match >= WELL) by(fit, `roads, ${as}`);
       else {
-        const clean: PhotoRef | null = seen.printed ? { uri: await save(seen.image.bytes), width: seen.image.w, height: seen.image.h } : null;
-        const fit = await anyRoads(straight, clean, (image, how) => { as = how; return make.roads({ image, width: straight.width, as: how, lines, at }, () => {}); });
-        if (fit) { ref = fit.ref; res.place = `roads, ${as}`; res.match = fit.match; }
-        else if (p.fits[0]?.match >= 0.72) { ref = (p.fits[0].roads ?? p.fits[0]).ref; res.place = 'park, unsure'; res.match = p.fits[0].match; } else res.place = 'not placed';
+        const p = await make.parks({ image: straight, parks: await fetchParks(at, 2500).catch(() => []), lines: world, at });
+        if (!p.sure && fit) by(fit, `roads, ${as}`);
+        else if (p.sure || p.fits[0]?.match >= 0.72) { ref = (p.fits[0].roads ?? p.fits[0]).ref; res.place = p.sure ? 'park' : 'park, unsure'; res.match = p.fits[0].match; }
+        else {
+          const all = await make.roads({ image: clean ?? straight, width: straight.width, as: clean ? 'grey' : 'dark', lines: await fetchRegion(at), at, photo: straight, wide: true }, () => {});
+          if (all) by(all, 'region'); else res.place = 'not placed';
+        }
       }
       if (ref) {
         res.centre = pxToGeo(ref, { x: straight.width / 2, y: straight.height / 2 });

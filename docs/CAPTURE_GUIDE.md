@@ -42,7 +42,7 @@ right place, and name it. The app does the rest while you do that. One sharp pho
 - the **"You are here"** marker;
 - the **legend**. Stand close enough for its small print; the app shows it under the map.
 
-A park sign with hardly any roads on it is placed by the outline of its parks, so keep all of the green area in the picture.
+Rivers, the coast and park connectors help to place a sign as much as roads do, so keep all of the map in the picture. A sign with hardly any of them is placed by the outline of its parks.
 
 ### What makes a picture hard to use
 
@@ -51,7 +51,7 @@ A park sign with hardly any roads on it is placed by the outline of its parks, s
 | Faded or stained board | Usually fine: pale print is brought back. Avoid direct sun on it, which washes out what is left. |
 | Reflections of trees, sky or buildings in the glass | Stand so that something dark and plain (your own shadow, a wall) is reflected instead. Or take one more of the whole map from the side. |
 | Sun directly on the map | Shade it with your body or wait for cloud. |
-| Photo taken from below or from the side | Fine for floor plans, which are straightened by themselves. For park signs, include all four corners of the board, unless NParks publishes that map: then the app knows it. |
+| Photo taken from below or from the side | Fine for floor plans, which are straightened by themselves. Fine for park signs whose map is in a circle, if the whole circle is in the picture. For others, include all four corners of the board if you can. |
 | Map cut off at the edges | Step back. Cropped maps cannot be calibrated near the cut. |
 | Blur | Hold still for a second after pressing the shutter; brace against a post in low light. |
 | Dirt, moss, stickers | Photograph anyway. A map is placed by the roads that can still be seen; print under dirt is lost. |
@@ -65,9 +65,9 @@ The picture shows the invented sample map; step 3, placing, is not in it.
 | Step | What you do | What the app does meanwhile |
 | --- | --- | --- |
 | **1. Picture** | *+ Add a map*, *Outdoor* or *Indoor*, then *Choose picture(s)*. The **i** beside it opens this guide. If there are several: *All the same sign: combine them*, or *A different map each* | Tells by itself which photo is the whole map, which is from the side and which is a close-up |
-| **2. Straighten** | Look whether it is straight, then *Continue*. If not, *Place the corners*. *More* adds photos you forgot | Straightens, cuts the board out, and starts on the final picture |
+| **2. Straighten** | Look whether it is straight, then *Continue*. If not, *Place the corners*: those of the whole board, not of the map on it. *More* adds photos you forgot | Straightens, cuts the board out, and starts on the final picture |
 | **3. Place it on the world** | Check that the purple lines lie on the printed roads, or round the printed park, then *Use this*. *Another* shows the next best. If you already have a map of the same ground, the app says so: keep both, replace the old one, or drop this one | Lays the roads and parks of the sign on the real ones nearby, or a floor plan on its building. Whitens the paper and restores the colours in the background |
-| **4. Final map** | Usually just *Continue*. *Crop* cuts off what is not map. *Colours and legend* is for corrections | Shows the final picture. A map in a circle is cut to that circle, and its legend kept apart |
+| **4. Final map** | Usually just *Continue*. *Crop* cuts off what is not map. *Colours and legend* is for corrections | Shows the final picture. A map in a circle is cut to a rectangle round it, and its legend kept apart |
 | **5. Name and finish** | Check the name and folder, *Finish* | Files it with others of the same building or network |
 
 Steps 3 and 4 need a connection outdoors. You can leave at any time: an unfinished map stays on the home page and says at which step it is. The step's name at the top

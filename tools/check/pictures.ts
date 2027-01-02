@@ -40,3 +40,11 @@ export function box(r: Raster, b: { x0: number; y0: number; x1: number; y1: numb
   }
   return { raster: { w, h, data }, x: x0, y: y0, k };
 }
+
+/** A phone hands the app its photos in plain sRGB; a file converted from them on a Mac may still be in Apple's wider colours. */
+export function plainColours(r: Raster, file: Uint8Array): Raster {
+  if (!Buffer.from(file.buffer, file.byteOffset, Math.min(file.byteLength, 40000)).toString('latin1').replace(/\0/g, '').includes('Display P3')) return r;
+  const d = r.data, lin = Float32Array.from({ length: 256 }, (_, i) => (i > 10 ? ((i / 255 + 0.055) / 1.055) ** 2.4 : i / 3294.6)), back = Uint8Array.from({ length: 4097 }, (_, i) => { const v = i / 4096; return Math.round(255 * (v > 0.0031308 ? 1.055 * v ** (1 / 2.4) - 0.055 : 12.92 * v)); }), to = (v: number) => back[v <= 0 ? 0 : v >= 1 ? 4096 : Math.round(v * 4096)];
+  for (let i = 0; i < d.length; i += 4) { const a = lin[d[i]], b = lin[d[i + 1]], c = lin[d[i + 2]]; d[i] = to(1.2249 * a - 0.2247 * b); d[i + 1] = to(-0.0420 * a + 1.0419 * b); d[i + 2] = to(-0.0197 * a - 0.0786 * b + 1.0979 * c); }
+  return r;
+}

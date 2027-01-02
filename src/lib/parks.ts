@@ -1,4 +1,4 @@
-import { OnStreets, roadsUnder, strokesOf, SURE_ROADS } from './roadslide';
+import { drawnOn, judge, OnStreets, roadsUnder, World } from './roadslide';
 import { fromLocal, toLocal } from './geo';
 import { GeoRef, geoToPx, withTies } from './georef';
 import { applyH, H, homographyLsq } from './homography';
@@ -302,19 +302,22 @@ export async function placeByParks(r: Raster, scale: number, parks: Park[], at: 
  * The sign's roads have their say on where its green areas might lie: a park that also has the roads under it comes first,
  * and is then placed by them. One small round park looks like the next; one with its streets round it does not.
  */
-export async function withRoads(r: Raster, scale: number, fits: ParkFit[], lines: LatLng[][], at: LatLng, pause: () => Promise<void> = async () => {}): Promise<{ fits: ParkFit[]; sure: boolean }> {
-  const strokes = strokesOf(r), out: { f: ParkFit; v: number }[] = [];
+export async function withRoads(r: Raster, scale: number, fits: ParkFit[], lines: LatLng[][] | World, at: LatLng, pause: () => Promise<void> = async () => {}): Promise<{ fits: ParkFit[]; sure: boolean }> {
+  const strokes = drawnOn(r, 'dark', undefined, Array.isArray(lines) ? undefined : lines), out: { f: ParkFit; v: number }[] = [];
   for (const f of fits) {
+    const look = judge(r, strokes.all, scale, f.ref, lines);
+    // Hardly anything else on the sign lies where it should, and the rivers and main roads that are there are not on it: another shape alike.
+    if (f.areas < 2 && look.length > 2 * f.ref.metersPerPx * scale * Math.max(r.w, r.h) && look.on < 0.4 && look.seen < 0.3) continue;
     // On a map of half a city, streets lie close enough together for anything to fit them.
     const across = f.ref.metersPerPx * scale * Math.max(r.w, r.h), on = across < 4500 ? await roadsUnder(r, strokes, scale, lines, at, f.ref, f.drawn.map((d) => d.map((p) => ({ x: p.x / scale, y: p.y / scale }))), f.rings, pause) : null, v = on?.match ?? 0;
     // The green that fitted best has to stay on its park.
     const lie = (ref: GeoRef) => f.drawn.map((d, i) => overlap(d, f.rings[i].slice(0, -1).map((g) => geoToPx(ref, g)))), was = lie(f.ref), best = was.indexOf(Math.max(...was));
-    const fits = !!on && (v >= SURE_ROADS ? lie(on.ref)[best] > 0.55 : f.areas > 1 && v >= 0.55 && lie(on.ref)[best] > was[best] - 0.12);
+    const fits = !!on && (on.sure ? lie(on.ref)[best] > 0.55 : f.areas > 1 && v >= 0.55 && lie(on.ref)[best] > was[best] - 0.12);
     out.push({ f: fits ? { ...f, roads: on! } : f, v: f.match + 0.3 * (f.areas - 1) + (fits ? v : 0) });
   }
   out.sort((a, b) => b.v - a.v);
   const [a, b] = out;
-  return { fits: out.map((o) => o.f), sure: !!a?.f.roads && a.f.roads.match >= SURE_ROADS && a.f.match > 0.75 && !((b?.f.roads?.match ?? 0) > a.f.roads.match - 0.06) };
+  return { fits: out.map((o) => o.f), sure: !!a?.f.roads?.sure && a.f.match > 0.75 && !((b?.f.roads?.match ?? 0) > a.f.roads.match - 0.06) };
 }
 
 /** Beyond doubt: two areas that both found their park, or one that fits far better than anything else around. */

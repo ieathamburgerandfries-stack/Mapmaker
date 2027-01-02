@@ -8,10 +8,10 @@ import { breathe, savePicture, showPicture } from './imageio';
 import { applyH, H, invertH } from './lib/homography';
 import type { Parts } from './lib/plan';
 import type { Settings } from './lib/prepare';
-import { fetchFootpaths, fetchParks, fetchRoads, inSingapore } from './lib/osm';
+import { fetchFootpaths, fetchParks, fetchRegion, fetchRoads, fetchWorld, inSingapore } from './lib/osm';
 import { connectorsNear } from './lib/pcn';
 import type { ParkFit } from './lib/parks';
-import { anyRoads, OnStreets, RoadsAs } from './lib/roadslide';
+import { anyRoads, OnStreets, RoadsAs, World } from './lib/roadslide';
 import { realNet } from './lib/net';
 import type { Network } from './lib/raster';
 import type { LatLng, MapDoc, Px } from './lib/types';
@@ -32,6 +32,7 @@ export type Job = {
   /** Found on a floor plan on the way, in pixels of the straightened photo. */ walls?: Px[]; here?: Px;
   error?: string;
   /** Agreed to: draw as soon as the look is there. */ go?: boolean;
+  /** This very straightening is what the map's picture was made from. */ agreed?: boolean;
 };
 const jobs = new Map<string, Job>(), turn = new Map<string, number>(), listeners = new Set<() => void>();
 const queue: { id: string; run: () => Promise<void> }[] = [];
@@ -139,9 +140,11 @@ export async function agree(id: string) {
   const j = jobs.get(id), s = j?.straight, m = mapOf(id);
   if (!j || !s || !m) return;
   const got = await run('straighten', workOf(m)), image = await savePicture(got.image.bytes, newId(), 'jpg'), from = { x: 0, y: 0, k: 1, w: s.w };
+  // The next step works on this view. A final picture that is ready already must not take its place before that has begun.
+  hold(id);
   setPicture(id, { image, width: s.w, height: s.h2, plain: image, legend: undefined }, (x) => ({ ...fresh(x), from, due: true }));
   sharpen(id);
-  say(id, { go: true });
+  say(id, { go: true, agreed: true });
   if (jobs.get(id)?.look && !jobs.get(id)?.painting) draw(id);
   // Where it belongs can be looked up right away.
   const now = mapOf(id);
@@ -292,19 +295,19 @@ export function seek(m: MapDoc, at: LatLng, reach: number): Promise<Sought> {
   return done;
 }
 
-let around: { key: string; done: Promise<LatLng[][]> } | null = null;
-/** The roads round a sign, fetched once: both its roads and its park's outline are laid on them. */
-function roadsAround(at: LatLng): Promise<LatLng[][]> {
+let around: { key: string; done: Promise<World> } | null = null;
+/** The roads and the water round a sign, fetched once: both its lines and its park's outline are laid on them. */
+function worldAround(at: LatLng): Promise<World> {
   const key = [at.lat.toFixed(3), at.lng.toFixed(3)].join();
   if (around?.key === key) return around.done;
-  const done = fetchRoads(at, 4500);
+  const done = fetchWorld(at, 4500);
   around = { key, done };
   done.catch(() => { if (around?.key === key) around = null; });
   return done;
 }
 
 /** Those, if they were fetched for about this place. */
-const sameRoads = (at: LatLng) => { if (!around) return null; const [lat, lng] = around.key.split(',').map(Number); return Math.hypot(lat - at.lat, lng - at.lng) < 0.018 ? around.done : null; };
+const sameRoads = (at: LatLng) => { if (!around) return null; const [lat, lng] = around.key.split(',').map(Number); return Math.hypot(lat - at.lat, lng - at.lng) < 0.018 ? around.done.then((w) => w.roads) : null; };
 
 /** The cleaned print of a map, recoloured: its picture if that is finished, else the small copy made on the way. */
 async function cleanOf(m: MapDoc): Promise<PhotoRef | null> {
@@ -314,7 +317,7 @@ async function cleanOf(m: MapDoc): Promise<PhotoRef | null> {
   return j?.clean && j.look && j.printed ? { uri: j.clean, width: j.look.w, height: j.look.h2 } : null;
 }
 
-export type OnRoads = { /** Null: the drawn roads lie nowhere beyond doubt. */ fit: OnStreets | null; lines: LatLng[][] };
+export type OnRoads = { /** Null: the drawn roads lie nowhere beyond doubt. */ fit: OnStreets | null; lines: LatLng[][]; world: World };
 let sign: { key: string; done: Promise<OnRoads>; heard: Set<(share: number) => void> } | null = null;
 
 /** Slides a park sign's roads over the real ones round a position on it. Asked twice for the same, it is worked out once. */
@@ -325,14 +328,21 @@ export function seekRoads(m: MapDoc, at: LatLng, note?: (share: number) => void)
   const heard = new Set<(share: number) => void>(note ? [note] : []);
   const done = (async (): Promise<OnRoads> => {
     // Roads show best before the paper was made white.
-    const lines = await roadsAround(at);
+    const world = await worldAround(at);
     const plain: PhotoRef = { uri: fileUri(m.plain ?? m.image), width: m.width, height: m.height }, north = m.north === undefined ? undefined : m.north + Math.PI / 2;
-    const slide = (image: PhotoRef, as: RoadsAs, i: number) => run('roads', { image, width: m.width, as, lines, at, north, ring: m.ring }, (v) => heard.forEach((h) => h((i + v) / 3)));
-    return { lines, fit: await anyRoads(plain, await cleanOf(m), slide) };
+    const slide = (image: PhotoRef, as: RoadsAs, i: number) => run('roads', { image, width: m.width, as, lines: world, at, photo: m.takenAt ? plain : undefined, north, ring: m.ring }, (v) => heard.forEach((h) => h((i + v) / 3)));
+    return { lines: world.roads, world, fit: await anyRoads(plain, await cleanOf(m), slide) };
   })();
   sign = { key, done, heard };
   done.catch(() => { if (sign?.key === key) sign = null; });
   return done;
+}
+
+/** The same for a map of a whole region: when there is nothing like it close by. */
+export async function seekRegion(m: MapDoc, at: LatLng, note: (share: number) => void): Promise<OnRoads> {
+  const world = await fetchRegion(at), plain: PhotoRef = { uri: fileUri(m.plain ?? m.image), width: m.width, height: m.height }, clean = await cleanOf(m);
+  const fit = await run('roads', { image: clean ?? plain, width: m.width, as: clean ? 'grey' : 'dark', lines: world, at, photo: m.takenAt ? plain : undefined, ring: m.ring, wide: true }, note);
+  return { world, lines: world.roads, fit };
 }
 
 export type InParks = { fits: ParkFit[]; sure: boolean };
@@ -343,7 +353,7 @@ export function seekParks(m: MapDoc, at: LatLng): Promise<InParks> {
   if (parks?.key === key) return parks.done;
   const done = (async () => {
     // The few roads on it help to settle it, but it can do without.
-    const [green, lines] = await Promise.all([fetchParks(at, 2500), roadsAround(at).catch(() => [])]);
+    const [green, lines] = await Promise.all([fetchParks(at, 2500), worldAround(at).catch((): World => ({ roads: [] }))]);
     return run('parks', { image: { uri: fileUri(m.plain ?? m.image), width: m.width, height: m.height }, parks: green, lines, at });
   })();
   parks = { key, done };

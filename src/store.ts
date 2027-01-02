@@ -6,9 +6,10 @@ import { Platform } from 'react-native';
 import { Backup, merge, legendOf } from './lib/backup';
 import { dropTiles } from './tiles';
 import { pxToGeo } from './lib/georef';
-import { refOf } from './lib/levels';
 import { autoFile, Folder, within } from './lib/library';
 import { onParkConnector } from './lib/pcn';
+import { over } from './lib/level';
+import { refOf } from './lib/levels';
 import type { MapDoc } from './lib/types';
 import { pooled, uploadsOf } from './lib/uploads';
 import { toBase64 } from './imageio';
@@ -74,9 +75,16 @@ async function read<T>(key: string): Promise<T[]> {
   }
 }
 
+/** Earlier versions kept the streets of half a city with each map, to show while placing it. All of that was written again at every change. */
+function slim(m: MapDoc): MapDoc {
+  if (!m.osm || m.kind === 'floorplan' || m.osm.reduce((t, l) => t + l.length, 0) < 4000) return m;
+  const ref = refOf(m, [m]);
+  return { ...m, osm: ref ? over(m.osm, ref, m.width, m.height) : undefined };
+}
+
 export async function loadMaps() {
   try {
-    change({ maps: await read<MapDoc>(KEY), folders: await read<Folder>(FOLDER_KEY), loaded: true, trouble: undefined });
+    change({ maps: (await read<MapDoc>(KEY)).map(slim), folders: await read<Folder>(FOLDER_KEY), loaded: true, trouble: undefined });
   } catch (e) {
     change({ loaded: true, trouble: String((e as Error)?.message ?? e) });
   }

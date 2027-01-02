@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 
-import { keepsPhotos } from '../keep';
+import { keepQuiet, keepsPhotos } from '../keep';
 import type { MapDoc } from '../lib/types';
 import { pooled, uploadsOf } from '../lib/uploads';
 import { FINISH, PATHS, PICTURE, PLACE, reached, StepBar, STRAIGHTEN } from '../steps';
@@ -26,8 +26,11 @@ export function MakeScreen(props: { map: MapDoc; step?: number; onMap: (id: stri
   const [done, setDone] = useState(false);
   const [along, setAlong] = useState<string[]>([]);
 
+  useEffect(() => { keepQuiet(!done); return () => keepQuiet(false); }, [done]);
   // The picture stays as it is while the map is being placed; the final one waits.
-  useEffect(() => { hold(step === PLACE ? map.id : null); return () => hold(null); }, [step, map.id]);
+  // (Let go of only on leaving, not between one step and the next: in that moment it would slip in.)
+  useEffect(() => { hold(step === PLACE ? map.id : null); }, [step, map.id]);
+  useEffect(() => () => hold(null), []);
   // The app was closed while the final picture was still being drawn: on with it.
   useEffect(() => { if (map.due && !jobOf(map.id)) draw(map.id); }, [map.due, map.id]);
 

@@ -19,7 +19,7 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Many pictures at once | Choose any number together: one map each, or the floors of one building. |
 | PDF | Any map or folder saves as a PDF on pure white, with its scale bar, north arrow and position. The same PDF opens in Mapmaker again with nothing lost. |
 | Outdoor or indoor | Asked when adding. *Outdoor* slides the drawn roads over the real ones until they fit; *Indoor* finds the walls and fits the plan to its building. |
-| Angled photos | Floor plans are straightened by themselves, from their own right angles. Park signs have none, so for those drag four handles onto the board's corners; a magnifying glass shows the spot under your finger. If the bottom is cut off, the top and two sides are enough. |
+| Angled photos | Floor plans are straightened by themselves, from their own right angles. A sign with its map in a circle is straightened by that circle, others by their roads or their park while being placed. If it still looks slanted, drag four handles onto the corners of the whole board; a magnifying glass shows the spot under your finger. If the bottom is cut off, the top and two sides are enough. |
 | Overview and detail | Maps of the same place find each other. The overview outlines the detailed one: tap inside the outline to route there or open that map. A button in the corner goes back out to the bigger map. Your position and destination come along. A second map of the same ground is noticed when it is placed. |
 | One photo is enough | For the park maps NParks publishes, the sign itself is recognised on the photo: it is then straightened, cut out, coloured and named without a tap. |
 | Glare and reflections | Cleaning goes on by itself while you place the map. It finds the walls and lines first and protects them, then takes reflections out of a single photo: they add light but leave the ink's colour, so the print can be told from them. If a reflection still covers part of the board, the app says so and takes another photo from one step to the side: reflections move and the print does not. |
@@ -33,12 +33,12 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Standard symbols drawn sharp | Doors (a leaf and a quarter circle, single or double) and closely packed treads are measured on the photo and drawn anew in black. A door has to be about 6 pixels wide on the photo. |
 | Park maps in colour | Only what is black or white already is made so. Greens, water, routes, grey roads and pale washes stay as printed. |
 | Live position and facing direction | **Calibrate** ties the picture to the world: by pins, by the map's own north arrow + scale bar + one pin, or automatically against real path data. |
-| Signs place themselves by their roads | From the photo's location or the phone's, the drawn roads are slid, turned and scaled over the real ones, then tilted and bent to fit. No pin needed. It takes a sign with a good many streets on it; if nothing fits beyond doubt, the app says so and asks for a pin. |
+| Signs place themselves | From where the photo was taken, starting at the sign's own "You are here": the drawn roads, park connectors (dark green) and the edges of water are turned and sized over the real ones, then bent to fit. The score asks both ways: is what is drawn really there, and are the main roads, connectors and rivers that are there on the sign? An overview map of a whole region is placed the same way. |
 | Several floors, stations | Box each floor on the sheet and tap a lift they share. Place one floor by two named exits and the others follow. |
 | Signs without roads: by the park's outline | The green areas on the sign are laid on the outlines of the real parks around, and whatever roads it shows settle the rest. If two parks look alike it asks which one, instead of guessing. |
 | Irregular boards | A board that is not a rectangle is cut out of the trees and buildings behind it. |
 | "You are here" | The photo's location (from its EXIF tag, or the phone's position when taken in-app) can be dropped on the marker as a pin in one tap. *Find "You are here"* looks for the red label and its pointer. |
-| Only the map | A map drawn in a circle, such as a park connector's, is cut to that circle; the title, web addresses and park rules go, the legend is kept apart. *Crop* does the same by hand, to a circle or any shape with corners, also on maps made earlier. What counts as "on this map" is what lies inside the border. |
+| Only the map | A map drawn in a circle, such as a park connector's, is cut to a rectangle round it, with the small names just outside; the title, web addresses and park rules go, the legend is kept apart. *Crop* cuts a smaller rectangle by hand, also on maps made earlier. What counts as "on this map" is what lies inside the border. |
 | Signs that are stained, or draw their roads otherwise | Roads are looked for in the cleaned print, in the photo, and as pale roads on a darker ground. |
 | Floor plans | Placed by themselves: the plan's shape is turned, sized and slid over every building around the phone until it fits, and the outer walls are laid on that building's outline: in Singapore the one on OneMap, elsewhere OpenStreetMap's. On the ground floor the walls can then be stretched to meet it. Both have only the outline at the ground, so other floors follow by a lift or stair they share. GPS that lands just outside the plan is pulled back inside it; *I'm here* places you by hand. |
 | Zooming | Two fingers. Squeezing out past the whole map brings the whole map back. |
@@ -159,7 +159,7 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
   computer, from photo to finished 24-megapixel map. If that page does not start, the app's own engine does it, slower and up to 12.5 megapixels. *Clean up*, *More* says how long each step took and where.
   After changing anything under `src/lib` or `src/engine`, `npm run engine` remakes the page (`npm start` and `npm run share` do so themselves, and a test checks it).
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (180 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (189 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
@@ -177,9 +177,11 @@ src/lib/                     pure logic, no React (unit-tested)
   match.ts                   lining up two photos taken from any distance (ORB-style features + RANSAC)
   join.ts                    several photos made into one, at full sharpness
   junctions.ts               placing a map by its road junctions, from a pin
-  roadslide.ts               placing a sign by all its roads, from the GPS position alone
+  roadslide.ts               placing a sign by its roads, connectors and water, from the GPS position alone
   fill.ts                    one solid colour for each printed area
   ring.ts                    the circle a map is drawn in
+  round.ts                   straightening by that circle
+  level.ts                   straightening by where the roads or the park lie
   net.ts                     the real roads and paths under a map, as a network for routes
   parks.ts                   placing a sign by the outline of its green areas, with its roads if it has any
   cutout.ts                  cutting an irregular board out of what is behind it

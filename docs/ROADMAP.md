@@ -5,7 +5,7 @@ Last updated 31 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (180 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (189 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: five numbered steps, any of which can be redone from a dropdown: Picture, Straighten, Place, Final map, Name and finish.
@@ -240,7 +240,35 @@ fetched once and kept in `.check/web`. Placed by hand, and what was cropped by h
 
 Photos are kept from this version on (`shots` in `types.ts`, `uploads.ts`); older maps have their first photo, and what others were joined to.
 
+## Placing by roads, connectors and water
+
+Built 2 Jan 2027, after the Lorong Halus sign was put on the wrong roads with a score of 97%, and the Punggol Waterway sign nowhere. Three changes:
+
+- **More to go by.** Dark green lines may lie on NParks' own connector lines (they come with the app) or on roads; the edges of blue areas lie on the coast, rivers and lakes from OpenStreetMap; orange cycling paths count as roads.
+- **An honest score.** It asks both ways. Of what is drawn, how much has its real line within about 1.4% of the sign's width? And of the main roads, connectors and large waters that are really there, how much is drawn? The score is the root of the two multiplied. On the signs at hand the right places came to 0.56 to 0.92. Wrong ones stayed at 0.54 and below, and a place in between is taken only if nothing else comes near it.
+- **Starting from "You are here".** If the photo says where it was taken, that spot is tried first. At the end each part of the sign is moved onto the nearest real lines.
+
+| Sign | Score | Drawn roads typically off by |
+|---|---|---|
+| Lorong Halus PC | 76% | 4.0 m |
+| Punggol Waterway Park | 73% | 1.8 m |
+| Lower Seletar Reservoir Park | 85% | 5.2 m |
+| Kallang PC | 85% | 4.2 m |
+| Hyde Park, an estate map | 76% | 0.8 m |
+| Coney Island, Bishan | by the park's outline: 88%, 95% | few roads |
+
+"Off by" counts only roads with a real one within 25 m. Farm roads at Lorong Halus are drawn but are not streets on OpenStreetMap: about half of its roads have a real one.
+
+**The overview of the Park Connector Network** on the signs is drawn to scale. Placed whole, over 30 km, its connectors lie typically 62 m from NParks' surveyed lines, three quarters within 111 m, one in ten more than 190 m off. So it is right for finding one's way between signs and too coarse to walk by; the signs are placed on the surveyed lines themselves instead.
+
+**By the circle** (`round.ts`): a circle at a slant is an ellipse. With the lens known only two ways of holding the camera give it, and the straight things round the circle tell which. Six real photos, up to 16 degrees off, came out round and level. Nearer to square-on than about 14 degrees the slant cannot be told from the ellipse, and it is only made round.
+**By the ground** (`level.ts`): a board that could not be told is straightened by its placement, if that is beyond doubt.
+
+Limits: no photo was taken at more than about 16 degrees; a sign whose drawing is itself out of scale is bent to fit, in parts of about an eighth of its width.
+
 ## Only the map: circles and cropping
+
+*Since 2 Jan 2027 the cut is a rectangle round the circle, with the small names just outside it, and* Crop *is a rectangle too.*
 
 Built 31 Dec 2026. A park connector's map is a circle on a rectangular board. `ring.ts` finds it from its thin outline: the square
 lines of its bits meet in the middle. On the ten signs at hand it found all five kinds of circle map and nothing on the others;
@@ -687,7 +715,7 @@ main camera and offers the 0.5x one. On the Ang Mo Kio photo (no lens data) the 
 is not used, came out 9% off round for a main camera and 2% off for 0.5x. A short visible stretch of
 one side is the weak point: place that handle with care.
 
-Circle correction is **set aside**: the lettering outside the circle is worth keeping, and corners do more. Its
+Circle correction was set aside here, and came back on 2 Jan 2027 with the lens taken into account (see *By the circle* above). Its
 code and tests remain in `homography.ts` (`fitRim`, `unsquash`).
 
 ## Test case: floor plans (fire-escape plans, white lines on black)
@@ -820,8 +848,7 @@ Combining photos
 - Combining must be done before pins and paths are added; they are not moved afterwards.
 
 Picture correction
-- Circle correction (set aside, not in the app) removes the squash from tilt, not the "far side looks smaller" effect.
-  Corners correct both but need the sign's frame in shot.
+- Circle correction takes out the "far side looks smaller" effect only from about 14 degrees of slant on. Corners do at any angle, but need the board's frame in shot.
 - Under the strongest reflections pale lines can fade away with them. The untouched picture is kept beside the clean one and used first for
   matching roads. A second photo from another angle fills such places in.
 - Whitening takes a very pale tint for paper.

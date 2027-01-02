@@ -1,4 +1,4 @@
-import { blur, greyAt, Layer, lay, read, realign, settle, Shift, weighAngles } from './clean';
+import { exposure, blur, greyAt, Layer, lay, read, realign, settle, Shift, weighAngles } from './clean';
 import { applyH, H, invertH, warp } from './homography';
 import { alike, Fingerprint, fingerprint, prints, registerAny, registerPart, Shade, shadeOf, sureness } from './match';
 import type { Reader } from './prepare';
@@ -269,13 +269,13 @@ async function stack(front: Raster, small: Raster[], back: H[], fine: number[], 
     const move = settle(so, first.v, both, w, h), to: Shift = (x, y) => { const m = move(x, y); return straight(x + m.x, y + m.y); };
     const now = lay(g, w, h, to), over = now.has.map((v, p) => v * has[p]);
     // One exposure for the whole photo, each colour by itself; then a slow correction for uneven light.
-    const q: number[][] = [[], [], []];
+    const q: [number, number][][] = [[], [], []];
     for (let y = 2; y < h; y += 5) for (let x = 2; x < w; x += 5) {
       const p = y * w + x; if (!over[p]) continue;
       const s = to(x, y), I = (Math.round(s.y) * small[i].w + Math.round(s.x)) * 4;
-      for (let c = 0; c < 3; c++) if (small[i].data[I + c] > 20) q[c].push(colours[p * 4 + c] / small[i].data[I + c]);
+      for (let c = 0; c < 3; c++) q[c].push([colours[p * 4 + c], small[i].data[I + c]]);
     }
-    const gain = q.map((v) => { v.sort((a, b) => a - b); return v.length > 30 ? Math.min(3, Math.max(0.33, v[v.length >> 1])) : 1; }), bright = 0.299 * gain[0] + 0.587 * gain[1] + 0.114 * gain[2];
+    const gain = exposure(q), bright = 0.299 * gain[0] + 0.587 * gain[1] + 0.114 * gain[2];
     const wide = blur(over, w, h, R), a = blur(so.map((v, p) => v * over[p]), w, h, R), b = blur(now.v.map((v, p) => v * over[p]), w, h, R), wt = new Float32Array(n), ratio = new Float32Array(n);
     // Clearly brighter than what is there, over a whole neighbourhood: a reflection in the close-up. Clearly darker: one in what is there.
     const glare = new Float32Array(n);

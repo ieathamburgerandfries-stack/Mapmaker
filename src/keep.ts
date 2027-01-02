@@ -25,9 +25,9 @@ import { current, imageUri, newId, onChange, readBytes, readPicture, restore, se
  */
 const LAST = 'mapmaker.lastBackup.v1';
 
-async function pack(maps: MapDoc[]): Promise<{ backup: Backup; missing: string[] }> {
+async function pack(maps: MapDoc[], withPictures = true): Promise<{ backup: Backup; missing: string[] }> {
   const pictures: Backup['pictures'] = {}, missing: string[] = [];
-  for (const m of maps) {
+  if (withPictures) for (const m of maps) {
     const p = await readPicture(m), k = m.legend && (await readPicture(m.legend));
     if (p) pictures[m.id] = p; else missing.push(m.name);
     if (k) pictures[legendOf(m.id)] = k;
@@ -146,11 +146,17 @@ let kept: Map<string, { name: string; changedAt: number; made?: boolean }> | nul
 /** The photos that are there. Null: not asked yet; 'no': an older version runs there, which takes none. */
 let photos: Set<string> | 'no' | null = null;
 let busy = false, again = false;
+/** Reading and sending whole pictures holds up taps and typing. While a map is being made, that waits. */
+let quiet = false, whenFree = () => {};
+export function keepQuiet(on: boolean) { quiet = on; if (!on) whenFree(); }
+/** The picture of each map as last sent: a new name alone does not send the picture again. */
+const sentPicture = new Map<string, string>();
 
 /** The photos the maps were made from, one at a time, after the maps themselves. Behind everything: nothing says so in the app. */
 async function sendPhotos(there: Set<string>) {
   const sent = new Set<string>();
   for (const u of current().maps.flatMap(uploadsOf)) {
+    if (quiet) { again = true; break; }
     const id = uploadId(u);
     if (!id) continue;
     if (!there.has(id)) {
@@ -166,13 +172,14 @@ async function sendPhotos(there: Set<string>) {
 }
 
 async function toMac() {
+  if (quiet) return;
   if (busy) { again = true; return; }
   busy = true;
   try {
     if (base === null) {
       if (!paired) return say({ at: 'off' });
       there = await findComputer(paired);
-      if (!there) { kept = null; photos = null; return say({ at: 'away' }); }
+      if (!there) { kept = null; photos = null; sentPicture.clear(); return say({ at: 'away' }); }
     }
     if (!kept) {
       const r = await call('maps');
@@ -185,19 +192,21 @@ async function toMac() {
     if (due.length) say({ at: 'saving' });
     let ok = true;
     for (const m of due) {
-      const { backup, missing } = await pack([m]);
+      if (quiet) { ok = false; again = true; break; }
+      const mark = `${m.image} ${m.legend?.image}`, { backup, missing } = await pack([m], sentPicture.get(m.id) !== mark);
       const r = await call(`maps/${m.id}`, { method: 'POST', body: JSON.stringify(backup) });
+      if (r.ok && !missing.length) sentPicture.set(m.id, mark);
       if (r.ok && !missing.length) kept.set(m.id, { name: m.name, changedAt: age(m), made: true }); else ok = false;
     }
     if (photos !== 'no') await sendPhotos(photos);
     const here = new Set(current().maps.map((m) => m.id));
     say({ at: ok ? 'saved' : 'failed', only: [...kept].filter(([id]) => !here.has(id)).map(([id, k]) => ({ id, name: k.name })) });
   } catch {
-    kept = null; photos = null; // the computer went away; ask again next time
+    kept = null; photos = null; sentPicture.clear(); // the computer went away; ask again next time
     say({ at: base === null ? 'away' : mac.at === 'off' ? 'off' : 'failed' });
   } finally {
     busy = false;
-    if (again) { again = false; toMac(); }
+    if (again) { again = false; if (!quiet) void toMac(); }
   }
 }
 
@@ -207,6 +216,7 @@ export function keepOnMac(): () => void {
   let timer: ReturnType<typeof setTimeout>;
   const soon = () => { clearTimeout(timer); if (current().loaded && !current().trouble && (base !== null || paired)) timer = setTimeout(toMac, 2000); };
   const stop = onChange(soon);
+  whenFree = soon;
   soon();
   if (base !== null) return () => { clearTimeout(timer); stop(); };
   AsyncStorage.getItem(PAIRED).then((t) => { if (t && !paired) { paired = JSON.parse(t) as Paired; say({ paired: true, at: 'away' }); soon(); } }).catch(() => {});
@@ -218,13 +228,13 @@ export function keepOnMac(): () => void {
 export async function pairWith(address: string, code: string): Promise<void> {
   const p = await pair(address, code);
   await AsyncStorage.setItem(PAIRED, JSON.stringify(p));
-  paired = p; kept = null; photos = null;
+  paired = p; kept = null; photos = null; sentPicture.clear();
   say({ paired: true, at: 'saving' });
   void toMac();
 }
 export async function unpair(): Promise<void> {
   await AsyncStorage.removeItem(PAIRED);
-  paired = null; there = null; kept = null; photos = null;
+  paired = null; there = null; kept = null; photos = null; sentPicture.clear();
   say({ paired: false, at: 'off', only: [] });
 }
 

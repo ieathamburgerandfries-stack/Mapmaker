@@ -94,11 +94,11 @@ export function CornersScreen(props: {
 
   return (
     <View style={[s.screen, { paddingTop: insets.top + 8 }]}>
-      <Text style={s.title}>Place the corners</Text>
+      <Text style={s.title}>Corners of the board</Text>
       <Text style={s.hint}>
         {openBottom
               ? 'Top handles: the board\'s top corners. Bottom handles: anywhere further down its left and right edges, as low as you can still see them.'
-              : 'Drag the four handles onto the corners of the board. It will be flattened as if photographed square-on.'}
+              : 'Drag the four handles onto the corners of the whole board, not of the map on it. What is cut away is chosen later.'}
       </Text>
 
       <View style={s.stage} onLayout={(e: LayoutChangeEvent) => setBox({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>

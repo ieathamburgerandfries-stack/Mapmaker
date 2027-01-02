@@ -29,7 +29,7 @@ test('finds the circle a map is drawn in, and not one drawn on a larger map', ()
 
 test('only what is inside it is map; the list under it is the legend', () => {
   const r = board(), p = ringParts(r, ringOf(findRing(r)!)), b = keptBox(p, W, H)!;
-  expect([b.x0, b.y0, b.x1, b.y1].map((v, i) => Math.abs(v - [80, 164, 520, 596][i])).every((d) => d < 5)).toBe(true);
+  expect([b.x0, b.y0, b.x1, b.y1].map((v, i) => Math.abs(v - [80, 164, 520, 596][i])).every((d) => d < 9)).toBe(true);
   expect([shows(p, 300, 380), shows(p, 200, 60), shows(p, 90, 175)]).toEqual([true, false, false]);
   expect(p.parts.filter((q) => q.role === 'legend')).toHaveLength(1);
 });

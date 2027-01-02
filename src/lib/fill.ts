@@ -45,6 +45,22 @@ export function fillAreas(photo: Raster, clean: Raster, inks: Inks): Fill {
     for (const [k, v] of votes) if (k !== NONE && inks.list[k].name && inks.list[k].name !== 'black') { named += v; if (v > top) { top = v; best = k; } }
     seen.push({ id, size: end, c: c.map((v) => v / end) });
     won.push(end >= least && top > 0.55 * named && top > 0.4 * all ? best : NONE);
+    if (won[id] === NONE) continue;
+    // Where an edge has a gap, two areas run into one, and the smaller would be painted over. A large piece of it in an ink
+    // of its own, with an edge nearly all round, is an area by itself. A reflection has no edge.
+    for (const [k, v] of votes) {
+      if (k === best || k === NONE || !inks.list[k].name || inks.list[k].name === 'black' || v < Math.max(8 * least, 0.02 * end)) continue;
+      const mine = queue.slice(0, end).filter((p) => inkAt(clean, inks, p) === k), rest = new Set(mine);
+      for (const p0 of mine) {
+        if (!rest.delete(p0)) continue;
+        const piece = [p0]; let walls = 0, open = 0;
+        for (let q = 0; q < piece.length; q++) { const p = piece[q]; for (const o of [p - 1, p + 1, p - w, p + w]) if (wall[o]) walls++; else if (rest.delete(o)) piece.push(o); else if (area[o] === id && inkAt(clean, inks, o) !== k) open++; }
+        if (piece.length < 8 * least || walls < 3 * open) continue;
+        const own = won.length, mid = [0, 0, 0];
+        for (const p of piece) { area[p] = own; for (let i = 0; i < 3; i++) mid[i] += soft[i][p]; }
+        won.push(k); seen.push({ id: own, size: piece.length, c: mid.map((t) => t / piece.length) });
+      }
+    }
   }
   // Whoever could not decide goes with the area that looks most like it on the photo, if one does.
   const sure = seen.filter((a) => a.size >= least && won[a.id] !== NONE), like = (a: Seen, b: Seen) => Math.hypot(0.7 * (a.c[0] - b.c[0]), a.c[1] - b.c[1], a.c[2] - b.c[2]);
