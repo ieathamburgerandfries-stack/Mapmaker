@@ -1,140 +1,183 @@
 /**
- * Singapore's park connectors as short encoded lines (Google's polyline format, simplified to 15 m), so that a sign can be
- * recognised as part of the network without a connection. Made from NParks' "Park Connector Loop" dataset, data.gov.sg,
- * December 2026. Contains information from NParks accessed under the Singapore Open Data Licence.
+ * Made by tools/pcn.ts. Park connectors as short encoded lines (Google's polyline format, simplified to 4 m): name, loop, lines.
+ * NParks' "Park Connector Loop" dataset, data.gov.sg, 2027-01: contains information from NParks accessed under the Singapore Open
+ * Data Licence. Those without a loop, and the long routes: © OpenStreetMap contributors (ODbL).
  */
-export const PCN_LINES =
-  'apzF__uxRJH _z{FkaayRe@~JZ~d@`BfC|EpBd@pA]pA{EtEmAdDNxKhAlH_@~CL|@z@X msaG_q{xRd@X munG}fuyRzAd@SfBlAULj@{At@~@|B}BzCiCpJtAfLm@bInAhBvGzCbErGbA^vAeBpA' +
-  'iE`@yFdAUdDbG`GfClb@q@@~@pHn@`VpSNfApp@bp@ w|`Gce}xRXP ytfGajbxRgRIoB`D g}~F}_hxR@h@eAn@ wv_GejgxRMJ qw_GchgxRe@\\ e|_GidgxRKJ yc`Gw|fxR}@v@ og`GiyfxR' +
-  'KL sb}FmzfyReH{W {bmGqn_yRLe@ wibGcv}xRJM kjbGiu}xRHQ ewfGc{zxReEsH k}fGwd{xRbFuE`EqBpc@qC m_hG{gzxRhHsIjOoIjGwF g{vGsfwxRWD wkvG}hwxRiNdA ovbGsanyRxS' +
-  'aMh[y`@fGrMxBjCjGvRz\\nDxClDhBe@yPok@nDmA yrdGk~jyRl@`AbMiM w|}Fu_ayRFcB o|}FybayRc@S }o|Fwm_yRkAwEqDkF{]s\\u@p@t@nAgCwBvAg@oCgD _w{Fsl}xRcA_JzB] ovaG' +
-  '_frxRrAyB eyaGcbrxRfAeB wtbGsrpxRDQ }vbGelpxRdAmE epkGkfnyR}IAFaBcWqG guhGaslyRdSdDh@qC {~oGwihyRsJcR{Bu@sAl@wBbEiFQaBh@oIxQ i~aGca{xRzI{N shnGmewyRqB' +
-  'vDqAzNkApBB|BaIdY ea{FwspxRwAnA y`{FatpxRKH anlGorbyRHyKzBqHdC@ qzlGmwayRvHkKdAeIb@?[cA y~yGwatxRcCwO ekzFqduxRuAtA u_~Fwj}xRmCzBuCFkAz@^pC q_oG{eexRL' +
-  'q@ {yjGm}exR{B|BeAbG e`kGipexRk@nD uakGejexRiAnI _}{GaowxRtKvCpC|D~JxGnBrE iuuGwcpxRjT|P^pA q~uGukpxRvFrE ehaGsj`yRiBaGuDeFqGmCaKq@By@ uehGo}fxRUG szb' +
-  'Giz|xRkHoCmGo@{N|@ a}cGg~|xRmEdAoClC_K~O _tdGsf|xRxBfC _tdGsf|xR_LlP_Gr@ yvzFad{xRG`D qllG_uhxRDD iwkGeb{xRcAlU oykGakzxRcBzQ {zkGwu{xRnBrHFzF e}kGsuy' +
-  'xR_BjO qclGgv|xR|DzU _glGae}xRfBfM mhlGia~xRd@lX iilG_y~xRZvU ujlGmj_yRh@hO ch{Fw{ixRxC}CtE_N~E_TRmFnAqArDvDmBhEwAbImEhG{AW mewGc}lxRNO gulGq|nyRa@gEd' +
-  'AiG_@eBb@qD _slGarnyRm@tFwCDcBdFNnA_BnH?b@~A`@u@dDkDvA_@~EaCjCaE`M_CPgBxAyFjMuDvD}@~D~BnCcBu@Kq@ itlGkjnyR~A?t@t@qB|H`EjBz@`CbGfAnAvByI`F}FsEU}@uFaA a' +
-  '~lGgomyRpClAQhAqA`BmBj@W`FcBnBa@fDwBlD_BEkAmA knbG_ufxRhJYnTqKDyBgI_Pa@eCVwCjGkLFkC gyeGsafxReAu@ mifGgmfxRa@j@ gofGugfxRID ywfG{ffxRKA kbgGuifxRq@A a' +
-  '|gGybfxRo@@?u@ umeGyxexRlAt@ {yrGqdnxRy@? aorGm`mxRXjM gnrGcrlxRCpGa@V morGyhlxRElA qyxGgkoxRtE_D eoxGcroxRdJS spwGefnxRnGhA iuwGggnxRtC`@ ozwGagnxR\\D' +
-  ' szwGagnxRB? oppGipayRW]\\c@~BX|By@jDtAjBBZnAw@jA moaGkp}xR{CsA itaG_s}xR]O guaGos}xRXi@ mvaG_u}xR?? c_bGeo}xR_@b@ emyGm{jxROG opaGa{{xRv@z@zGsJlCaP {' +
-  'xtGuloxR_CgBaAT }daGyx|xRL[ mzvGyklxRBL {twGc{jxRdDsBi@_D _qwGwckxR?K _qwGcdkxR?mA eewGiimxRoAvC _qwGqfkxR?O _qwGagkxR@cA c}vGganxRaC_@ eyvGualxR?z@ _' +
-  'x_G_toyRhB|LxLda@ yyrGsdnxRzCbRjAxAzAnGRvD cz~Fk_~xRQuC ybnGiffxRbAOfDrBTbB|CWbFhA mgnGmmfxRItB|ClB muyGiyrxRWgC axyG{}rxRz@H s|zGguvxRZN _vzGqkvxRpGx' +
-  'I qpxGemvxRKF wzzGmrvxRlCnE w{zGwtvxR^hA {{yGwquxRjAP egzG{xuxRLP mmzGw`vxRFF w}{GmowxRVJ }bzGmutxRn@eL~BkGjCcD }bzGortxR]y@\\c@ kl}FctgyR{Ar@w@{AYl@ ' +
-  '{ptGsreyRgA_MrA}JjO}FbMa@ uxiGi~pyRx\\x[|@lC`BNpAjC|BhAhIjI~MaMnHQ mydG_akyRfDlC y`dGeojyRmAmZ uz~Fuh~xRD_B o|xGiuqxRaKeJ ovxGcjqxRU}@ gglG_ojxRn@kA o' +
-  '|}FybayRhFa@ e{tGeswxRIX e{tGiiwxRGx@ m{tGogwxR`@\\ kztGqfwxRdGH s}}FmcayRiC_YyAiBqCU}F~@L|@bC]u^|EwByBgBqO ertGgfwxRTB oqtGcfwxRlFx@tHxC ekaG__sxRC_A' +
-  'yIsA _kyFqa~xRaIhLqExJgJz_@ eczFch|xRyOQ s|eGsenyRaAr@jCtDiTlP evzF}t{xRSzO o|{FgorxRBO awzF__{xRN`BhGrC ugwGqdmxRkA|@ ub}FmzfyRd@~EtLn]LxHnCxMvA`CzIp' +
-  'd@vF~p@w@bZf@dC ucyGadoxRzBsA wfxGwymxRZq@ _dlGi{nyRbFMCgAbG[OkMjBmSz@qDxAsBdFmBrSH~RsJnCwC cuyFgvpxRwCmA }d_Gao~xRnDbF }}~For~xRaEhA _d_Gep~xR]b@ m__' +
-  'G}g~xRkH`G}Dl@SgA mp_Gu~}xRwJeBy@uA qe{FyqpxRWF kryGmnrxR}@_G mgnGmmfxR{@}EtA_S wedGqh|wRBh@ uedGkm|wRAxC mgmGqmhxRm@d@ spbG}qfxRhOoAhRaI u~cGylfxRfi@' +
-  'qC oadGqlfxRiXz@ }zdGujfxR?@ w|}Fu_ayR[wB awbGokpxRBU glnGuxdxRu@qGgA[ {mnG_yexRNC spnGebexRwHcA uznGmdexR{Cm@ c{nGc`fxR]eH e|nGijfxRe@}E y|nGcwexRf@}' +
-  'C q{nGa|exR@Q ifbGiz}xRhAp@tG`@ wbcGujoxRLe@ aeyGacoxRj@_@ kfcGk`oxRrBiI g_lGc{jxRn@cA iplGscjxRh@V wtlGkfixRo@mB {vlG{xixRjAyC ef{Fs}txRrAD utyFemtxR' +
-  'xAl@ cpbGuczxRTJ exyG_gsxRTc@ {v}Fml{xRZ_@ o~}Fcv{xRg@N mmfGgahxR}B}B oqfGgehxR{@mI msfGaphxROqCc@]sH`C eraGms}xR~CdB sg~Fi}|xRxChEPpBs@hB ge~Fin|xRvA' +
-  '|K gf~Fwg|xRr@_@ yd~Fqn|xRMF ej~Fe`}xRpAF sg~F}_}xRP`@ ag~F{~|xRzDxFJ`Cm@~B o~}F{i|xRa@^ wzyFaptxRNk@ gzyFmqtxRPD uyyFgqtxRQtA gzyFqntxRpDj@ qc{Fm}txR' +
-  'x@BBc@}@^ sobGmczxR`C_G qkbGmkzxRFK u|hGe|uxRRC a{aG}i}xRuDzC mwtG{y|xRz@uDbSjK|GjBnHZ~OmA~G`@dGbBvGzDzG`@lDhCzL{Sf@yCQcD}AcDyN{N}N}WmCyBx@aBhBpB~@c@t' +
-  'c@nEtEaAzBuBzF@ mnmGufjxRkBeA }ppGistxRcCaBgGm`@ }~tGgooxRoB~JcQrf@oDD{Y{E oghGk~fxRkFY {nhGe_gxReh@`A_HpCsHrI u{rGqdnxRcCxA_E@mA_AuGgAFwAsZqXcAnAgEuC' +
-  'mDvF}AL]g@\\uArE{HmAsA kjrGghvxR]rA _hyFmzpxR}GfCeCA ylrGgecyRwW_K~B}GuMeEqChFcDoBcIcLqEcKm@mIdAcHeEuDYqB _pyGkirxR}@yB }hxGykpxRUc@ grxGmnvxR`@S^t@ w' +
-  '{zGwtvxRh@[ kpdG{yjyRwBrCuF`CuJdOiE`EwDhB}M|Wb@~LnFlSrAnAbIzC~Ea@tB|@dB_DvGYhDsIrAeAPuKrAkG u`hGqfzxRuGhHkDfAuAzBu@zDyDlBu@lDoCpDuB_BwAdBQpBiA\\mAjB }' +
-  'ukGkbyxRs@^l@jC cvkG_}xxRbD_A`KQjAfBjAfJqKtCuDWmAwB@kGi@wB e~kGqbyxR|KRhScD cixGilrxRp@b@ qgxGekrxRjGnF gnzFiwzxRlCpBj@pCkMxI }opGmzsxRgAuGfCsHyAeE wp' +
-  'pG}rtxREK ozzGcuvxRdIeF aexGctvxRoJ|E }pxG}lvxRmT`L i}pGywuxRGm@ acwGspmxRy@pE i_zFu{pxRME _}yFmzpxRiAg@ i|yF_zpxRUM _yvGsbqxRhA|@ e~wGwbrxRpEjD cjvGy' +
-  'fwxR?O gkwGcmyxR~HlI kcwGekqxRLL gawGubyxRVR i`wGycyxRgHgI o_wG}byxRY[ graGep{xRRW opaGa{{xRg@g@Zp@s@n@u@a@Xb@ csaGos{xRpAiBeAeA ksaGey{xRRD yvzFkdzxR' +
-  'qAdB ij{F}uvxRJbB ok{Fy_wxRHfB ek{Fq|vxRZrE _dxGwroxRfA@ }|yGyzjxRMH yvuGaepxRn@h@ ajrGauvxRz@vBD~C s}`Gup}xR]@ }tvGibnxRM~AaA@ mwvGg_nxRuD_A gidG{y~w' +
-  'Rj@mX_ByEuEmG cq{FcpsxRKd@ mhlG_qdxR_H~DeAs@ kwlGmpdxRsBwB qfcGw_oxRDS }arGohgyR}YxMcTbC siqGmchyRoVfY carGeigyRYT guhGaslyRc@aOmByIqDmGySkSd@gCcAQq@t' +
-  'DsJqCkTCmOlEaGv@ qcyFo~sxRlBjA cveGirkxRj@t@sFtL{BxCiCxA gefG{zjxRgGzD yffG{cjxRnApD@dF kmfGepjxRjE|J onfGgqjxR^T unfGqtjxRKF cyeGatkxR~Av@ qdfGi{jxRU' +
-  'L _gfGgdjxRDJ omfGqpjxRBJ omfG_ujxRe@L aofGitjxRP`B _|xGmtqxRO[ ykcGwwayR]g@ ityGmvrxRc@{A osbGwh}xRcFlM u{hG{xzxRi@K _tiGgszxRk@X cwkGed{xRE~@ mykGuk' +
-  'zxRAT s|kGcxyxRQnA s}kGk_|xRvAtH e`lGgeyxR|@?AtA wclGyv|xRDP gglG{g}xRFxA mhlGgb~xR?^ kilGcz~xR@b@ sb~F}sjyRjCtEa@hEhCvFvEzf@h@bA yk}FisgyRoA}Cf@y@ av' +
-  'yGq{jxRq@xAiDaA _klGum_yR]uY illGok`yRYyO _mlGs~`yRi@_IyLqK kozFejuxRfAR afwGs~lxRr@j@ mdwGg}lxREt@vDjE {~vGeulxRVb@ c~vGatlxRtBfG iukGykkxRjAcJ incGa' +
-  'zayR_@G {mcGczayRM@ ylcGmyayRa@U wlcG_yayRAM _cfG}{hyRiBDyAtAyF{Ems@q[oHgBaGM suhGsajyRCah@ suhGsajyRi@l@ }vhGe`jyR__@Y a{wGowjxRO@ sefGyxkxRnKvC kh|F' +
-  'giixRlGeCjDdAtEq@tJgK@uA sfmGu_kyRmK|SwGlEmZhb@a@WeErFiQbPe@{@aGzE qooGejhyR{IyM_DcHsGkU sn{FyouxREZ q_hGwgzxRlHwIjOoIjGwF {nbGah}xRhC{K ugbGky}xRXY _' +
-  'w{Fsl}xRlSoE|OsG`ScMpO_O {fzFqg|xRtBQ _tzFuh|xRc@jD kibGqv}xRHM wsoG}|`yRoApCJ~@zBbAHhAcA`@{Fc@qAqBhAkCi@}DeMiBoA~Al@~BqCs@m@n@Kz@dA`DrAT`Bw@zA|A`CMVq' +
-  'AgAeDzAcD _zcGa_txRsUcI_EqFuFoVNyPjBeGUsH krcGotgyRb@}Ba@m@ a~cGa|iyR_AqBM{IP_BrCKNiB_E~@ uelGyhcyRAo@gAK g}wG}xvxRkFpC _myF{y~xRtItM{E|CZp@uAbB _{wG}' +
-  'yvxRgA^ ofwGcdwxRoSdI _ewGidwxRo@D cuzFic|xRa@jM ymcG_knxR`BwG aibG_w}xRj@kA _|vGmfwxR_HbA mrdGwc`xRwOeSeA{G keeG{`axRu@C k_gG{shxRqE\\yDm@yIwImKgCsIa' +
-  'GyQ}DfA{NkHqA }jcGgg~wR@? {jcGgg~wRp@^ iicGgf~wRzGjB m`cG{b~wRbAV i~bGcb~wR|@T k|bGma~wRj@N _{bG}`~wRTH izbGs`~wRVF qybGk`~wRRD }xbGe`~wRND mxbG_`~wRL' +
-  'B _xbG{_~wRzBd@ ctbGu~}wRfFbA {lbGq|}wRj@F okbGi|}wRTK yjbGu|}wRVG escGui~wRtF~A uidG}w~wRFvDxTfG mobGiczxRP^jCoG qteG}ahxRo@q@ {weGmbhxRR\\ ccfGszgxR' +
-  'QS gffG{{gxRWZ gweGoahxR_Ab@ mglGunjxRDI _xlGasixRHwA g_vGilpxRVT sdxGktvxRMF {qyFwktxRdBxA unyF}htxRLN gnyFmhtxRlCbC yiyFidtxRXR ko_Gu`~xRm@J clmGkwe' +
-  'xRCI ymmGe}exR[i@ {yyFuxpxRmAi@ ep`Gau}xRo@eA ujlGmj_yRTmA_@Y }klGkh`yRKcB cmlGi|`yRBiA c|lGeuayRNgA`@? {ivGwhwxR{@E cjvGigwxRFm@ uvvGu`qxRnVlS gr`Gyw' +
-  'jxR@iB uqbGwpfxReBB o_dG}lfxRg@B ujeGkyfxRKI woeGwogxRJi@ aveGochxRk@I gybGgepxRBK }{bG_~oxRH[ g`cG}qoxRhCaK _acGwooxRVeA ibcG{koxRh@{B c|fGm}gxRLpD _' +
-  '}fGswgxRqA@ y~fGeqhxRrAbR {_gGqwgxRaA@ qbgGmwgxRuDpB_Hl@oBbGiAv@gFk@_BVeDxE qfhGcbgxR]vB knlGcpbyR_@@?kAh@A er`Gc{jxRz@Q ms`GqwjxRbC_@]rA cpbGkrfxRq@r' +
-  '@ {tbGspfxRZe@ iocGizayRGG k|{FworxR~CqSlGuH _~_Gqd~xRoAp@ ssnGgagyR_]yW{GmI w`pGydhyRjAm@_@tA w`pGydhyRiN~R suwGo{qxRfQhO cxwGo}qxRv@b@ {ppGcstxR?? s' +
-  'byGuwrxRx@\\AdA q`xGqpoxRe@cA szwGagnxRDmA ujjG}mfxRwAxA k`tGo_wxRx@Ng@pAZL inrGqevxRl@[ }g}F{wixRsE}BvFXnFqDfLiAiBr@Hj@ mriGgrkxRkHM y{iGurkxRk@? aza' +
-  'G}j}xRtCoC|D] muyGiyrxRaAQQ_C _~_Gqd~xRwG{KoEm@ izuG_mxxRy@yF_HqG_C}@}DE gm`G{r~xRuAW }o`Gss~xRaBqBUqE_AF }vbGyazxRgB_@EfAcANn@~E gesGyvqxRBZ {lrGmfvx' +
-  'RfAz@GhA cesG}uqxRG`B kesG{rqxRmAtF}AfA _g|FymqxRvGcOz@yO eawGgbnxRwBUBxA ia|FgfqxRaB_DuAt@ y`|FoeqxROW y`|FccqxR?kA qh{Fq~txRAJ }i{FyrvxRHzBaC`NbAhO ' +
-  'qk{FqouxRaBG ia|FobqxRNS ou}F_m{xRlD|H _v}Fmm{xRNL gc~Fyl|xRq@w@ qf{FgqpxRy@x@oSkJsCoDDeA kllGythxRl@`BkGdCiArD iplGq|hxRz@|B _iyFuctxRlDdD iwnGwiuyRz' +
-  '@xA iwnGwiuyRz@xA iwnGwiuyRz@xA im{FgosxRyB[ oq{F}nsxRfCb@ }n{F_nsxR@G u{fG{wgxRi@F e|fGa~gxR@R i_gGyshxRNrA q_gGqwgxRI? }agGowgxRS@ ofhGkbgxRAF mkaGc' +
-  '}rxRBY {kaGuyrxRBY wlaG{trxRDU _naGarrxRFQ ipaGunrxRJO {saGyirxRHM }vaGierxRLU uyaGmarxRNU }zdGsjfxRE? ayyGcpuxRMa@ ivyGgsuxReB`A _hyG{~uxRwF|CqEtE k}' +
-  'yGozjxRWPgDwEoEmKkB}O{BeA}FsJ_I_PHkAdAN~CbJxBbAfFlG sscGki~wR?? sscGki~wRs@h@wDuB_A`A{@? {~cGui~wR}@aBgH_BuAqAWqAcF?fAxEjCtCdDF|BvAt@K {~cGkc~wRc@kA m' +
-  '_dGei~wRPO m_dGei~wR_BIWvA ecdGwf~wRfB\\NkB __{FgexxR~BdBPnD erzFgcqxRk@j@ sixG}lpxR}CaJ eppGcpayRqAA k}aGyk}xR{D~C ye`GitryRfAbP]~Dl@xIxCdOAtDvDfNYn@' +
-  'kHhBv@vC ye`GitryRfAbP]~Dl@xIxCdOAtDvDfNYn@kHhBv@vC ye`GitryRfAbP]~Dl@xIxCdOAtDvDfNYn@kHhBv@vC kgmGkbjxRCC _nmGmfjxRMG yqmG{hjxROI emzGo`vxR~DrF wfzGi' +
-  'xuxRlBdBlFjB ye`GitryRE{LaAiB_DoB|E_G@qDoA}I~A}Ba@cCiFaBpHuXv[qaAdAoRaBaLgSa^uI}^}BcEqCeCoFyB__Fw|A_INmInE}BnDcIhW azhGoo|yRoQ}EiLp^mEfIpBhBK`CwF~QwCj' +
-  'GaBnAkBMy@bCb@hD|DbF`AfGSvFyBzHiCfGaC~@k@|DmLC wmcGsrmyRxU{M sl~Fq~ayRlD]lBzAvCxZdCjF }m~FuajyRa@BcEmOaDoBqFJ{Q`DAg@_DT{v@xHlCh]ue@bD ufnGuikxRIw@nBW`' +
-  'XyApJsArGFhBcAxK}@lJ{BbHh@lAgA?kAbA_@lGw@jAR~N}CvNJr@h@jLeC _dlGi{nyR`@Aa@@ _flGg{nyR~@A _flGg{nyR~@A illGw~nyRhEnB eolGo_oyRzAV eolGo_oyRzAV eolGo_oy' +
-  'RBwBiBcEE_GuAyCq@}KaCyM _slGarnyRuCy@B{CtB_DxAaAz@H }pwGeikxR?Y }pwG_jkxR?cA }pwGclkxRXA {dwGajmxRIV cpwGelkxRl@iCtDo@ _iwG_rkxRNK ohwGkrkxRbC_C kdwGk' +
-  'vkxR^[ kcwGgwkxRNaDyCuD ugwG_blxRMM chwGmblxRe@_A iiwGmdlxRCM mkwGowlxRl@k@ ajwGsbmxR~B~B mzzFq|wxR[zA m`aGau|xRoCwB odaGuy|xRjD`C m`aGau|xRaAtH c_aGs' +
-  'u|xRJwD`CkF uz`Gwb}xRoAw@ uqzFycqxROP {f{Fs}txRT? _jrGchvxRbAaA}AiFR}BoBeEiAQm@iAo@iEm@T qnxG_xpxRYcA evyGq}rxRhKz@xAvB s~kGgedxR_B}B u}kGwcdxR]o@ iwk' +
-  'Gs|cxRs@? _wkGw|cxRIB epzFw~txROqA }vcGcz|xRzBv@I~B k|cGeb}xRFxBdDfC uu`Go}~xReAqB }vbGyazxRdBC euhGavzxRoEyA _}hGgyzxReJDyJxD kuiGmrzxRqT`J {jiGkvxxR' +
-  'eArAkC|M ssiG}~wxRqAdKgFpNcBrIk@lFZtBs@dC^pFc@t@ _oiG{xxxRDcA|BF y}iGiayxRVN yljGugyxR~@A }|jGagyxRd@Q cmiGozxxREdAlA|@ mqiGydxxReAzD a|hGi|uxRfJyB wb' +
-  'jG{|uxRxZfAfIq@ ikzG}jlxR}AiI ad}FsbixRKi@ cd}FubixRIg@ md}F}cixR_DiP uf}FgbixRl@B sk}Fw_ixRzCoA ew}FozhxRjJeD m|}FowhxRxCyA cp~FwghxRbJwF o}~F}_hxRzA' +
-  'CxGeE wv_GejgxRlUkP\\aAa@sA qw_GchgxRJu@ e|_GidgxRlB{A yc`Gw|fxRfFeF og`GiyfxRv@u@ km`GmifxRfAeG ex|F{hixRaLvE mp`GwujxRwXvUaGzXNpElCpFx@rF_AnDmFxIQ`D' +
-  'zJbTdBxA i}aGmz}wRwI{@ e}aGkz}wRCA kzaG{y}wRyAO suaGay}wRwCY csaGsx}wRoAM inaGww}wRyC[ ymaGuw}wROA ajaG_w}wRwBU igaGuv}wRwAI egaGuv}wRC? egaGuv}wR?? i' +
-  'f{FqqpxRGH ewxGalqxRFg@aDcF }iiGodjxRlAT qziG{}ixRtBoA s{iGspjxRrDhH[|E i{aGuw}xRJB up}F}`{xR{AmF{AsB {v}Fml{xR_DyC mv}F_l{xR\\_@ avfG}whxRxMe@ i_gGys' +
-  'hxRxG}B _ilGyqcyRvC`@TlC~FRpEu@pCiCoAEt@kBaBoDmFk@wDkDeCQwBbBo@w@ koxGczpxRaBqHaCmE q`{F_txxRL|GvA|A q`{FuwxxR?tB kyzFeazxRkBnD w|zFu{yxRxA|A@i@c@hC e' +
-  '_xGucrxR^\\ }rkGawkxRp@u@ _olG{bjxRpFyJ y_yGufoxRfEqC wlqGwzexR?gPlAcLbAyDxAoAnGcAlInArNb@f]mC _|nGutexRYmA a|nGiifxRC_@ k}nGgqfxRCM u}nG{mexRBO mnlGs' +
-  'xhxRz@rB sulG}ghxRfD~B qdoGkdgxRn`@wCpViLzToP {rxGgpoxRhAi@ qpxGqqoxRj@Q {`yGqtrxRhJl@xDbArEtC welGkqjxRZm@ qlaGqurxRTcC wmaGsrrxR^gA sh{Fe~txR}AnZ }v' +
-  'uGwlxxR`AE {fbGez}xRDA opvGy}xxRn@R qocGqzayRMK msrGsrdyR`@aAmAaBtA_@fAkB a{cGeemxRPq@ encGyinxRJe@ caaGew|xRZ{D|ByE e}`God}xRLS miwG{dlxRk@sDeCwEz@iC' +
-  ' }_xGadnxRzAk@ mbxGganxRr@}@ mpxGiomxRkHfK i~aGca{xRPL cmxGyomxR`@G alxGapmxRbA_C cmxGyomxR]j@o@a@ cmxGyomxRo@c@]l@ qoxGoomxR[D {ebGwszxRzEsK m~aG}_{x' +
-  'RTW _wuG}zmxRqO}B qgvG{~mxRsEu@ envGq`nxRwEw@ mydGqakyRn@q@bDvC i~~Fu|lyRE_I}@wDL{E{EqO ot~F{blyRwHuX el~F}lkyReGwT sb~F}sjyRiHmW {hgGu_`yRb@u@w@a]oLw' +
-  'YCqO y~cGmc~wRKdA gcdGcv{wRTZ kedG{d|wRQtA aidGas|wRzBO oidGgw}wRsAN eudGcp|wRHf@ ixdGqb}wR?h@ cemGuq_yRmHgEaGcKgIaAyEoCoEmAeR[_JmR_QgG ujlGmj_yRqV}@ ' +
-  'ebmGqn_yRU? k~oGsiayReAcA}NqC gcdGsjkyRtCkDhAaG evbG}anyRmAs@gZpQoEj`@e@T^DcBtN}AjAbAnAw@zFqQ|R {}gGknfxRh@a@ schGcnfxRJ? kfhGw}fxRc@S ekhGymfxRL? ah}' +
-  'FcvixRMc@ }idGemjyRbH_A wuxFewsxRfAL yn{F}nuxRjBP {sdGyb`xRl@S {sdGsb`xRyOmSoAgI _w{Fsl}xRaP`BwFo@oAoAB{BrAi@G_NmBmKeA\\?lAm@R?eDbDiA[oDi@Y|B{H@iJ {~o' +
-  'GwihyR{@|C qlwGavlxRb@m@ aoxGyxjxRmEL ouxGkxjxRm@@ }vxGixjxRe@a@ eplGu|hxRgVbN kpzGkonxRfa@eK cnyGq{nxRDoAhAk@ skyGm_oxRpEsB uoyGyhrxRIQ {jrGgbvxR_AdG' +
-  'wCbIsIfN {tuG}lxxRxNhD mpzGm|vxRpEdAf_@{RhT|_@`Ag@ w}{GmowxRuB_BeC]kDtAmGYCcEmAR as|GiqwxRXbApLpG~@i@nBsG sabGismxRmFnOHnAjBxA mbbGk}mxRVnF mbbGk}mxRq' +
-  'ByBb@qB {dbGwdnxRlAjF yjbGcrnxR|DjL uabG{umxR@pA }_kGkqexRG`@ qakGyjexRCR glkGakdxRIL c_oGmgexRl@mE uebGuaayRk@C {upG_payRsGi@{EcDoKoTyRuR o{}Fo|}xRcF' +
-  'eB}FmGoDSeGjB sa{Fm~txR`BR q~zFy}txRFB i~zFu}txRPB w}zFq}txRHB cpcGa{ayRy@oGmCwHeFaK_IeIm@?sDhEwCdIgFbGiFzA}]fEmIzC}Lc@{\\uK axrGipdyR_@xAh@rA~BGjDoA ' +
-  'u_~Fwj}xR[eBf@}B]i@kGmC}DsEcE_AmDZ a_oGa{fxRmAeE umpGeaayRKsBrAqE[eE uq`Ggw}xRaA`@ ufbGgz}xRJA skzFahuxRCp@ oz~Fuk~xRw@aE u|~F_s~xRg@N g|~Fwq~xRMg@ uo' +
-  'fG{lmyRyRrO {{dGedkyRh@P cxaGyv}xRND }zaGqw}xRxAV agyG}wrxRTH kfyGswrxRvBA {`yGqtrxRRR ydqGosfyRiDdFwInHoAdDk@fGmA|B}AZgG_@}Bp@mE`GwD`J{@bIj@bClADnEqB' +
-  'fDIbF`AbBfBIfBqE|IaBvGS`L _ppG{pgyRsXqQ ozoGodhyRm@m@mBjA ogrG_icyR?pEx@xA {nlGwwdyR@e@tC] cjlG{ydyRvFSjHbAvBk@zDrAnTdPz[zJtSlTlFf@l@l@ ynlGwwdyRiCj@i' +
-  'Co@eKSwHiEiDaGsAcKe@_GpByPgAyDmGaE_UqG sslGsldxRwByB {ykGa~cxRq@gA mdkG_~dxRyF|Q qlkGsjdxRmIzL _dkGu_exRMt@ e{nGi_fxR@Y mmjGckfxRqItJ _xjGm_fxR{@~@ qp' +
-  'zFkauxRCqA|@cA]a@ gnzFoauxRy@nA ajbG{u}xR{Du@ gx~Fke~xRiAa@ uz~Fad~xRBkA kozF}iuxRIxA eszFc{txR?P epzFw~txR_BrB q}nGknexRp@iE qpvGq_yxRqIEkCeB wjbGkes' +
-  'xRjGP kbbGydsxRT? }mnGsvexR@kA epnGcbexRMA kznGidexRIC {}lGw~ixR]M w}kGg}jxRhFuK }qyGemrxRMg@ am}FazgyRcCeK }r}FeuhyRv@|M ugwGc{lxRJO mweGychxRMj@ ucf' +
-  'Gg{gxRc@Vm@k@ alfGy_hxR[Y qsfGqohxR?M cpbGkrfxRv@sA ioaG{qhxRsDyJW{EhF_UjD_HpT_S }zdGujfxRsDaBPiB ozbGcetxRy@ZeCfHbAlDD`D|C~B gybGolsxRNH wxbGelsxRxI`' +
-  'E {i|FcfixRiA`@sCWiInCvDfKxCGxEyDtAaEsAwBh@iC _jwG{xlxRhAgA s~yG{_txRE{@ uqbGa`zxRFm@ mqbGoazxRh@eA qhbGqnzxRjAoC efbGaszxRHU afbGmszxR]U gjbGikzxRf@m' +
-  'A ojbGyjzxRFO ws`Gev}xRFX _|yGutsxRZk@o@wG_Aa@ q{yGyssxRM[ {~cGkc~wRn@P\\m@QmD kjbG_kzxRa@S {_bGca{xRl@d@ q}pGgyuxRGk@ m{kGi`dxRgAmB _|nGutexR`M}@ uab' +
-  'GydsxRpJd@ e}iGurkxRwLj@_@`Cd@`JtM~O ktiGaflxRfArKKnC {viGk`jxRvEsBdEO }bwGwjqxRb@Z oriG}tkxR@tA a|iGeqjxRLP ozcGwfmxRtDcO }~sG_|vxRpEhBjCAtd@dR wjsG}' +
-  'hqxR}DbJZ~GpIrg@nIh\\d@vH y}pGszuxReJWk`@{K q_aGsp}xRsLJ evbGianyReMcR_Au@aAj@eGaI}Fq@mHA[f@uKdAgFxAyNjJ^d@eFzDU[iGrEyCeD_Ap@ krcG}sgyRc@V\\tAbG_AhCjA' +
-  'PlA`A`@jHfUxB~CJhB`D|FGlD|@l@j@gA|@~Bk@_BrAm@t@`Bm@eBjTQpDcGtN}Bc@uCvAAj@dDrw@aUtAmAzF{AGa@zQeGhP{B`@|B a}wGmenxRdAq@ mexGa|mxR~AeD ubwGmsmxRKxA yp_Gi' +
-  '`~xRJr@ aovGo_yxRo@A _{zFwuyxRQnBxC|J_DpDgDLy@l@fAdF wsbG}azxR?v@`AB }xkGs|cxR]m@ m_iG}acyRFF {~hGcacyRIQ u~hGy`cyREI q|gGmofxRk@mEwFsF gchGcnfxRjDG w' +
-  'jhGymfxRbFI _shGw}exRvA}BGmHhDuA edmGu}dxRy@iA]iD {cmGi}dxRIK i{lGotdxRqGyG _{lGetdxRII ydwGc`nxRf@xC ompGoalxRkG?kG_BsA`@cDuBuEr@iDi@eGHmFxAm@c@qKq@ ' +
-  'q~`Gsp}xR_@? us|GelrxRv[kLhKuBdQiAJy@~^nB kjeGkyfxRlHnF {jeG{yfxR_GaHdBgK ateGmahxRjAr@~AnDKhH qbfGyzgxR`I_E cgmGigexRi@cC }fmGieexRE_A _o_GcxnyRbGfS ' +
-  'umeGyxexRqJyG m{eGicfxR_M}H ojfG{kfxRwCdC qofGogfxRgGR exfG}ffxReIwA }cgGwifxRmCXqJrDcGN q}gGmdfxRI}H umyGu{jxRwBr@sCo@ otlGu}ixRcD}@gCZ u_mGu}ixRuFuC' +
-  ' ogmGobjxRoE}B irmGeijxRmJ}E __nG{pjxR}EkC yfnGwujxR_HSp@sNz@{AtDY {wlGkoixRCuB unmGo~exR?? wlrGebkxReBoHiAsN\\qT_AySaCeIwC}R w|{GqdyxRhk@bgA {tuG}lxx' +
-  'RtAkGvHyHhAaCz@O`D`EtAtIt@FNp@iA`@SeA}ASg@kA{D`C}BPMtA}A[RtB kmnGcyexRzD{@ y~lGe_jxR[n@ w}mGcpjxRg@W }enGgujxR[O s{bG{~oxRjAkE {rwF_|pxRkFl@ {zwFmzpxR' +
-  'uF@ ecxFmzpxRmKoC epxFc_qxRoH{@}LjE gzwFqzpxRSB qbxFkzpxRSA soxF}~pxRQE so~F}anxRgP|T}EnPwCfQqGjHwWbb@ yrcGkzgyRw@cT_B}C]eFaB_ECkHoAiCr@{Go@{B ircG{yg' +
-  'yROO egbGc`ayRsLYkE{@wBsBoCsGkAaIaBV ynlGwwdyRjEzh@f@`@YbA o_oGiwfxR`@G wwlGqnixRCY sinGmsgxRJhJ m~nGqwfxRQoA __oGazfxRA_@ avyGq}rxRcAmH kvwGk|qxRVZ {' +
-  'qeG}ibxRw`@C }qrGqawxRzBtD u`lGkyuxReDLqBz@}B|FZ`DlCpC\\|AkEzFLzFyC`C_@rAtA~MSz@sB@{PwH{ISeFbBi@x@hApGiBlBgDa@eCyDmAc@{EdAwF_A cxxGkyjxRsA{@mQE }ixGat' +
-  'mxRdBuD qywG{fnxRfCK izvGkklxRb@tH eyvGy_lxR@nI ql_GunlxRvAsJ|FwR mk{FknuxR`BrHEdE sk{FibtxRu@`R qk{FubtxRAJ o`nGk|exRQB ogiGycjxRtAk@j@oDsA@qAkAT_Bo@' +
-  'gBZ]yBeFq@mF~@iDeBaFdBqJpCuBbC]Z}A]qI eciGwllxRkC|A{JrB i`~Fy_|xRz@vHlGrG gc~Fyl|xRQfA~AlG q`~Fab|xRHR q_~F{h|xRuB}B {`~Fkl|xRjAnA }c~Fwo|xR`BjB {c~Fc' +
-  'p|xRAJ gb~F_o|xRj@rA g`~Fma|xRQJ ob~Fka|xRt@W cr}F}d{xRd@O y`~Fcb|xRF@ y`~Faa|xRNf@ yyxGacmxRcA~B qcwGi{mxRRdB }bwGcxmxRB\\ k|{FkmrxRf@i@k@Q k|{FwnrxR' +
-  '@C ao{FsmsxRx@E ybwGewmxRBvB o``G_c~xRNpBeOjI yh|FukqxRx@cA ag|FqiqxRw@cA gz~Fmf~xRMgA k_pGqchyRgLpQcJ`IuBvIgDpGcPhPeD|LgBzC{NfBsBdBsDfHqApGRlCnN]`GvA' +
-  'nCrBkIfNmB|GMdK ogrG_icyRHzBg@`@g@a@P{B ylrGgecyR~AFT_C appGypgyRsG`FyCxJwEvH edqGgtfyRSX edqGgtfyR}[}S ydqGmsfyRc\\aT osxFwvsxRlD|A }{xGa_mxRaAbE {hm' +
-  'GklhxRsGxGoG`E gdfGcwixRcBzEbDjFd@`E{BxGiAZ u~`Gsp}xRAgB swaGsv}xR^J okcGswayRIC ckcGowayRKC wjcGwwayRKF cvaG{u}xR|BlA svaGgv}xRNJ sicGexayRc@L {hcGkx' +
-  'ayRWD {_hGorlyRPwJdR?lDx@ ufgGm|lyR?A cd}FubixRiDqQ cp~FwghxRbJwF o}~F}_hxRzACxGeE wv_GejgxRlUkP\\aAa@sA qw_GchgxRJu@ e|_GidgxRlB{A yc`Gw|fxRfFeF og`G' +
-  'iyfxRv@u@ km`GmifxRdAwF qtbGespxRpCuKhUq`@ g_aG{zfxRnAa@nP|I iaaG}|fxRfAl@ iaaG}|fxRs@l@EcA ccaGs}fxRx@T mfaGabgxRy@tC ghaGk}fxRMxB|AXrA{C }iaGgvfxRl@' +
-  'eEaADYq@n@e@r@r@ _maGo~fxRxCG ui`GivfxRx@qA ek`GeqfxRn@cD gk`GeqfxRp@cD _jaGavfxRgDrU u`cGovdxRoHnM skcGefdxReF`F escGw~cxRuCfC qxcG{ycxRcI~EqFzA}FBaI' +
-  'kB gbmGkl_yR@eA mbmGwo_yRuA}@ otcGywmxRhE_Q ytcG{vmxRH] u`dGewlxRrD_M a}iGy`yxRlEtCrFfB yjjGwgyxR`Ex@|ErC w{jGsgyxR|MA }zdGujfxR?? }zdGsjfxR?? qsaGgjr' +
-  'xRfBmC cybGsepxR`A{D }oaGeorxR|@{A c_dG{`~wRiAnE kadGkz}wRkFpB qbdGgu{wRuBzA eedGqs|wROdE kedG{d|wRGkA }edGeb|wRIfE~AxD gfdGkr{wRe@Z cldGwv}wREd@uLzBn' +
-  'AdM[^ }tdGyn|wRzJgC kxdGea}wR`BbP sgyFszpxRKD oozF_fqxReAdA clzFehqxRkBdA appGir~xRAxA`B@nLiEnM`@h@`@n@}NaEiWvBeU kfyG{_vxRs@^ }obGqw}xRsKsBUn@oGqA ck' +
-  '{FekwxRe@p@XxH al{FamwxR\\z@ cddGaudxRBx@wQbW wfdGe}dxR`@~@ undGsbexR|FjD yodGybexRb@D yvdGa{cxR^vFfB^ gzdGujexRbGvD yzdGujfxRC? c{dGsjfxRkD~BaGvN a|d' +
-  'G{kexRwAsA {aeGqpexRUQ {aeGqpexR`B`A ieeGcsexRvA~@ ieeGcsexRi@S gheG{texRr@b@ qheG{vexRfBvB {w`Gaa_yR_D_C {|`Gae_yR~@{BsKm_@ _faG}j`yReAH yeaGsi`yREi@' +
-  ' ogaGki`yRt@G agbGyaayRCt@ chwG{cnxR`B`@ gvzFe_qxRqIbJ wtzFu`qxRo@n@ aanGg|exRuDP itzFcaqxRML qszF{aqxRWV ex|F{hixRv@E|@bD mvkG}ikxRb@{@ w`sGyjsxRuAjH' +
-  'mE`LaArHNhDdErM ccbGwf}xReDkB w`bGae}xRkAu@ mznGsmuyRSO mznGsmuyRSO mznGsmuyRSO yawG{iqxRxGfF kjcG{tnxRxB{I wjcGwsnxRJc@ itaG_s}xRcCp@cClC aeuGsgxxRTT' +
-  ' o{tGkrwxRH`H g|rGu`uxRgBlAU`B e`sGe{txR_CxGKtCjCp[KjD q`sGwksxRE\\ w_zF{{pxRsFmCwC{F ewfGc{zxReEsH k}fGwd{xRdLiIpc@oC u`hGqfzxRb@e@ akyGecrxRsCsD }{`' +
-  'Gqd}xR`DaKwEA o`wGabyxRvCtBfJP qjbG}t}xRDK ajbG{u}xRHG ikaG}}rxRBa@ sqaG}p{xRcAu@R[ w|`GgnfyRm@JnNtmAaD`@zEbe@ wkaGozrxRHsA owyGchsxRaByJ_@B _axGmsoxR' +
-  'KwGcEeNm@M mzwGoinxRmCwLu@iX u}tGgfwxRo]q@kD~@qG_@ opzGailxR^E oozGgilxRdCu@ kduG}fxxRlGfJVnG i|cGk~|xRWB _ieGqs{xRsA? u`hGqfzxRf@i@ }rkG}vkxR?C {zwG_' +
-  'gnxRFA y`xGecnxRZ[ eflGkpdxRi@k@]V cblGojdxRaC{D salGeidxROi@ i{zFuywxR{CrKcFq@wCp@ k}zFchxxRs@zA uznGcmuyRpBv@Er@ uznGcmuyRpBv@Er@ uznGcmuyRpBv@Er@ c' +
-  'cgGsbbyRR}@eTaH{^qGsAmAuA{Fy@I _pcG}zayReJbC}TzI qpzFkauxRtAO upzFiauxRBA wkzFofuxRP|@ cmzFqiuxRj@h@ kozFejuxR?F wkzFghuxRBD o{}Fo|}xR|BcBKeAmDcFjAoB ' +
-  'mznGsmuyRGN mznGsmuyRGN mznGsmuyRGN _ovGe}xxR?_@nC?tBl@pH~Gh@nF~CO {a_GanmxRbMwP`B{D ip`Gu{jxR~Yyd@rE}EbAgE irdGepcxR[DZgA waxGuroxRVW {exGi{mxRLW gnz' +
-  'GgulxRdCeM^eIiFw`@ iplGq|hxRmCyH gvlGyiixRo@wC uwlGyuixRXaB qhyGo`rxRoAuA }lbGyesxRl@F kghGiplyRe@nEcDX_By@_@mARaE }mbGcfsxR^H o{nGs|exRHuA o}nGuqfxRi' +
-  '@gB y~nG}tfxRUkA c`bGan}xR`DbC azaG}j}xRaDgC okbGqesxRVD os`Gku}xRiCf@kYT knbGwi}xRuAl@kAe@ msbGoi}xRAV ihbGcj}xRqBlC_BkA {dlGyrjxRrDiG otlGu}ixRdC}D ' +
-  'oh}FgwixRNQ mi}FguixRj@[ m}zFm}txRhHlA ctzF_{txR`AO wrpGepayRcBD ikbGykzxRlJiT wh{Fw}txRz@B arzFo{txRBB }qzFk{txRj@H qpzFa{txRbJjC mezFuvtxRXR sdzFavt' +
-  'xRdHdF }zyFsotxRDM c`yFc|sxRjI|C m{yF{ntxRNW }c{FgqpxRs@Q whmGmlexRkB}I glmGuwexRq@oD unmGo~exReCp@sLP mhmGmkexRI_@ _a`GucpyR`D`E|BrH aboGwagxRkA_@Cs@' +
-  ' ognG_{exRVU mrrGykdyR`AsB_BH a{nGcnuyRcBfDoAjK sdnGihwyRyBtA qanGijwyRwAv@ iekG{lxyRwBaDs@@_HfDg[rJqRtDgEtCyKxCsIfF agmGe`kyR_@eA}@HkM}EaAkC}As@~BiB[' +
-  'm@_DUoA|@ {twGc{jxRVf@ ctwG{yjxRi@`@ muwGyxjxRMH a{tG{fwxRsAR ivzG}kvxRHJ _ibGwmzxRLY {uwGoxjxReD^ o}wGkwjxRS? c~wGkwjxRyC@ }bxGiwjxReBC?g@ cfxGuxjxRa' +
-  'FI emxG_yjxR{@D q{wGmwjxR}@@ igwGs{lxRz@o@ cmwGqulxRPO oaoGgagxRQO';
+type Row = [name: string, loop: string, lines: string];
+export const STRETCHES: Row[] = [
+  ["Tiong Bahru Park", "Southern Ridges Loop", "kozFejuxRjB\\Jd@Cp@NNBb@cBlBiA@CqA|@cA]a@HaB eszFqztxR?QbB{BU}@DM gnzFoauxRu@jAFL"],
+  ["East Coast Park", "Eastern Coastal Loop", "ye`GitryRVfD?`En@xD]~DLjD^lD\\dC`AvCx@fFIlCFf@rB|G\\xBd@nAYn@oDlAoBPMVx@hCw@wCzB[nDmAXo@e@oA]yBsB}GGg@HmCy@gFaAwC]eC_@mDMkD\\_Eo@yD?aEWgDVfD?`En@xD]~DLjD^lD\\dC`AvCx@fFIlCFf@rB|G\\xBd@nAYn@oDlAoBPMVbAbDd@\\bBtBjA`D~@fDhBzLhA`Dp@lAXvB`@zAvGzTzAzDdBjGJxAUpCl@nBNfAMhERtB _o_GcxnyRbGfS }k~FklkyRxAlF`CbHZfC^jAPf@v@t@n@bAb@zAAtA_@rBNP?^hAhARlAZl@t@`Kh@bDTjEzAdIDbEp@tAZ~BDfFLfB^lBlAhDThBg@x@NdAdBvCnA`Iv@vC\\`AtAnBBfB^zDd@dA^hBv@tAhAbEPrAl@l@n@dC|B|FRdAI|BF`CdBxGh@~DvA`Cp@dFxAtGdBlGFlDtAnE`@pCD|ClA~Gp@zMx@pHb@hHy@dYTfBP\\e@~JB`NV|Ud@fAz@~@|EpBXd@Jj@Gj@Ud@{EtEmAdDNxKv@|DPnBYtAEhAL|@n@?JX{B\\bA~I el~F}lkyReGwT ot~F{blyRwHuX kl}FctgyR{Ar@c@ISqAUBHd@MB"],
+  ["Whampoa PC", "Central Urban Loop", "}vbGyazxRFM|AH?v@`ABFm@Ri@A[VETPIPZLdMmZt@sA sobGmczxRvNu\\l@d@TWQM~DsHzCgEd@XRWcAu@dBeCeAeAM@_@k@t@`@r@o@[q@~AbBzGsJv@yCv@{E\\kD obaGkk|xR`AuHoCwBL[jD`CJwDV}@hBmDoAw@LSXPVk@fCsH@a@kAG}RR_DeB u~`Gsp}xRAgB kjbG_kzxRa@S afbGmszxR]U caaGew|xR@_BX{A|ByE"],
+  ["Loyang PC", "Eastern Coastal Loop", "munG}fuyRzAd@_@~@Jf@lAULj@iATQ^~@|B}BzCi@bCeAxBYrBtAfLMnBORS`BB|A\\x@p@n@hDnAlBjAbC|C~@tBbA^VQ~@sAl@qAb@wB`@yFdAUt@tBnBlCnBnApCv@~CFl]y@@~@tAEnAHjCj@vCfBdPbPNKRPRRQPL`@bIbIZFl@l@bH`HrA`BxWbWP`@"],
+  ["Jurong PC", "Western Adventure Loop", "irdGepcxR[DNAJaALBMG c{dGsjfxRgBn@u@x@cGfMQt@fAfBvHdFT`@ gheG{texRnAv@L? yzdGujfxRC? gzdGujexR\\FdFnD cddGaudxRBx@aRpWANh@f@?rDfB^ yodGybexRTE|CrB~Av@h@r@DX {qeG}ibxRo@OaBAe\\L {sdGsb`xRyOmS}@kDQ{C {sdGyb`xRl@S egaGuv}wR{_@sD uidG}w~wRUlC\\h@nP`EhCdA escGui~wRtF~A }jcGgg~wRvB|@nMfDtH`BlBTn@S gidG{y~wRz@eSOgD]cBaAuBuEmG umeGyxexRlAt@ ytfGajbxR_AKgP@c@LkArC"],
+  ["West Coast PC", "Southern Ridges Loop", "md}F}cixRJh@aCsNi@_Bj@[Mc@NQ sk}Fw_ixR|@i@jBk@`@HnHkCdBw@JSPLd@S|@bD ck`GsqfxRc@bBc@`Db@aDpAyFx@qAvIeI\\g@b@Gz@{@FSj@a@?i@XWb@D|I_IjIqF\\aAa@sA`@rA]`AkIpF}I~Hc@E ek`GeqfxRn@cD og`GiyfxRv@u@ yc`Gw|fxRtEiEP[ e|_GidgxRb@GhAsA qw_GchgxRAg@LM o}~F}_hxRn@Bj@GxGeEyGdEk@Fo@C cp~FwghxRlA_AfDeBlBqAmBpAgDdBmA~@ cd}FubixR_CqNi@_B m|}FowhxRxCyA ew}FozhxRlDyArCaAh@I g}~F}_hxR@h@m@p@WA"],
+  ["Punggol PC", "North Eastern Riverine Loop", "eppGcpayRuDBiEOoBk@cCeBeBmB_DwI{DuG_M}K]w@{C_D ujlGmj_yRWKyUq@@eAU?Li@cKaGcEoI}@s@gIaAyEoCcBm@kB_@mBKqKLsASc@Wo@w@yBmHiBwDy@aAgCsAwLsD ylrGgecyR}BuAiBu@oPsFfCyGGCuMeEqChFy@]iBqA]s@mDiEw@}A_AgAc@mAeA_Bc@}AcAwBWwAUuFdAcHeEuDYqB"],
+  ["Woodsville PC", "Central Urban Loop", "{nbGah}xRrBkKTO`AyAf@kAd@E`Ap@fCHvEh@jAZlCxA"],
+  ["Kallang PC", "Central Urban Loop", "mtaGyt}xRYh@\\NX?`CrAyBFcATy@h@{AdBaDgC_@b@`DbCaCzBs@^qA{@W?gCeBqBlC_BkA knbGwi}xRm@f@a@GELu@MBOYGe@jCqC|FFHe@pAc@AeBk@qDaBmGo@{CFaIn@{C`@gBl@oClC_K~OxBfC m__G}g~xRaBfAiExD}Dl@SgAm@JJr@sEiAcD[y@uAoAp@\\`AMn@qLfHqAb@q@eAaA`@FXg@^m\\\\ u`hGqfzxRpI}JjOoIjGwFdErHeEsHbFuE~CeBtBY|`@cC}c@tCmDjBwNnMkOnIqI|J _tdGsf|xRsIbNkAhAqA`@_DPaB? itaG_s}xRmAPu@^cClC k}aGyk}xRuBlBeAp@ mvaG_u}xR??"],
+  ["Yishun PC", "Northern Explorer Loop", "a{tG{fwxRy@Ae@TEVO@gBGiAi@gEIi@Hi@KAF}@ASMmBJ}GQuADcAv@Q@qGIFsAIKg@Ae@\\qBAsDTIG}Cb@ g{vGsfwxR_HhAgADQZyCj@qBr@oHlDaAZu@d@QEio@l\\iCjBqBlBECUp@k@Fy@x@"],
+  ["Bedok PC", "Eastern Coastal Loop", "}idGemjyRv@Q~Eg@NUqA}YcMhMy@u@JKcDwCo@p@ evbG}anyRWLu@aAkUzM{CtBoEj`@_@EEZ^DcBtN}AjAbAnAw@zFq@pA_PjP gcdGsjkyR~BeCTe@f@iB`@wC wmcGsrmyRpTmMDD`@S ovbGsanyRxSaMh[y`@fGrMJP`@BjAtBIf@zElNx@`Bz\\nDxClDhBe@yPok@nDmA"],
+  ["Geylang PC", "Eastern Coastal Loop", "sl~Fq~ayRnA[|AAhAf@b@r@vCxZp@`CrAhB o|}FybayRGbB[wBb@Rf@S`EM s}}FmcayRiC_Yg@aAq@g@eAWkA@}F~@L|@bC]kWbEoD^y@EmAk@i@mAgBqO }o|Fwm_yRkAwEqDkFcDkDkM}KkJiJu@p@DRn@z@gCwBLKPTv@q@{@c@s@}@_@eA"],
+  ["Bukit Timah PC", "Western Adventure Loop", "u`dGewlxRxAqFp@_BfBwG`@{BPAdBaIh@wA`B_HLmAlBuGhKec@pF{SjA_GrDgNVOrK}QKI`C_E`PsWf@}Aj@mG@qBeEe@YQyB[ sefGyxkxRZVFKhFbB`Cf@~@b@JRn@HN\\sFbM_B|BmClB{EbCYb@qB|@^hAMX^Nn@lBhFpLLfA?jE"],
+  ["Tampines PC", "Eastern Coastal Loop", "_cfG}{hyRgAGa@LyAtAiBsBoCgBms@q[qCw@}Co@eDKca@KWO wuhGujkyR@rGIh@Hf@@z\\CPe@Z guhGaslyRU?A_LKaBs@iEy@oCmAgCcBeCySkSd@gCcAQq@tDmCmAeFcAyHK?Ny@@?O}G@gCZmMbEgEh@_EDiDGFaBmEq@cEyAiBSiAi@mAEoBaA s|eGsenyRaAr@jCtDiTlP mydG_akyRfDlC"],
+  ["Sun Plaza Park", "Eastern Coastal Loop", "kghGiplyRQjDSb@o@ZsBA_By@_@mAIiA\\wB guhGaslyRR@PQ~QtDRENe@@k@Kg@NQ"],
+  ["Punggol Promenade Nature Walk", "North Eastern Riverine Loop", "{~oGwihyRsD_GiEqJiAg@kAHw@j@m@fBaArAiFQq@Ho@^cJtRkVxXeYtMeUnC"],
+  ["Changi Beach Park", "Eastern Coastal Loop", "iekG{lxyRY{@]Q_AsAs@@yBtAeDpAoB`@iHfCcALiLzD_IfAqHlBgEtC{ANa@d@sCf@gCz@g@f@kH~D qanGijwyRwAv@ sdnGihwyRyBtA shnGmewyR_AfAq@nBg@`GSRWjA@xCmA|BDpBgAxC[vB{@nBm@jCUnB[b@cAhDaB`Da@zBElBg@zA?dA a{nGcnuyRRNSORNGNpBv@Ij@\\`A`@^a@_@Yy@Xx@`@^ mznGsmuyRGNpBv@Er@Ds@qBw@FO"],
+  ["Alexandra Queensway PC", "Southern Ridges Loop", "sgyFszpxRiHlCgAH}@KmKqEyDoByB{CY}A_@EwU`VWSSNYQmAnAaA_AeGyAgIqEwCuD?k@^u@Ey@qB{DuAt@w@cAx@cA"],
+  ["Serangoon PC", "North Eastern Riverine Loop", "e_iGuacyRu@u@kEWa@OuSmTcBi@c@@uLiD}IiDwBiAgD}BeDeDyCcCcD}AqBi@mBj@aCg@iD[qDH{Ef@ITZ`ADzArDld@f@`@YbAfAJ@n@aBOc@L{BpHIxB?~Gi@@?jAj@ANbAc@?GzBc@pCy@jBwGvI"],
+  ["Canberra PC", "Northern Explorer Loop", "avyGq}rxRgAkIXEUq@MiAW]Mq@Fm@Gg@WwAm@ACS^]?Oo@wGIQaAUGa@LS_CmO[a@Ea@b@m@BYFyF\\gCf@iBvAaDjCcDMa@ muyGiyrxRa@qBHU"],
+  ["Kallang Riverside Park", "Central Urban Loop", "gz~Fmf~xRMgABsBcAuEiFxA]b@hBzBdAfB ej~Fe`}xRc@cABmAjA{@vAD|@MtByAVa@So@Gu@JsATGBo@[[{DwAoAu@cBqAUs@cAmAwCa@k@]mDZMO?qEH?@X|@FtBUl@m@`Bg@nDR`Al@dCnDt@n@pCvApAL"],
+  ["Choa Chu Kang North PC", "Western Adventure Loop", "glnGuxdxRu@qGMSgFa@{HyAGOTm@`B_LEQUCFg@IWl@gDHkEu@oKqAuF^KMa@OuCSaAm@y@c@]{@SCs@ _|nGutexRjAHxAGbFy@r@BT[Oy@hE}@XW"],
+  ["Choa Chu Kang PC", "Western Adventure Loop", "oghGk~fxRmAU}DCi`@f@?HuADAIo@@aDh@iCfAgAp@u[`^_BrJWVBf@Q~AyA`KqClKyA`DsBlDsFhHq@AKIm@uAiAaBKa@UEQ[@OuAeBYg@?_@]G}AoCA[QE[e@sHrEY@wRiSa@yDOKEg@NSm@wBu@qD?e@Yq@wAmHa@q@eCp@{IAmEl@qAC"],
+  ["Canberra Sembawang PC", "Northern Explorer Loop", "s|zGguvxRZNb@t@EVnCjEfOlSvAjAtAr@bFhA w}{GmowxRnDjAlDh@nAl@pC|DbAv@lE`ClB~A`BpD@\\JB"],
+  ["Woodlands Ave 12 PC", "Northern Explorer Loop", "cxwGo}qxRh@RrAxAtNhLd@t@fErCpG|Fp@Zh@l@rDlCt@v@vHdGxAzAfDbCxDhDpAv@bErD`IhGV^Fp@ agyG}wrxRhAN`AKJ\\n@BQn@b@h@ {`yGqtrxRLRRDfAInBDbCTdEdAhCtAfCjBxBtBj@ZlClCt@b@hBdB\\F"],
+  ["Pelton Canal PC", "Central Urban Loop", "_~_Gqd~xRiDiGmBqCw@]mEY}Ay@c@eAUqEgAFKw@QW}@aAaC_B~@{BwKk_@x@IEi@eAHgA{DwAaD_CiCmDiBcBc@aKq@By@k@CCt@"],
+  ["Bukit Batok West PC", "Western Adventure Loop", "_shGw}exRnAaBF[SiBCcDN_@v@u@jB_@nLQA_@j@AKcC_@iAmFcFMa@ILk@W"],
+  ["Esplanade Park", "Southern Ridges Loop", "yvzFad{xRG`D"],
+  ["Pang Sua PC", "Western Adventure Loop", "kplG}chxRgD_Cp@}Cd@]|F}BkDyIuEaN_@aD@eBNeBp@eCpCwFRYz@^zH}NXUpCkFHAE_@Te@f@GpAkDxDkHh@wCRmDNg@d@?a@IP?R] }rkG}vkxR?C wlqGwzexRHkBI{LlAcLbAyDxAoAjAi@xAYhB?jAF`GfAJSpGp@tEDzBIrj@uEzLq@jASpViLzToP"],
+  ["Ang Mo Kio Ave 5 PC", "Central Urban Loop", "ujlGmj_yRVvCBxGJt@VjNGt@V|MEz@j@fS`CdP|C~OHhBRNjAxFD`@ITZh@z@hDb@jEc@xNmAvUcAjHH\\Il@]\\EXoA|MFHv@AAtA"],
+  ["West Coast Park", "Southern Ridges Loop", "{i|FcfixRiA`@uAY}@@oElB}AH[VEd@JXr@ZHj@^j@AvAtAzB|AHz@QdC{ArA}Ar@}A`@cBOs@q@WWqA`AaCh@YfAOhC}@fC`A|@BtC]dAk@fAcAlGkH@uAbAq@tAkB?[hBeEr@gDv@uAHYGg@`BeGh@mAZiCt@_CRmF^w@n@YrCrB^bAmBhECl@[|@[rC[bAYLWd@w@n@c@tA_AnAYJaAc@"],
+  ["Woodlands Street 13 PC", "Northern Explorer Loop", "{twGc{jxRdDsBg@sB?wH`@A?eAJc@t@o@xC_@rDgDR}@By@O}@aE_Fs@qEoB_DUcAHaAf@y@rDsDPEAIp@q@XM"],
+  ["Pasir Ris Park", "Eastern Coastal Loop", "agmGe`kyR?Y_@k@e@NWEqEsBGJqFuBaAkC}As@~BiBFOc@]eBYy@Bm@l@a@N ednGutkyRGRR\\rAx@NC}AqAa@}@BkAx@sBlAcBfBsA`AyCvAsBFe@Z]`@uAXc@fByA~BQv@uAv@yBPaB~@oC`CkC^_Fh@c@bAM|@e@XsBZq@_Ba@?c@d@eAI_@bAiEOoA|@{Dd@i@xAI^L\\IGg@t@mEc@ScBWW]LkCNk@b@w@zC}BxDn@jAz@|Af@~AEaBB illGw~nyR{AWTm@QiAiBcEGk@HuCG}@uAyCCkBm@aB?oESgAs@{Aa@gGWm@ a~lGgomyRTb@tAPVZLCQhAqA`BmBj@ShAD`BIt@cBnBEtA[pAwBlDk@Ls@SkAmA itlGkjnyR`@O|@N^JTh@c@tAUdB}@dBDZ`@d@~CdAb@f@VxAbATpCVl@XnAvBwErCmA`As@Jq@[kEwDU}@aAMmBw@eAB gulGq|nyR?iBIo@Wm@Du@~@sE_@eBL}BTs@"],
+  ["Ulu Pandan (North Bank) PC", "Southern Ridges Loop", "ip`Gu{jxRpBqClVg`@rE}Ej@cBnBwM|FwRbMwP`B{D knbG_ufxRrC?tEYxGgDlJ{Df@m@LiAGo@gI_Pa@eCBsARcAjFaJp@sC?g@u@qCwAkCo@uBU_CB_C`A_F`D{L`@qAhCmExGsFvKkK"],
+  ["Bukit Batok PC", "Western Adventure Loop", "umeGyxexReJyG]Ak@]I[wL_IkB`Cw@h@cA`@aBReBC{@OcEmAcFCwCt@w@n@eBv@kCj@sHPIsJ"],
+  ["Ulu Sembawang PC", "Northern Explorer Loop", "{yrGqdnxRkA@BRuBbA_E@mA_AiCk@sAEw@UFwAsZqXcAnAgEuCwBzDu@z@c@Te@@SI]g@\\uArCmF~@mAy@gA{@SUc@aA{@aAT"],
+  ["Mandai PC", "Northern Explorer Loop", "{lrGmfvxRl@TXd@An@eA~Gy@bC}A~DgFxIu@p@aBtC{@R]j@Ll@kAbC_AzDEvBJ~CbCxWg@rFcAxEmE`Le@nB[bE?bBh@nCtDbJIhCMjAg@fBk@~@NZcAb@Yb@?PsAtBmAlC[lAA~A\\~D~BtPpE|UnIh\\VhBLlE wlrGebkxRI{@{AsFKwC}@{IKeHTiARaIQwFk@wB?y@JSM{EaCeIwC}R yyrGsdnxRhApIpApGLh@|@n@zAnGThDX~SEhA_@DG~A"],
+  ["Admiralty West PC", "Northern Explorer Loop", "opzGailxRxBYj@a@kAiDQ_DdCeM`@gFO{E}Ee]ja@}IA[Pi@Ke@l@OZ[vAg@xBkAfDsBp@u@hAc@pIwFdA[xBWjFM?PfA@"],
+  ["Woodlands Ave 2 PC", "Northern Explorer Loop", "cmxGyomxRo@c@]l@n@`@\\k@`@GpHcPpA{AbAm@V@Ra@x@Qj@Fh@MrA?dJtAn@\\XQx@H\\`@ _wuG}zmxRaBO{Y{EUb@Fz@s@MMNUWw@SiIqAc@XA\\Ph@ qoxGoomxR[D"],
+  ["Sengkang Riverside Park", "North Eastern Riverine Loop", "umpGeaayRQoADc@l@{@ZiAHkACoAWuB k~oGsiayRYKk@w@gBQkC}@{@CkA]qBU_@OGWFUTMf@IbA^^@l@g@h@Op@HrCjA~AAd@l@@f@Qn@e@Z wsoG}|`yRoApCNb@CZzBbAPXGn@a@\\a@BgB[yABy@Kw@a@YoAVeBp@e@c@gADiAKk@{A[qACwDgA_BA{@f@Sv@@Zh@jA@Vg@?i@_@_ASm@n@Kz@r@|AAVRj@`@Tp@?`Bw@zA|A~@L`A[P[Du@Uu@s@s@@{@XsA`AoA"],
+  ["Marsiling PC", "Northern Explorer Loop", "{twGc{jxRVf@w@j@w@To@HuIDiAC?g@mEDSOk@POKUHsFBm@{@}@_@}@Dw@KyAPoID}@_@c@h@sAH}Bu@UDg@lAQJkAOuAq@"],
+  ["Woodlands Ave 3 PC", "Northern Explorer Loop", "ugwGqdmxR_@?g@h@CRrDjDEt@fBfBtAhBr@jAfA|Cp@fEF~ACbN"],
+  ["Woodlands Ave 5 PC", "Northern Explorer Loop", "ydwGc`nxRTx@d@dEDvDEt@}@rEwArCAZ"],
+  ["Choa Chu Kang Park", "Western Adventure Loop", "mgnGmmfxRItB|ClBTMl@AfBzA~@VTbB|CW~El@JJGN"],
+  ["Sembawang PC", "Northern Explorer Loop", "us|GelrxRhRmHlH}BhKuBvGm@lH[Jy@nF@fd@bDl@Nd@Zr@zA muyGiyrxRq@AOOQ_C"],
+  ["Punggol Promenade Punggol Point Walk", "North Eastern Riverine Loop", "{ptGsreyRgA_MrA}JzAm@|B_@bC_AhBqAbA]hAGlAFjHa@"],
+  ["Tampines Loyang PC", "Eastern Coastal Loop", "uxiGi~pyR^D\\\\AZZHvApAFTpApA|BfBlAlAFXVFZ\\?PXJtBlBdAfAEDvEdEt@jAF`AlATRE|@dARdA~@R|@t@hIjIRB^i@jL{K|@SpF@"],
+  ["Woodlands Ave 7 PC", "Northern Explorer Loop", "szwGagnxROu@Zg@wA{Dg@oC]yCk@kVa@]Ce@VWPk@ScEmBcH_BiF{@QEq@yCkIc@c@GQT_@Ka@cBoFBQkAeDOD}@_BHs@cB}CsAiByIyISKg@Lm@o@K}@[AcAqA}AaD}@oCo@iDFe@Yc@Iw@"],
+  ["Khatib Bongsu PC", "Northern Explorer Loop", "gkwGcmyxRlK~KfAl@nARpHB?Vn@??_@nC?r@JdAb@hGnFb@l@Tz@RrDv@GBI`DELVhJzAfB|@\\ETTGPVDXZvDlF~@~BPpEMBITBpDNlBSP@l@RZjIRjEt@~H~CJEb@Ng@pAdFrBLBLYjBRlRrH^BzA|@h@H~CrA~ClBn@AfAp@b@c@ izuG_mxxRYyD_@_AmH}GgAe@mAQaOAmAU]S{JeL"],
+  ["Gardens by the Bay", "Southern Ridges Loop", "_kyFqa~xR}BrCcEtGqExJgBpFy@bDeEdS"],
+  ["Bayfront Avenue", "Southern Ridges Loop", "eczFch|xRyOQ"],
+  ["Esplanade Promenade", "Southern Ridges Loop", "evzF}t{xRSzO"],
+  ["Alexandra Canal Linear Park", "Southern Ridges Loop", "ao{FsmsxRx@E _g|FymqxRd@u@COh@iAb@i@fDiIp@wHI}@VaBAeA k|{FkmrxRf@i@m@Ih@_BX_Hd@sAR{Bd@_AB]|BkC~@s@nAyB"],
+  ["Singapore River Promenade", "Southern Ridges Loop", "yvzFkdzxRu@p@kCnF|ApA@i@u@vD?`AzCbJAX}@hBaBfAeATaBGa@HYd@Bh@f@~@\\xBLrK\\r@x@h@w@vAxBxA`@pA@rA}@jEaAfCSfBg@hAe@JaEy@y@F_Bb@^`A[PI^XxH awzF__{xRN`B|EdCj@L"],
+  ["Pasir Ris PC", "Eastern Coastal Loop", "_dlGi{nyRbFMCgAxFMHMOkMjBwQ?u@z@qDxAsBzA}@hCo@pBE`GLl@PzBDtBUtB{@hOwH~BuBNa@"],
+  ["Stagmont PC", "Western Adventure Loop", "mgnGmmfxR@_@}@}DtA_S"],
+  ["Jurong West PC", "Western Adventure Loop", "kxdGea}wR`BbP }tdGyn|wRxHaC`AEXUdACZHMZ@zCO|@T~EQZ?x@KH?v@Kv@NtA~@hDFJTCTZ{CvB oidGgw}wRa@Qe@NKPSBL`@yBh@}A\\uDT[JKj@nAjLE\\U@ c_dG{`~wRTNs@|Bi@`AmBdA}Bj@ ixdGqb}wR?h@ eudGcp|wRHf@ y~cGmc~wRQl@DV"],
+  ["Bukit Panjang PC", "Western Adventure Loop", "eplGu|hxR_@Z{D|AeClB}JrFKZWTUCwG`HgGxD otlGu}ixR_@SYAW[}BKs@BMZw@Q[n@cg@wW_G@R_K\\sBz@{AtDY"],
+  ["Ulu Pandan PC", "Southern Ridges Loop", "oadGqlfxR{CTcBAkD\\uDF_BOqBR so~F}anxRw@xAoNbR}EnP}BfOY~@{@jAwCpC}@lAwWbb@ uqbGwpfxRp@s@v@sA mp`GwujxRYA[TqDfE{DtDsKdIMtAeC~KG`Ag@~@}@bEEdBTjB`@zAjBtC^`BXpC_AnDmFxIUlABrARt@fJlRDCb@n@t@VDT {tbGspfxRZe@ ms`GqwjxRbC_@FHGZ]l@ er`Gc{jxRl@HL[ {weGmbhxRR\\_Ab@ gffG{{gxRWZ ccfGszgxRQS qteG}ahxRo@q@ u~cGylfxRlBU|CAbBWdBDnBYnCAhBYz@HtC_@`C@rD] spbG}qfxRhOoAhRaI"],
+  ["Henderson PC", "Southern Ridges Loop", "sa{Fm~txRhLfBLP^AXYRNTCvC^tDxAdAp@|CrCvBfAd@qAPDWdADNzBl@p@GDb@p@Tl@Ip@z@?LVTRATd@tBjBh@T@RrAx@j@v@dAr@|BrAxEzAHNl@RhAVREZZjC~@ wh{Fw}txR~ELBc@{@?A^"],
+  ["Rochor Canal PC", "Central Urban Loop", "ufgGm|lyReBk@cACCIeR?O\\AxI y`~Fcb|xRu@VEQiAeGGeCLGp@v@SPCTL~@z@pEl@p@QJx@tCPhElGrG[^_DyC cr}F}d{xRd@O ej~Fe`}xRLPv@_@l@rAtCxCb@zCM`Ba@fAz@bAONjAnAa@^uB}B sg~Fi}|xRjCxC^`DWpA]b@`BjB {{dGedkyRh@P uofG{lmyRoNjKiCfC up}F}`{xR{AmF[q@_AaA\\_@nAbB\\v@~@`D _v}Fmm{xRNL gf~Fwg|xRr@_@ o~}Fcv{xRg@N"],
+  ["Ulu Pandan PC", "Western Adventure Loop", "}zdGujfxRsDaBAWj@eAWK qbfGyzgxR`I_E ateGmahxRTBt@n@x@vAd@vARpC_@vC {jeG{yfxRgEmEw@sA@k@bB{I kjeGkyfxRtCtCvCxA qsfGqohxR?M alfGy_hxR[Y ucfGg{gxRc@Vm@k@ aveGochxRUWs@b@NT woeGwogxRJi@ ujeGkyfxRKI o_dG}lfxRg@B uqbGwpfxR[Uq@r@WY gr`GywjxRMgANa@ msfGaphxROqCOUSG_FfBsAX oqfGgehxR]cB]iF mmfGgahxR}B}B"],
+  ["Upper Thomson PC", "Central Urban Loop", "wbjG{|uxRxZfAzIu@|F}AhB["],
+  ["Rowers Bay to TPE", "North Eastern Riverine Loop", "mwtG{y|xRPgCh@m@vBtAjOtHhC~@rCj@tCVxCBxBKvGu@lCKrCFjCXdCh@~Bx@vGzDhALdC?jARdDfBF`@zL{Sf@yCAoAOsA_@iA}@yAiEeEkCyCcD{CaEwG{HeOqByB[?x@aBhBpB~@c@tc@nEtEaAr@sAfAa@HNjB@pBARM"],
+  ["Springleaf PC", "Northern Explorer Loop", "}opGmzsxRgAuGzBmFFaBsB}E{Ae@OSeGw_@QoB {ppGcstxR??"],
+  ["Woodlands (SLE) PC", "Northern Explorer Loop", "}~tGgooxRDbAuBzH{GnPiG|S]d@mATaBO{Y{E"],
+  ["Lower Seletar Reservoir Park", "Northern Explorer Loop", "}qrGqawxRzBtD y}pGszuxReJWsYkHwEoBWVEz@ _jrGchvxRl@UTk@CcA_@GU[Bk@S}@@a@UHR}BoBeEKGQFk@QAWk@q@Uw@A]FKMQDS[e@B[UCWX ajrGauvxRVVb@~AD~C"],
+  ["Simpang Kiri PC", "Northern Explorer Loop", "w|{GqdyxRxi@veA`@b@rDlAj@?jEyBjF_DPIJHpOyI^G\\RjSh_@bB{@^t@ ozzGcuvxR~@m@HWzF_D w{zGwtvxRh@["],
+  ["Bedok Reservoir Park", "Eastern Coastal Loop", "kpdG{yjyR{AvASb@DJMJwAx@aAL{Ax@uJdOiE`EwDhBwAlCa@lBgArAo@zAyBbDqBlEOvAX`FXdCnBzFx@xEdAvDh@ZBXd@XV?hBp@`EhB`B?xAc@b@@tB|@dB_Dp@KhDBz@QhDsIb@g@n@]ISAcC\\aCDsAEg@l@sDPU^MKs@"],
+  ["Bishan-Ang Mo Kio Park", "Central Urban Loop", "cmiGozxxREdAdAXJf@w@p@Q\\{@lGg@`Ak@tCwAzEO~Ck@|Di@`AQpAq@fASnAg@n@}@tC]pBA~@cA`Dk@lFZtBs@dC`@z@SlAPf@?~@c@t@ u`hGqfzxRuGhHkDfAuAzB_@lCUl@o@l@_Bb@i@Za@z@SpBoCpDuB_BwAdBQr@?|@iA\\mAjB"],
+  ["Ang Mo Kio Town Garden West", "Central Urban Loop", "e~kGqbyxRtH@fBPfAYnA@pNkC cvkG_}xxRbD_AhDEpBUdBHn@b@ZbAHz@ErATbAv@jBEf@]\\gCJ}AZmCnAyA@{AYw@w@U_A@kGaAiDUyAr@_@"],
+  ["Empress Place", "Southern Ridges Loop", "gnzFiwzxRlCpBn@rAC|@c@p@yEdDmE`C"],
+  ["Alexandra PC", "Southern Ridges Loop", "ok{Fy_wxRz@zOm@lCsArIbAhOaBGEZFJbBDf@bDt@`CFfAyC|n@@zAIZyB[Kd@fCb@"],
+  ["Woodlands Waterfront Park", "Northern Explorer Loop", "}|yGyzjxRe@ZUs@sByBsAeCyCqHDEy@sEw@cIYg@aB]}FsJ_I_PIg@Rc@^Gd@V\\x@ZlBv@dAl@tBxBbAdAdBlClBRx@"],
+  ["Balam PC", "Central Urban Loop", "egbGc`ayRsLY}BWmAc@wBsBoCsGkAaIoCb@YNo@QKgA{@Hc@]"],
+  ["Ang Mo Kio Ave 8 PC", "Central Urban Loop", "euhGavzxRiFcByDW{DZyAXeZfNwCr@"],
+  ["Buangkok PC", "North Eastern Riverine Loop", "ujlGmj_yRXYCs@_@YLc@S{EI}KGaDQe@TSAa@S_@Pc@[cMOo@RK?i@OSMoF[oAsAkB{JyHd@s@`@?"],
+  ["Lorong Halus PC", "North Eastern Riverine Loop", "qooGejhyReE}FuC{E_DcH}@uBuEuQ sfmGu_kyRMj@_KpR{@z@kCnAoA`AuCrDYz@aDrEmHlJmFvHa@WeErFiQbPe@{@yFfEGR"],
+  ["Gardens by the Bay East", "Southern Ridges Loop", "_w{Fsl}xRBLr@KtQqEbGwBxG{CvKiGhFyDhGqFfGmG"],
+  ["Marina Bay Sands", "Southern Ridges Loop", "{fzFqg|xRxBECK"],
+  ["Youth Olympic Park", "Southern Ridges Loop", "_tzFuh|xR?\\o@jAJ`A"],
+  ["Lornie PC", "Central Urban Loop", "_zcGa_txRqOcFaE_BaAy@sAcBi@sAuDmO_AaFNyPZ}A`AwBLo@UsH"],
+  ["Bedok Town Park", "Eastern Coastal Loop", "krcGotgyRH}@VW@o@s@}@FsDk@sBFgBUeAAoBOYNm@Ww@iAsB[}BAgBeBoE?{G{@yASo@LuBZoAFcBQcA{@yAc@aBImHRkAAa@xAYl@RJETg@EaAOION_Dx@"],
+  ["Marina Barrage", "Southern Ridges Loop", "_myF{y~xRtItM{E|CZp@uAbB"],
+  ["The Float at Marina Bay", "Southern Ridges Loop", "cuzFic|xRa@jM"],
+  ["Sg Lanchar PC", "Western Adventure Loop", "mrdGwc`xRuO_Sy@cDM_Cu@C"],
+  ["Hillview PC", "Western Adventure Loop", "qgiGycjxRdBBdElAqAvKHbBtCz@`KdB`AZ`EfCpCxBhA^|AHdF|AjAn@rE~Fx@f@xDl@rE[xG}B avfG}whxRlAU~BOjG?"],
+  ["Bukit Batok East PC", "Western Adventure Loop", "i_gGyshxRvA~O^zIuFRe@NoAhAi@R_BJcBCcATg@`@e@~@K`Am@nBiAv@cABcDo@y@De@PgCpCQ`@k@dD"],
+  ["Punggol Promenade Riverside Walk", "North Eastern Riverine Loop", "ssnGgagyRoCgByOcNuGmE{GmI"],
+  ["Punggol Waterway", "North Eastern Riverine Loop", "uerGs_cyRk@e@O}@@gEJ?GjCSNY@[a@H{BF?H{JNu@t@cB@s@b@oBrA}C|B_ELm@Cy@a@y@aAm@uBo@mBQmB?kALwAd@{AbAi@He@Ec@g@OsALqCVyBt@yCbByDbCkErBaC~@e@fASnB@vC\\t@Cf@WlA}Bj@gGnAeD~AoBvF_EhDcFc\\aT ozoGodhyRm@m@q@T{@t@COl@q@OW[DYl@OAaExFqFjIuAtAkDzBgAhA{@bB}AtGeB`DoBrC}[}S edqGgtfyRSX ylrGgecyRt@Th@MTk@?sA k_pGqchyRgLpQyAzA_EpCiArAe@fAc@tCk@xBaAzBeBtCqFtGmE`DcBpByAjDkApGgBzCuA`@wBCgCPeDv@sBdBsDfHs@~B]pCE`BXj@h@HrBa@lCQbEJlCb@rBr@tBbAXn@?`@Q`@_ArA{C~C}AnDe@hCgArCMxB?jG _ppG{pgyRsXqQ {~oGwihyRJTGb@_AbB"],
+  ["Clementi Woods Park", "Southern Ridges Loop", "}g}F{wixR[OESuAo@}A[@Mj@?n@Tp@EhBH`DeBlAkApBc@tBGbCm@z@NO\\yATFXKDLJ"],
+  ["Dairy Farm PC", "Western Adventure Loop", "ktiGaflxRb@pCb@`GFlBS`@XX@b@YV]QcCDmBGkBDWTuINu@NOl@@vCb@rGnDzExCjCbB`CN@Rj@`DnFb@rALfAc@jC{BxA {viGk`jxRdCsAzBi@~@Ml@Hf@CrAV"],
+  ["Toa Payoh Town Park", "Central Urban Loop", "}vbGyazxRc@A@OeAMO`@Hd@cANn@~E"],
+  ["Jurong Central Park", "Western Adventure Loop", "_`dGwe~wRb@jAn@P\\u@Ic@JeAS{@ sscGki~wRNMGEO\\k@^oAmAgBg@m@RQl@{@?}@aBqAGoA}@_BCe@UuAqAI}@MSw@ScAXgAWg@\\@^lAlDzA`At@tAd@J~BCdA^p@t@t@KVZh@Ld@KXYFi@Qg@PO m_dGei~wRm@Wq@L[b@Br@"],
+  ["Coastal PC", "Eastern Coastal Loop", "ye`GitryRJ_@?}BEiFKs@aAiB_DoB@QzEmF@qDoA}I^_A~@}@Qo@@u@Q]iFaBdDiKjCkLv[qaATwABmCh@{Ks@yGsAeEgOsVwA}CqB{GsFaWaAkBoA_BkDcCcE{AckDwgAso@}R}Ce@yAAwAJiCh@qBx@qBvA_BhBaBjDiHhU{PiFSJiLp^}@zBsA|@{@lClAn@b@x@K`Cc@zBsEbN_AdCwAdCe@h@{@d@{@Bo@Qy@bC@tA`@rAt@lAtBrBP`@b@zA\\jDAjCQjByBzHkAlD}@xAWVkAD]`@MT]fDaAJeAQwEKmAL"],
+  ["Play Corridor", "Eastern Coastal Loop", "}m~FuajyRa@ByBeJiAgD}A}AcAQ}BEsBPyIdBaGz@Ag@_DToPjBwC?}XlDuF^lCh]ue@bD"],
+  ["Zhenghua Park", "Western Adventure Loop", "ufnGuikxRIw@nBW`XyAj@a@v@OnA@|Dc@tCMjATp@?x@Qn@q@pA@jCo@hBUpADp@_@rB]p@AtC{@vAFn@GXl@PBvAYVPHCJq@v@QGu@FUbA_@xCi@VDzASjARvEwA`CMROpCg@|APhAEp@WdAVvE?ZFV`@bGwA`Bk@dAA"],
+  ["Potong Pasir PC", "Central Urban Loop", "ajbG{u}xR{C}@_@FIOo@QmGaAkAOUn@oGqA k|cGeb}xRFxB\\d@p@f@tAZ?`@zBr@Ap@Pj@Y`@"],
+  ["Ang Mo Kio PC", "Central Urban Loop", "}|jGagyxRDQl@BjCUzCDNEXJf@GrALVQd@DFN|Dp@t@ZlK|GxE`BXDDcAt@NfAG"],
+  ["Punggol Park", "North Eastern Riverine Loop", "_ilGyqcyRtAj@`AIHXOrAZ^fAFtAM`BXpEu@r@[lAoAN]oAEFa@l@iAi@_Cw@o@cDQiAYwDkDmAQw@?w@\\_AdAo@w@"],
+  ["Punggol Waterway Park", "North Eastern Riverine Loop", "mrrGykdyRBs@t@c@F[WKaA^EI axrGipdyRSHBb@Oj@XfANJ~BGdAa@X]`@DLSRLFO msrGsrdyRBo@\\QWo@m@MGc@d@c@n@BfAkB"],
+  ["Riverside PC", "Northern Explorer Loop", "mpxGiomxRsB~CmBvBiAnBcA~BaAbE"],
+  ["Jalan Pelikat PC", "Central Urban Loop", "{hgGu_`yRBS^a@oA{[Ve@oLwYKw@FyM"],
+  ["Tanjong Rhu Promenade", "Eastern Coastal Loop", "_w{Fsl}xRwBh@aC\\_DTgCBcCOsB_@k@[c@s@K}@N}@\\i@t@?G_Nk@sEaAyDeA\\?lAm@R?eDbDiA[oD]CKUj@aA~@}CP{ALkFK}B"],
+  ["Sembawang Park", "Northern Explorer Loop", "as|GiqwxRBj@TVdBp@~@`A`An@lBn@b@d@v@V\\C`@e@z@aCOg@d@mA\\[ w}{GmowxRuB_By@UkAGq@H{@X}@p@oDG}AQCcE_@Mm@`@"],
+  ["Holland Green Linear Park", "Western Adventure Loop", "mbbGk}mxRmAkFWh@M~@rB`CVxI}BxH}AvCQz@Jx@lAr@\\d@ yjbGcrnxRGFHZfAfBrAxD^dB"],
+  ["Hougang Ave 3 PC", "Central Urban Loop", "ccgGsbbyRR}@sSmGQSyMuCaP{Bs@c@_@i@uA{Fq@BWi@ cpcGa{ayRJg@eAgFmCwHeFaKeEiFyB{Am@?sDhEwCdIsC~DsAbAqBt@wBd@kIj@qSzCkA^qAv@oDbAaDJ{Go@{\\uK"],
+  ["Sungei Serangoon PC", "North Eastern Riverine Loop", "ynlGwwdyRoAd@y@DiCo@kH?yASmC_AiDiCmBoC{@qBy@yEYiDe@_G`BaKNwDW}Ao@{Ae@g@gFyCgBk@aLkCuDyA"],
+  ["Adam PC", "Central Urban Loop", "ozbGcetxRy@ZeCfHbAlDCjBN~@d@P`BvAlFzCdDdAnALfO`@fCT"],
+  ["Simei PC", "Eastern Coastal Loop", "evbGianyRcJaM{AgCEYWCg@q@e@n@[CE[cBkCm@GmBqCgB]uCS_FAgANEOe@NHVoJlAe@GgFxAqCxAgJpG^d@eFzDU[iGrEO?iCeD_Ap@"],
+  ["Siglap PC", "Eastern Coastal Loop", "krcG}sgyRc@V\\tA`Cu@`CIhCjAJND|@`A`@`@`ABl@R\\XNVr@Ad@^pApAxBf@lBBj@`@h@@~@j@\\lA`CJhBt@t@jBfEHf@UfAB|@|@l@NO@m@XI|@~Bk@_BrAm@t@`Bm@eBvS[RHpDcGvD[LGI]xH{@c@uCvAAj@dDz@]tDw@~@GzBm@dj@uPr@c@@W^QvE}ABH^GGa@zQeGhP{B`@|B"],
+  ["Central Catchment PC", "Northern Explorer Loop", "ompGoalxRkAM_@JgAGa@Nu@EYUk@BOWyAe@[H]Ca@U]Bu@\\Yg@i@M_B_Ae@Ai@VeC\\{@@mBk@aARoC@s@K{@Tw@?u@NcAr@m@c@sAM_@L_A@kAWqBG_@S"],
+  ["Yishun Park", "Northern Explorer Loop", "{tuG}lxxRLa@?]`@UJwBX}@zCoC|@}A|AkA`AsAFm@ZQ^@VTBf@ZNhBrBA~Az@p@ZbEVC\\JLP@^[`@m@?W]Bg@}ASg@kAo@t@UFc@GqAjA}BPEXJd@ST_@?}@[BPVNHRQ~@"],
+  ["Alexandra Garden Trail", "Southern Ridges Loop", "{rwF_|pxR_C`@eGZmACwBYqDiAqIoBsAKuBX{G~BaBv@"],
+  ["Villa Verde PC", "Western Adventure Loop", "sinGmsgxRLzBAlF"],
+  ["Old Upper Thomson PC", "Northern Explorer Loop", "u`lGkyuxRmB?w@LqBz@}B|F?dAZzAv@dAtAjA\\r@?h@YdAyCnCWd@Z|CM|Aq@|@gBbA_@rADhDdAjFHhASz@a@PqAO{PwH{ISeFbBi@x@@~@~@~CFp@g@nAaA\\c@DcCg@k@e@yAsCmAc@cBp@wBRwF_A"],
+  ["Dairy Farm Nature Park", "Western Adventure Loop", "eciGwllxRq@PyAjAeEh@uDhA ogiGycjxRBWpASj@oDsA@qAkABaAP]e@_AIg@Z]yBeF[uAH_C_@W?Ur@}AJu@yA_DKaA`AiHb@gAp@s@~AaAhAYx@CZ}Ac@cDDmD"],
+  ["Bukit Batok Nature Park", "Western Adventure Loop", "gdfGcwixR{AjCGnALl@d@z@nB`Cd@`Ek@tCoAbCW^q@C"],
+  ["Pandan Gardens PC", "Southern Ridges Loop", "_maGo~fxR`B_@f@DNP }iaGgvfxRl@eEAGc@N[AWYAWP_@\\EZLVd@@o@\\SXqA ghaGk}fxRBl@QjAlAVN@f@yBj@a@S`@R^VDTIJg@^f@f@D ccaGs}fxRf@?PT g_aG{zfxR^c@n@@l@t@`OfH"],
+  ["Jurong Town Hall PC", "Western Adventure Loop", "qxcG{ycxRwCtBkDhBqBv@_Cb@iBJsCGAIi@AeB]_C_Ao@A escGw~cxRuCfC skcGefdxR[DiEzE u`cGovdxRm@zAmFrII^I? _jaGavfxRDl@cBrJm@~B[pD"],
+  ["Sengkang West Way", "North Eastern Riverine Loop", "appGir~xRAxAbAI\\JFMpBk@xDcBPDPWvAYvAAvJb@h@`@HuAP[ZeIGeAUq@MuAD]cBcL_A_EJWBcBfBiQ"],
+  ["Sims Avenue PC", "Eastern Coastal Loop", "w|`GgnfyRm@JnEv]nA|Or@fEzCvWaD`@xCdW`A|L"],
+  ["Paya Lebar PC", "Central Urban Loop", "_pcG}zayReJbCiPjGsCnA"],
+  ["Stadium PC", "Central Urban Loop", "o{}Fo|}xRxAi@b@y@KeAcCmCi@uAd@qAd@]"],
+  ["Siglap PC", "", "qldGg~hyR{BoHWkCn@}DfEuPNqBUuB gzcGuvhyRaC\\mHdBUC]iC"],
+  ["Sims Avenue PC", "", "cw_GwkbyRcA@CeAuA[kDWqBFEJk@FUQG{C[}EQKy@H _l`GwicyRd@EDSgBsO"],
+  ["Tampines PC", "", "u}dGqckyR]@cKeE]c@kA_@iC[oAB@}@_@e@?kCLq@_@qDe@kBsBgEq@y@i@WFi@m@y@k@GK_AaEkGcAoCFWqDyM ckgGgxnyRzFjB@V`@TZClElDjA~A`@z@hFtTLB\\rA"],
+  ["Lorong Halus PC", "", "wznGudiyRcBoAO_@DMxQkT`Ak@hHkC"],
+  ["Seletar West PC", "", "urpG_s`yRIrDLd@JjDJne@ZbJ"],
+  ["Siglap Linear Park", "", "cx~FgpiyReAKwBHiCZiKt@e@Xw@|@wk@dS"],
+  ["Play Corridor PC", "", "_ucG{{hyRz@OK[BQvAWH^fCc@TLvASl@WjOcB"],
+  ["Coney Island PC", "", "mrsG{xfyRKoBrBc@nAg@jDsBfCs@lAOjFIz@Y|FyBdFuCzC_CpBsBpBwCp@kBp@kDd@mAfCoCtEkCxA{AlAkBjAkDV{BHgCSmBJuBH}@`@aArBgA`Cg@n@_@p@}@Tm@?eAXGAMnLoA"],
+  ["Kallang PC", "", "afiGkyxxRfBf@Ha@C_Az@yC gdbGub}xReHbEUjB}@`@eAxAAXl@C^S^m@QgA[YqBKn@aCMc@"],
+  ["Ang Mo Kio Ave 5 PC", "", "m~kG}_yxRHvEd@jJ@bGLpAMlHK~@}@bCuAnBqBdAMPeLlHa@d@Ip@p@zEbBhF`DjFpArCxD|EXfB"],
+  ["Potong Pasir PC", "", "mrcGsc~xR`GxAxBV?^"],
+  ["Upper Thomson PC", "", "ileG{zwxRuK_@mBWuDZeBh@mBdAfBhE ygfGymwxRyAxAq@P{CzCGGIH}B{B[gAi@aA"],
+  ["Bidadari PC", "", "asdGct~xRxHl@RGNVv@FRG\\TjCPREJJf@ARP`CR|@`@`BjBb@fBDjA"],
+  ["Mount Vernon PC", "", "_`eGei`yRa@b@fDxErArCf@hD?tBTLHj@Ob@RRVpCJ`@rAhB"],
+  ["Kheam Hock PC", "", "ewcG}atxRi@aBvB{@c@_A\\f@L@~AyBr@a@bB_@jBAtBz@ELJDrCt@xB^"],
+  ["Bedok PC", "", "s`fGyiiyRzFqK"],
+  ["Tampines Avenue 10 PC", "", "enjGgcjyRh@b@nBv@nLS^KPZ`@?"],
+  ["Tampines Avenue 9 PC", "", "yvhGemkyRPMDs@IkLKyEISVI@w@KMRi@AoG"],
+  ["Pasir Ris PC", "", "qpkG}inyRS_CFk@u@{JHSMQeAJ"],
+  ["Loyang PC", "", "umkGiopyRiF_Bs@s@Me@RaB_@Mr@m@n@EbCcCqIqIK?aBwBmHaOMi@iEcJtJyEfC{B^Bp@d@zFhGtCuC"],
+  ["Coastal PC", "", "ue_GglxyR]eEV{CLi@Za@|A_FBa@d@_A~AaFPgAZ_@v@uDAeAHg@GiBOc@IeAe@wAa@e@[}@_AgAm@Yk@q@o@]sC}@iC[q@FgF]mCIg@FoD]QFy@MGScBW wc`GaztyR~DkHxAgH]qBdAo@d@sCl@gAd@oBv@kAW_D"],
+  ["Old Upper Thomson Road PC", "", "q~kGawuxR|@lBz@r@l@VjABbHu@fAJpBl@`@Ed@Yb@wCVg@fAs@`Be@bE[zBJrDnB^HtAQ`EmB"],
+  ["Stadium PC", "", "sv|F{y~xRsBeAgAbBYTsAHc@Nq@j@eBp@}BCw@HaChBw@NwBJ}A|@"],
+  ["Geylang PC", "", "gk}F}h`yRlDnD`HhI`CpD ij~FgdbyRUeBc@_AaDyAeAeAe@y@"],
+  ["Jurong PC", "", "kgdGqw~wRfFv@Ny@MYc@DuCa@ eheG{caxR?Qu@DiCs@oBQY[Sk@NyEI}CRsAr@kBHkBp@cBD}D mpeGwlbxRBk@bAB|A_CPm@NaCj@eAdAc@bH_A|Bq@v@o@\\qAT[bAc@`FsA~CmBFY{@oA"],
+  ["Kranji PC", "", "sqqGo~exRWMMXTJO\\ZNKnAsC`KoBtCsB`BuAn@kDx@cDPyCQ}LcBgCCsAJuh@vL"],
+  ["Pang Sua PC", "", "}_qGiigxROf@oDh@sAr@{AxA_AtBk@`CsAhMCdJ"],
+  ["Bukit Panjang North PC", "", "u|mGeahxRo@cAwEmEi@mAyBoI_DsUI{A[a@OoDJk@\\}Y"],
+  ["Singapore River Promenade", "", "gxzFgu{xR_Bl@`@cSNM"],
+  ["Marina Promenade", "", "atzFyj|xR_@{AAu@FyBJ[FeGKuA}@sAqAi@kBA}EVcWnBcBn@_EZyLc@qC_A{BqBmBsCY{@mAuBoAgAk@cBQIeBFwBQiBLsAaB"],
+  ["Mandai PC", "", "_lrGg_kxRW`F_@VLz@KvFHH@dJk@zIMdKk@lDyDtJq@tDM|BZvIf@rHKb@^`@n@?UnAhBF@d@"],
+  ["Central Catchment PC", "", "_npGe_lxR\\P~ANx@b@x@z@FhARRVG\\gAbAVPZ?^Yt@OpCNZXJjBfBp@XhAHnLe@|B_@n@Yh@q@xAeAfA}AhBkAh@KdCEzCn@`@CrByCb@a@pBiArA]pE[zDmAp@L^XRh@VfCz@n@dEGlCJrGlBvAH~CSfGkAXU@SOW@o@RqA\\k@`Aq@~Am@xBI"],
+  ["Changi Coastal PC", "", "ufbGwusyRAXlJxCPVzAn@rLnDfBAtAg@t@u@dCaFnMhG"],
+  ["Changi Airport Connector", "", "ahgGoguyRlIhCr@~@fAr@h@Pv@@u@bCDXdEtAz@h@`F`Bj@v@h@RbAFFNhAn@vJzChB^NGHJb@S|BWhB^FGf@B`@b@rH|BKXt@TFQzC`ARMfAoCjNnEJUXHL_@rBn@Vw@tBt@xBuGzCQrg@bP"],
+  ["Changi Point PC", "", "knnGoyryRzD}BjAqA"],
+  ["Bukit Panjang PC", "", "u|mGg|gxRKC[p@gBdAiDtA"],
+  ["Ang Mo Kio Ave 8 PC", "", "_ykG{yyxR~De@rPcA urlGcmyxR`DsC~AeAvCgAzDq@"],
+  ["Pioneer Road North PC", "", "oidGu`|wRmElAgEpBwKvH_@g@UAyIzGuFpCgA\\k@E}BcBmBqByJiIc@Ku@i@IUyCwBOHi@] etcGsd~wRBno@JvKc@P@t@u@D]V]KgIz@"],
+  ["Punggol West Bank PC", "", "w|nGgf`yRKMaBCcAOoB{@iAiAk@gAi@c@i@oAOE"],
+  ["Sungei Simpang Kanan PC", "", "eqxGmivxRjAd@tHxAj@VQX`@VZe@`BLjBd@z@f@xFtE|AhEf@nCEh@"],
+  ["Yishun Dam PC", "", "uytGuy|xR_Q~e@iA`Cs@z@eEfCiBvAm@r@iEtHyBzC"],
+  ["Seletar PC", "", "}ksG_c|xRRNw@hAtAVj@`AnCzBRp@l@x@|@DjAjAj@|@lAdEjAd@n@t@rAn@z@jBFr@f@PV\\x@hD~@tAhDzBdBf@t@|AXBl@ObA^"],
+  ["Bishan Road PC", "", "cchGcjzxRqLeGQMOi@"],
+  ["Ang Mo Kio Linear Park", "", "_~jGy}yxRzCcAhBwBpDgB~Ai@ wulGkgyxRg@ByElEQBQmA|A}AoBiAkAEwFdB"],
+  ["", "", "yesGefgyRxAkBzDwDpCuErEcF`Ag@jEoAvAsAlA_Bt@aCd@qElI{RnA}Bh@k@nEqCvFqC`Bi@|CQz@U qdiGiqjxRxBaDn@i@nBcAP}@IcC]cDDm@GK _v_GozoyRL_@yCqGJc@lAy@Ae@ {y}FsdiyR_@LmEaGDe@~AuCQ_Dm@q@a@kAkG}G ml_G{ynyRt@[FYFq@MgCHq@qAsDQwAmA_Ce@g@gA?k@S upxFea|xReCyAgJmE{B]mBqBwFwAoDk@qC[}EM slxFaf|xR|CuFNaAqRyKyAmAaAiAgAsB]cAAs@Ou@KCMiAFcEZwBVJ q~yFwd~xRjBf@pAv@z@p@bArABt@[p@}B~AMd@Zh@ }ceGcdaxRHS`@Gr@s@jAo@~AsCTuAr@eAjAe@rAeAnA[j@a@RYX{Al@o@H_A^c@fGYbCc@bCoApAcA~Aq@^DbA~@h@TbEv@z@l@RZRKl@N|BbBf@Lx@@t@M`@[^u@zAg@~@?vA^hAEd@Qz@eAdB}C?a@Qm@@q@jA_DDuAGgBuAwDM}@Hu@^m@dAi@`A?n@ZZIHYM[_@EiBh@ mudG}d_yRaAt@O^Bd@tCzD {xhGoflyRwBW}@o@y@iA}AkDw@mA qokGesmyRp@LRNn@Ll@EvFdA }xlGe_nyRnByEMaA }fcGcc}xRHA?c@}C@gMz@ umdGce_yRcB~Bs@zAW`BBrC kttGky|xR`@NAZVJ~@fAz@h@`DrAtDlBpA\\pG`@p@P`EzCXSnA~@ mo{F}pmxRTZ`@BjBdBPAdDsD^{@LuAk@kFaCsA]J {byFaloxRFN^KUX@Hb@EY^b@GYXWx@DD^a@Wh@BN ok{FampxR_D~AX`AT@Jr@ _tdGciayR}BjB{@@OT?n@iA`A[KHuA{@}C_FcLwCoL wzdGgovxRViFGyD ejzFcikxRhAw@j@KLFvBiA`Sc`@r@aB@[\\w@b@k@nDwCC[Rq@`@[r@Ct@aBhAg@^C~@qAdAe@pB_Eh@m@RiAZm@?}@j@q@B{@b@mA`@kEfBmH?{@z@yAJgAPUvAQZu@Gc@FS`@{@r@w@`@oAv@_ALo@`@e@Jg@f@g@dAsCl@i@r@}B oggGmc{wR}@Co@a@_AGw@WcAq@Yk@ y`iGaljxRnAIzD}@bBDl@GxA}@d@CbCVnFOtA~@bGa@`Bg@Pu@Uq@}@g@aBe@cB_BWo@ ckiGynkxRr@YZFJR?~AYxCl@x@@T_AdB }|}Foi}xRbCs@hBoBHkE i_oG_ewxRLEzW|HZZ`ArDz@n@ aowFmypxRbBd@vDdCpA`@ wsjG}mmyRhItAvGxA"],
+];
+export const LONG_ROUTES: Row[] = [
+  ["Rail Corridor", "", "ctwFcbwxR|A@a@|Ga@`BODqAvBqElFgGzI}DnEgKrN_AdBq@fBYrAW|CBfBd@tGCtAQnAoAlDwKpS{FrLwA`Gg@rFyBd|@UhB]fAe@dAqAvAu@j@{Bz@}C^id@^iFVwB\\aB|@oMtKmC~@kHtAwH~BoVfLkInDiFnA_MpBsBv@gFbAaBn@}B~AmB`C{CjFsA|AqNnKwFjC}FpAmEvAmC`BkE~DsD~AaC^gDPkb@j@aHRaJBMOsEFcATwFN iaxFuwvxRz@n@x@NnA|@VpAx@r@ _jnGeogxR~CuA {quGecixRgBfC_Ap@gAViNdAyMnAgFEu@Pe@Zeh@yd@fCqC a}qGwrgxRmKkAgC@Sg@yQxAaT~BoGf@eCc@kAe@iDc@kPiHIk@qAw@q@QBk@Us@w@a@CMk@iFaA}EyAeD}AsCYUc@Ce@_@ c~qGasgxRN[ZFwCtLS^JNb@?NMCY\\gBjBkIbg@bLhDl@pD\\rGA`UkB ghoGuggxRxLaAlDc@pBc@lFqB s`dGyvlxR}DJyAPwCv@uAt@{UjPgn@zc@cDlBaBn@_RvFaFlB}DdCiGdFqCjBcD|@sDZeCAaJu@kBGqEJsAR{AX_DhAuQxKoHjDIBC_@HOQMc@JKPZf@iAXsRnC{Bb@}DnAcQdHw@qC?e@]O_A`@ERXRr@rAh@~AcGhC]b@s@pCuUbQaUnKsB^iENCNj@FI~@PNNWGcEN^?e@SGR?@cE erwFcbwxR[iY"],
+  ["Round Island Route", "", "wczFue~xRzD`@tAb@pAv@nBjBNXBt@[p@}B~AMd@J\\^TlCSPLNRAZYTy@P cswFc|pxR{@PyCRqGJaDk@cCu@cAKeG_BcCEyIrCqA|@cHnC{AHoAWsD{AEKiCeAiFiC_BoBm@qAGy@c@Ce@d@G`@UD{@v@{DxD}GhHCPe@VGXYDo@n@UWKLYSkAhAgAu@}JoDeFqC_CyCEq@Xg@Bg@uB}Ey@j@_@eAfAq@Y{@d@oAr@eATaAbCoFf@wFDqCNmAJEAk@PQ_@IB[ZKd@qJ`@w@PyBl@yAtBgCdA_Az@uAPKz@GqB[Fc@~ATA_CzA_[d@oG^sJEw@}@kCm@}D}@eO`C{NcA}QEaFDW\\[q@qAjA_@nAO`ADbCj@ZC^w@h@oC`AyBp@{CFy@]kBm@s@qAu@x@cBu@g@]{@KaKe@gC_@i@Gm@b@}@bCHpA_@dBwAn@}Ae@}ACc@oBgFGe@RwAMYXqATLEDoB{At@_B~BuDb@E~KkHh@aAGi@u@{@iBeA}A}AkE{BOwABsIOw@Tq@LqGu@@_Bl@`@cS^Sj@AlUTkD@rAcFXa@fAsGjAwB@sBV{AdBuBd@qCnAqAp@mC|D}GnD_F`AeA~EwCkKaPaA~@aBv@}@zAkAhAIVeHdGaHrEkGfDeH~CiMbEaMvCSk@q@_HhC_@Io@u@EMu@@q@\\uBe@wDc@iBOiLjA}CbEyDr@iADs@Is@SQcC]gCgAeB{BWgAFy@n@mAUcT?iJh@}IWsLd@{KBoCi@cIs@iHk@wMqAwH@sAe@cDuAmEIyD_E}Oy@}FsAaCaCuLUg@GcAJ}CMyAmBqEaAqDu@}@KaAgAyDMc@_@a@c@yBg@gAg@yEBcAi@gAm@o@aBwF{@iG_@eA_@eEo@yC}AqE[}CCcF]qCq@_BEiDY_BiAmEyAkSYaCc@{BkAuAEaAV_C]kCSc@wB{BBS]_Dc@oAWOsAgEsTgx@QwANqFw@yDR_DsBsHy@kC_AmB_G_So@qEkAwBg@}Ae@oBuA}J}@qDaAmCeAyAyAmAm@iBJ[`HaCLYqA_GcBcFGk@J}BIq@q@qEiAiDu@_HOuD\\kDo@wD[_XcA{BgDiB~EuFDgEa@gBm@yERy@hAkA@QUe@D}@EI_DeAi@@{@YpEiNfAaGb@wA\\UMUTu@^OLcApEuNpPeh@z@mBxAoGAi@ZkAJuA@gEgA_RMe@H}CXuAZa@|A_FBa@d@_A~AaFPgAZ_@v@uDFyCa@gDe@wAa@e@[}@_AgAm@Yk@q@o@]sC}@iC[q@FgF]mCIg@FoD]QFy@MGSwB_@cqAka@cz@eX_~Asf@_D[sEP_Dv@oB`AcAt@kAnAmArBaCpGe@p@iB|FUP?ZFBOb@QLAXa@`A}PgFaM`_@y@xBmAt@w@bC@PrAt@Rx@IvBo@jD_CxFkAxDgC`Gg@n@aAf@uBFk@|A@hBp@pBxC`DZx@h@nCL~BAbB_@lC{FlRUJqBE[dBG~A_@Du@AmA[q@FgDI_@Tc@?g@gAoAyA]Mm@DmBpAyBr@e@XwAXgIrCiAP}KvD_JpAwG`BgE|CiAJs@p@sCj@wAh@_EvBmAb@{HtEeA|@iAhCk@~Fo@|BBbC[z@o@~@@|BiAdDm@pCi@hAs@hDIbA]l@_@~Aq@~AbC|@Id@z@jBnBb@ITRBIRh@jAHAp@tCoAXEXiBdCw@lCeAbCS`Cp@bCl@lGSpCQVQ|@P~At@fAtA|@fDxAjAx@pAhBdAvCJGx@^VEfAqA`@u@^wAh@}F\\m@t@WzAnCpA~AhCxAfB^`DF`Ja@`QW?x@~BAxAp@|Bf@|Az@rPpPj@Hf@VJVh@RlC~CxIvInGfH`Ar@bMrL|E`G?dAiAdAyDzBc@HMZZr@i@Tc@o@UImJjFwAVgCC_AMSHsI_@aC`@m@ZSGkAlAcAjB_@bBkBrR@n@MJNnNMPaANsEF?x@cGFgA[m@e@aBq@iCUiCdB qvnGeaiyRSXOKSNUGmDrEgQxOu@aAcGnEYg@c@AwAfACQd@a@E_@UCe@n@MGz@qA@y@eCyDyEkK_@s@k@]s@GaARk@h@e@vAgAvAyFKmAd@]`@qIzQ_TfV}C|B{UrKgGhAmQdBqDNeCCoA\\qAdAoCnAgCd@}An@eAlGGxBL\\`AtNlEzD_ApHBvB`@vDfAtCpCbGxBnDfEtFzCnB`CcETPXe@NCrB`Ah@O\\BXh@In@JTpBr@HS^LITh@VwAfEBNnSlH`ChAd@b@n@_@J[?{AMdCVV^ALKH_@EaBGvDVnAt@r@j@DRPLn@n@f@Xl@zK|JvAhB|B`EpDpJvBbCjBlAnCr@xGTbAEMo@DW`@Y`@Cz@v@j@Bd@b@HlAIpCm@`CgAxBVvB]Zm@Q_@FW^KbBXpAYX[~@IhELd@JjDJne@^lKVl@OTo@BiD@QWm@LiA`AeCbAu@@e@V_@Bua@aEWA{@d@iBsBg@r@?f@PDfAhAv@jAnJ`RfBfC|BvBDzAjARvAnBt@@XX@XRBnBdBtAvBPj@TvCKfBU`AaBfDaE`HiBrCSFBVWb@Q@IUoC}A{@UyDEu@K}@_@}AoAiCqAoDkAgCa@aCO]HmDF{Gp@qETmDKiBSaFqAgRqJcAu@c@n@Y@Q^gRxh@iA`Cs@z@eEfCiBvAm@r@iEtHyBzC otlGkjnyRIw@ wunGq`iyRcGsEO_@DMxQkT`Ak@dOqFx@i@dAiA|@a@j@q@tIsP?c@Ua@[Qe@GiLyE_BsCcAcApBcBwB_AuBPg@r@kA{@[q@Eu@T_A`AoB|@mAbBkA|@yCvAkBJk@d@m@\\sAlBkBjCYr@kA`AwCP{Av@wBbCsCRiA@oBJa@X_@hCq@f@mC@m@iAMSMAg@f@}@jAmEO_BHu@j@cC^m@hAWz@Nz@aELy@]ScBUUeBZwBr@eA@kC_@cAdAwF?_@a@aBDkB^{@g@cAIkBm@eBCiFeA}Ba@_HUa@ }pmGoekyRDI afzFm_qxRYS"],
+  ["Eastern Corridor", "", "}maGufoyRf@s@}@s@r@kA aebG}lnyR_Af@m@_A{@b@ mv_G}loyRSB]mAuC|@nPjj@W^FTgAT}CsDmWoCaCKo@yBk@iA@S]]qBaF}@yCm@NUCCcAoIqPwE~FQf@g@^mRfVuBnAqBnB_@KuKfGw@eABOpLiG~EaDzZe`@ cxbG{cnyRk@b@z@lAa@?gTlMe@mArTmM cocGitmyRsCzBoEn_@GPsAMYp@lAHVTaBjNw@w@f@x@i@w@EBj@t@cAv@s@w@pBrCo@zEu@bB_QnQa@GUYFITLlBlBkA~@m@VFXZ^ esdGeujyRS@{AbAwAXgAp@aCpC}FhJ}ErE_DpA[\\wAdDMjAaAjA]|@{CzEmBrERlGd@nDtAnDzArH~@tCT\\r@f@|HvC~ADvBi@h@LhAn@ZBaAuCnAq@`AKtDp@hBSNMrCmHf@yBZo@XoD^{@M{AXuBt@qBs@aEoBgGQyBn@}DfEuPNqB]uCo@OS_A}@a@Eo@Ye@gC}A _cfGk{hyR_BKeAh@BHk@^}AcBoAaAcDeBsAe@C_@q@E}EkBwPwHIQa@EMUeCw@qKyEKY_@@i@SC]c@?uFsAcCG[WSJu@@EGKUHGB}EAmHKgBTQ?m@OMBwOGw@TW?y@OKPMDs@IkLKyEISVI@w@KMRi@?qJGWDiHUqFc@eCg@}A}@}BuAgC_BmBuMmMm@y@}@i@W_@K_@D]h@wCMCO~@gASNs@a@Ic@vBcAYi@xAc@]iCm@wCWuEA?eAOeAm@H?ZQXClAoDAu@h@_@KiBJgMtDeC`AgBTm@EAM_JEDqAKk@uGqAuBq@s@CyAm@mBOwAw@ gpkG_gnyRBf@"],
+  ["Coast-to-Coast Trail", "", "izhGspxxRQ]eC{@oB]mAGgAe@{@iAe@C[PGe@qCkAgATiC{@eKwGaAc@oBe@aAIOHGi@m@?_@b@MQuAIoECmALgRpD]A?cAsBJKa@oC\\}AAOs@cAWg@c@I]BgAg@KCRSEdAoINOHo@KQdAyGvAwXNcFLK@m@OOJkBe@aGa@kBy@oANUG_@iAyFSO?u@{DuSIICq@sA_JUsCOsNMy@DiAOaJM}AGuJKkEQiAH}@GwHM]][mL_@eEC_BM?u@gA?Ae@p@\\L_@cKiGoEoIeAy@yHy@iFwC}Bs@}AUeAGiLJ_AKw@g@a@m@sC_J_AiBk@}@qAiA}OaFq@{@{AOoC_AaBAy@a@gAGs@UcAFyGWsAW{@[kBmAsAqAc@q@qDqJ}BaEwAiB{K}JYm@o@g@Mo@SQk@E{@}@QeAFwDD`BI^MJ_@@WWLcC@oHT}A|@kCJgAn@aCv@uBfCgEJcAIk@i@u@q@_@sBo@{AOqCC_Dz@_B`Ag@Lm@Ke@cAF}Fv@yC\\kA~@{A`@_BnD_GrAwAlBk@~BAfD^|@MnAiBT}@d@oFjA_DdCmCfDwBj@i@nD_F}[ySSAkMrFsI~DgGhAiMnA i_lGikyxRW`CQR cjlG_k_yRKT _neG}ibxRk@MQZMB@wCbAB|A_CPm@NaCj@cAdAe@bH_A|Bq@v@o@\\qAT[bAc@`FsAfDuB?Qa@q@eA{@w@McDCOCBW[DL?LaAPEcCY?}Dm@g@~QyWFSOwANo@m@m@KiAM]c@_@oFgDg@FQM]WGo@wGuDk@o@aJeGc@s@Mi@Lq@dGgMr@u@tBq@dA`@eGaCAYf@iAFB_@t@SKXm@ESeDaB}J_Ki@u@Is@tCiOBq@KsBc@wAk@cAaCaCQ[@e@OCeAn@CTh@RiBt@qGlDS[YPy@a@U\\_EuDeBiBw@mAcAuLKO_@MUDuEbB}@NWyArGsBnB]xAKlMEj@YJc@?eBGgF]gDeA_GOoJ}@sCmFyLWQB[YiAjAm@NWdBo@`GqDz@s@pBeDvEiKASPEhBuCnDeEhBoAjBkB`@?~@u@ akaGcasxR{Dg@e@k@k@JaAC}Nw@qDEkAQgBq@wGgDoB_B_@KS}@DoBs@qBOwAfCqGv@STo@ZGJ[eA@uGoAoC}@u@AqDx@k@f@aBdCSGm@yB\\bAwBz@pAlDO\\qDm@gPuFgB{@eC{BmAyCeAsEyByJc@aENyMl@}Cr@mBOuHd@{IM_FqAgE}C_Gw@y@Qq@Bi@k@aB_BiD_@c@}@Y}HWCj@}DS?KS?JuDcBDyD[sCHMYq@Eo@Xg@_@uNqAMOeEeAqNqEsEo@gId@ULeDXyCQ}EeAa@@ akaG{`sxRIdAP`@Wd@]vEDVi@xAEEqAvBy@`ADDg@`AMA_@`@kAhByCpF]jA[h@u@n@_BnCAT_KvPy@fBkGbUeBzHVNAJk@lAm@~B ggcGm`oxRsB`KLBkBlHEJICG\\ oocG{fnxRc@jB kqcG}`nxRkHdYFTb@TMV_@QMBK^ {_dGgamxRl@_C wadGa}lxRo@tC]H caeGgelxRSZXt@\\Vn@@Hd@~CvBx@zAb@FxEgDxAu@fA_Ad@sBGa@b@O\\qA]y@RSfAuD`@]Hq@ egaGo_gxRWJg@Oi@@}Ad@{QxHcARqJj@yARcAlA][MP[YHKMEgDR{BCmCb@_AIaC^wACuC\\y@IwBTgC?qE`@ koeGafaxRi@?k@Qa@aANyEI}CRsAr@kBHkBp@cBJgGV[`A@?FSHEQ"],
+];

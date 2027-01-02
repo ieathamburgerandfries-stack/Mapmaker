@@ -30,9 +30,9 @@ type Shown = { image: CanvasImageSource; w: number; h: number; close: () => void
 const files = new Map<string, Promise<Blob>>(), shown = new Map<string, Promise<Shown>>();
 /** Photos are kept packed; unpacked, only so many pixels' worth. */
 const KEEP = 60e6;
-let last = 0;
-/** Lets messages in, and says that the page is alive. */
-const pause = () => new Promise<void>((r) => { if (Date.now() - last > 1500) { last = Date.now(); send('L'); } const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });
+let last = 0, rested = 0;
+/** Lets messages in, and says that the page is alive. Asked again within a moment it goes straight on: a rest can take far longer than the work between two. */
+const pause = () => Date.now() - rested < 30 ? Promise.resolve() : new Promise<void>((ok) => { const r = () => { rested = Date.now(); ok(); }; if (Date.now() - last > 1500) { last = Date.now(); send('L'); } const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });
 
 async function unpackPhoto(b: Blob): Promise<Shown> {
   if (typeof createImageBitmap === 'function') try { const i = await createImageBitmap(b); return { image: i, w: i.width, h: i.height, close: () => i.close() }; } catch { /* as a picture, then */ }
@@ -85,7 +85,7 @@ async function photo(p: PhotoRef, most: number): Promise<Reader> {
  * finding the map's place, goes to a helper with a thread of its own. It has no photos and no app to ask:
  * it asks the page. If there is no helper to be had, the page does it all.
  */
-const LIGHT: Op[] = ['roads', 'parks', 'seek', 'marker', 'walls', 'together', 'junctions'];
+const LIGHT: Op[] = ['roads', 'path', 'parks', 'seek', 'marker', 'walls', 'together', 'junctions'];
 type Plain = { [k: string]: unknown };
 type Ask = { ask: number; what: 'photo' | 'get' | 'buildings'; args: Plain & { p?: PhotoRef; most?: number; box?: Parameters<Reader>[0]; limit?: number; url?: string; at?: LatLng; radius?: number } };
 type ToHelper = { run: number; op: Op; args: unknown } | { ask: number; ok?: unknown; no?: string };
@@ -94,12 +94,12 @@ const why = (e: unknown) => String((e as Error)?.message ?? e);
 
 function help() {
   const me = globalThis as unknown as { postMessage(m: FromHelper): void; onmessage: (e: { data: ToHelper }) => void };
-  let n = 0;
+  let n = 0, rest = 0;
   const open = new Map<number, { ok: (v: unknown) => void; no: (e: Error) => void }>();
   const please = <T>(what: Ask['what'], args: Ask['args']) => new Promise<T>((ok, no) => { open.set(++n, { ok: ok as (v: unknown) => void, no }); me.postMessage({ ask: n, what, args }); });
   const mine = core({
     photo: async (p, most) => (box, limit) => please('photo', { p, most, box, limit }), get: (url) => please('get', { url }), buildings: (at, radius) => please('buildings', { at, radius }),
-    pause: () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); }), most: 24e6, rows: 512,
+    pause: () => Date.now() - rest < 30 ? Promise.resolve() : new Promise<void>((ok) => void setTimeout(() => { rest = Date.now(); ok(); }, 0)), most: 24e6, rows: 512,
   });
   me.onmessage = ({ data: m }) => {
     if ('ask' in m) { const o = open.get(m.ask); open.delete(m.ask); if (m.no !== undefined) o?.no(new Error(m.no)); else o?.ok(m.ok); return; }

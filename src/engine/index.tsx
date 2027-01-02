@@ -22,8 +22,10 @@ import { pack, Packed, PIECE, unpack } from './wire';
 type Args<O extends Op> = Parameters<Core[O]>[0];
 type Out<O extends Op> = Awaited<ReturnType<Core[O]>>;
 
+/** When the screen last had its turn: each takes 30 ms, so not at every asking. */
+let rested = 0;
 const local = core({
-  photo: async (p) => photoReader(p.uri, p.width, p.height), get, buildings: fetchBuildings, pause: breathe,
+  photo: async (p) => photoReader(p.uri, p.width, p.height), get, buildings: fetchBuildings, pause: async () => { if (Date.now() - rested > 120) { await breathe(); rested = Date.now(); } },
   most: Platform.OS === 'web' ? 6e6 : MOST, rows: 4096, known, // a browser has 5 MB to keep maps in
 });
 

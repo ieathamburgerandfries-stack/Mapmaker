@@ -14,7 +14,7 @@ export type Stroke = { x: number; y: number; /** Which way it runs, 0..pi. */ a:
 /** A road; a line in dark green, which is a park connector or a road with one; the edge of water; the edge of a park. */
 export const ROAD = 0, GREEN = 1, WATER = 2, RIM = 3;
 /** What there is to lie on. `big`, `wide`: the part of the roads and the water that no sign would leave out. */
-export type World = { roads: LatLng[][]; big?: LatLng[][]; green?: LatLng[][]; water?: LatLng[][]; wide?: LatLng[][]; rims?: LatLng[][] };
+export type World = { roads: LatLng[][]; big?: LatLng[][]; green?: LatLng[][]; /** Those of them that a sign can be expected to show. */ listed?: LatLng[][]; water?: LatLng[][]; wide?: LatLng[][]; rims?: LatLng[][] };
 const worldOf = (w: LatLng[][] | World): World => (Array.isArray(w) ? { roads: w } : w);
 /** By kind of stroke: the real lines it may lie on. */
 const groundOf = (w: World): LatLng[][][] => [w.roads, [...w.roads, ...(w.green ?? [])], w.water ?? [], w.rims ?? []];
@@ -57,11 +57,12 @@ export function strokesOf(r: Raster, most = 520, as: RoadsAs = 'dark', ring?: Px
 
 /** A road with a cycling path on it, on NParks' signs. */
 const orange = (a: number, b: number, c: number) => a > 190 && a - c > 55 && a - b > 18 && b - c > 18 && a - b < 110;
+const isRoute = (a: number, b: number, c: number) => a > b + 30 && a > c + 30 && a < 225 && b < 130 && c < 130;
 const isGreen = (a: number, b: number, c: number) => b > a + 14 && b > c + 2 && 0.299 * a + 0.587 * b + 0.114 * c < 118 && a < 75;
 const greenAt = ({ w, h, data }: Raster, p: Stroke) => { let n = 0; for (let y = -1; y < 2; y++) for (let x = -1; x < 2; x++) { const i = (Math.max(0, Math.min(h - 1, Math.round(p.y) + y)) * w + Math.max(0, Math.min(w - 1, Math.round(p.x) + x))) * 4; if (isGreen(data[i], data[i + 1], data[i + 2])) n++; } return n > 4; };
 
 /** Spots evenly along thin lines, with the way each runs there. */
-function along(band: Uint8Array, w: number, h: number, ring?: Px[], k?: number): Stroke[] {
+export function along(band: Uint8Array, w: number, h: number, ring?: Px[], k?: number): Stroke[] {
   const side = Math.max(w, h);
   const R = Math.max(6, Math.round(side * 0.012)), gap = Math.max(3, Math.round(side * 0.006)), gw = Math.ceil(w / gap), taken = new Uint8Array(gw * Math.ceil(h / gap)), out: Stroke[] = [], rim = 0.03 * side;
   const mx0 = ring ? ring.reduce((t, p) => t + p.x, 0) / ring.length : 0, my0 = ring ? ring.reduce((t, p) => t + p.y, 0) / ring.length : 0, inner = ring?.map((p) => ({ x: mx0 + (p.x - mx0) * 0.97, y: my0 + (p.y - my0) * 0.97 }));
@@ -84,17 +85,21 @@ function along(band: Uint8Array, w: number, h: number, ring?: Px[], k?: number):
 }
 
 /** In no order, so that the first so many are spread over the whole sign. */
-const mix = (l: Stroke[]) => l.map((p, i) => ({ p, o: (i * 0.61803398875) % 1 })).sort((p, q) => p.o - q.o).map((v) => v.p);
+export const mix = (l: Stroke[]) => l.map((p, i) => ({ p, o: (i * 0.61803398875) % 1 })).sort((p, q) => p.o - q.o).map((v) => v.p);
 
 /**
  * Everything on a sign that has a real line to lie on: its roads, its park connectors, and the edges of its water. Each
  * kind has a share of the whole, or a long coast would outvote the streets.
  */
 export function drawnOn(r: Raster, as: RoadsAs, ring?: Px[], world?: World): { /** For fitting. */ strokes: Stroke[]; /** All there is. */ all: Stroke[] } {
-  const { w, h, data } = r, n = w * h, roads = strokesOf(r, 1e9, as, ring), all = [...roads];
+  const { w, h, data } = r, n = w * h, side = Math.max(w, h), roads = strokesOf(r, 1e9, as, ring), all = [...roads];
   if (as === 'grey') {
     const m = new Uint8Array(n); for (let p = 0, i = 0; p < n; p++, i += 4) if (isGreen(data[i], data[i + 1], data[i + 2])) m[p] = 1;
-    all.push(...along(thin(removeSmall(close({ w, h, data: m }), Math.round(0.0002 * n))).data, w, h, ring, GREEN));
+    const paths = along(thin(removeSmall(close({ w, h, data: m }), Math.round(0.0002 * n))).data, w, h, ring, GREEN);
+    // A route picked out in brown or red runs along a connector: one path, not two beside each other.
+    m.fill(0); for (let p = 0, i = 0; p < n; p++, i += 4) if (isRoute(data[i], data[i + 1], data[i + 2])) m[p] = 1;
+    for (const p of along(thin(removeSmall(close({ w, h, data: m }), Math.round(0.0015 * n))).data, w, h, ring, GREEN)) if (!paths.some((q) => Math.abs(q.x - p.x) < 0.015 * side && Math.abs(q.y - p.y) < 0.015 * side)) paths.push(p);
+    all.push(...paths);
   }
   if (world?.water?.length && as !== 'light') {
     const m = new Uint8Array(n); for (let p = 0, i = 0; p < n; p++, i += 4) if (data[i + 2] > data[i] + 30 && data[i + 2] > data[i + 1] + 4 && data[i + 1] > data[i] && data[i + 2] > 95) m[p] = 1;
@@ -396,7 +401,7 @@ export function judge(r: { w: number; h: number }, all: Stroke[], scale: number,
   const lines_ = field(all.filter((p) => (p.k ?? ROAD) !== WATER)), shore = field(by[WATER]);
   let must = 0, got = 0;
   // Of a dual carriageway both sides count, which is as it should be: it is a wide road.
-  for (const [l, has] of [[W_.big ?? [], lines_], [W_.green ?? [], lines_], [W_.wide ?? [], shore]] as [LatLng[][], typeof shore][]) for (const p of spots(l, 2 * cell)) if (inRing(frame, p)) { must++; if (has(p, FAR)) got++; }
+  for (const [l, has] of [[W_.big ?? [], lines_], [W_.listed ?? W_.green ?? [], lines_], [W_.wide ?? [], shore]] as [LatLng[][], typeof shore][]) for (const p of spots(l, 2 * cell)) if (inRing(frame, p)) { must++; if (has(p, FAR)) got++; }
   return { on: shares.reduce((t, v) => t + v.v * v.n, 0) / n, seen: must ? got / must : 0, length: must * 2 * cell * scale * ref.metersPerPx };
 }
 
@@ -426,7 +431,7 @@ function weigh(r: Raster, d: ReturnType<typeof drawnOn>, scale: number, l: Laid,
  * kilometres is eight metres. Now every bit of road looks for the real one beside it, and each part of the sign moves by
  * what most of its bits ask for, across the line only: along it, nothing can be told.
  */
-function polish(r: Raster, all: Stroke[], scale: number, got: OnStreets, lines: LatLng[][] | World): OnStreets {
+export function polish(r: Raster, all: Stroke[], scale: number, got: OnStreets, lines: LatLng[][] | World): OnStreets {
   const side = Math.max(r.w, r.h), o = got.pins[0].geo, ky = 111320, kx = ky * Math.cos((o.lat * Math.PI) / 180), m = got.ref.metersPerPx * scale, reach = Math.max(12, 0.009 * side * m), cell = reach, flat = (g: LatLng): Px => ({ x: (g.lng - o.lng) * kx, y: -(g.lat - o.lat) * ky });
   type Bit = { x: number; y: number; ux: number; uy: number; l: number };
   const box = got.pins.map((p) => flat(p.geo)), x0 = Math.min(...box.map((p) => p.x)) - 0.25 * side * m, x1 = Math.max(...box.map((p) => p.x)) + 0.25 * side * m, y0 = Math.min(...box.map((p) => p.y)) - 0.25 * side * m, y1 = Math.max(...box.map((p) => p.y)) + 0.25 * side * m;

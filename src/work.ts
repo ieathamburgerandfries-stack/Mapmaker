@@ -11,6 +11,7 @@ import type { Settings } from './lib/prepare';
 import { fetchFootpaths, fetchParks, fetchRegion, fetchRoads, fetchWorld, inSingapore } from './lib/osm';
 import { connectorsNear } from './lib/pcn';
 import type { ParkFit } from './lib/parks';
+import type { OnPath } from './lib/pathplace';
 import { anyRoads, OnStreets, RoadsAs, World } from './lib/roadslide';
 import { realNet } from './lib/net';
 import type { Network } from './lib/raster';
@@ -336,6 +337,12 @@ export function seekRoads(m: MapDoc, at: LatLng, note?: (share: number) => void)
   sign = { key, done, heard };
   done.catch(() => { if (sign?.key === key) sign = null; });
   return done;
+}
+
+/** Places a park connector's sign by its path alone: needs no connection. `at`: where the photo was taken or the phone is; null: anywhere. */
+export async function seekPath(m: MapDoc, at: LatLng | null, note: (share: number) => void): Promise<OnPath | null> {
+  const plain: PhotoRef = { uri: fileUri(m.plain ?? m.image), width: m.width, height: m.height };
+  return run('path', { image: (await cleanOf(m)) ?? plain, photo: plain, width: m.width, at: at ?? undefined, here: !!m.takenAt, ring: m.ring }, note);
 }
 
 /** The same for a map of a whole region: when there is nothing like it close by. */

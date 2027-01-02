@@ -12,6 +12,7 @@ import { encodePng, pngWriter } from '../lib/png';
 import { Park, ParkFit, placeByParks, surePark, withRoads } from '../lib/parks';
 import { drawIt, drawSheet, drawStraight, finish, inksOf, Look, lookAt, preview, Reader, Settings, Straight } from '../lib/prepare';
 import { buildingOutline, findYouAreHere, lightLines, Raster } from '../lib/raster';
+import { OnPath, placeByPath } from '../lib/pathplace';
 import { OnStreets, placeByStreets, RoadsAs, World } from '../lib/roadslide';
 import { bareBeyond } from '../lib/cutout';
 import { findRing, ringOf } from '../lib/ring';
@@ -143,6 +144,12 @@ export function core(host: Host) {
       const { raster, scale: own } = await small(a.image, 1000), scale = (own * a.width) / a.image.width, e = a.ring ? null : findRing(raster), ring = a.ring?.map((p) => ({ x: p.x / scale, y: p.y / scale })) ?? (e ? ringOf(e) : undefined);
       const fine = a.photo ? (await small(a.photo, 1600)).raster : null, mark = fine && findYouAreHere(fine), k = fine ? raster.w / fine.w : 1; // the pointer is thin: needs detail
       return placeByStreets(raster, scale, a.lines, a.at, { as: a.as, ring, mark: mark ? { x: mark.tip.x * k, y: mark.tip.y * k } : undefined, north: a.north, range: a.wide ? [8000, 60000] : a.as === 'light' ? [300, 4500] : undefined, pause: host.pause, note });
+    },
+    /** Places a park connector's sign by its path alone, on the lines the app carries. `at`: unknown if left out. `photo`: the view as photographed. */
+    async path(a: { image: PhotoRef; photo: PhotoRef; width: number; at?: LatLng; /** The photo was taken there. */ here?: boolean; ring?: Px[] }, note: (share: number) => void): Promise<OnPath | null> {
+      const { raster, scale: own } = await small(a.image, 1000), scale = (own * a.width) / a.image.width, fine = await small(a.photo, 1600), mark = a.here ? findYouAreHere(fine.raster) : null, k = raster.w / fine.raster.w, e = a.ring ? null : findRing(raster);
+      const thin = await small(a.photo, 1300);
+      return placeByPath(raster, scale, { at: a.at, mark: mark ? { x: mark.tip.x * k, y: mark.tip.y * k } : undefined, ring: a.ring?.map((p) => ({ x: p.x / scale, y: p.y / scale })) ?? (e ? ringOf(e) : undefined), routes: { r: thin.raster, scale: (thin.scale * a.width) / a.photo.width }, pause: host.pause, note });
     },
     /** Lays a park sign's green areas on the outlines of the real parks around. */
     async parks(a: { image: PhotoRef; parks: Park[]; lines: World; at: LatLng }): Promise<{ fits: ParkFit[]; sure: boolean }> {

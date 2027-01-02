@@ -51,6 +51,8 @@ export function filterMaps(maps: MapDoc[], folders: Folder[], query: string, fol
   return shown.sort((a, b) => { const x = floor(a), y = floor(b); return (a.building && a.building === b.building && x !== null && y !== null ? x - y : 0) || b.createdAt - a.createdAt; });
 }
 
+/** A park map still called what the app called it. */
+export const UNNAMED = /^Park map \d+$/;
 /** "Map 3": the first number not taken, so deleting maps never leads to two with the same name. */
 export function nextName(maps: MapDoc[], stem: string): string {
   const used = new Set(maps.map((m) => m.name));

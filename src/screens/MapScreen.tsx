@@ -31,9 +31,10 @@ import { certain, Placement } from '../lib/slide';
 import { over as onMap, squareByGround } from '../lib/level';
 import { OnStreets, WELL, World } from '../lib/roadslide';
 import { applyH } from '../lib/homography';
-import { floorTitle, isGround } from '../lib/library';
+import { floorTitle, isGround, UNNAMED } from '../lib/library';
 import { STRAIGHTEN } from '../steps';
-import { fetchRoads, OSM_CREDIT } from '../lib/osm';
+import { fetchRoads, OSM_CREDIT, SG_CREDIT } from '../lib/osm';
+import { longRoutes, stretches } from '../lib/pcn';
 import type { ParkFit } from '../lib/parks';
 import { keepInside } from '../lib/raster';
 import { useLocation } from '../hooks/useLocation';
@@ -47,7 +48,7 @@ import { findRoute, Route } from '../lib/routing';
 import type { ControlPoint, LatLng, MapDoc, Px } from '../lib/types';
 import { fileUri, imageUri, newId, removeMap, setPicture, updateMap, useMaps } from '../store';
 import { Button, colors, confirm, notify, Sheet } from '../ui';
-import { cornersFor, draw, foundOn, look, PHOTO_REACH, pictureOf, seek, seekParks, seekRegion, seekRoads, lieOf, waysOn, useJob } from '../work';
+import { cornersFor, draw, foundOn, look, PHOTO_REACH, pictureOf, seek, seekParks, seekPath, seekRegion, seekRoads, lieOf, waysOn, useJob } from '../work';
 
 type Mode = 'navigate' | 'calibrate' | 'final';
 
@@ -482,7 +483,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
   /** A placement by everything on the sign that has a real line to lie on. */
   function showStreets(fit: OnStreets, world: World, pins: ControlPoint[]) {
     setPending(null); setTrouble(null);
-    setCandidate({ alignment: { controlPoints: pins, ref: fit.ref, match: fit.match, meanError: 0 }, osm: world.roads, credit: OSM_CREDIT, roads: { ...fit, ties: [] }, more: { green: world.green ?? [], water: world.wide ?? [] } });
+    setCandidate({ alignment: { controlPoints: pins, ref: fit.ref, match: fit.match, meanError: 0 }, osm: world.roads, credit: world.green?.length ? `${SG_CREDIT}. ${OSM_CREDIT}` : OSM_CREDIT, roads: { ...fit, ties: [] }, more: { green: world.green ?? [], water: world.wide ?? [] } });
   }
   /** Where the sign's own roads, connectors and water put it, going only by roughly where it stands. Null: nowhere beyond doubt. */
   async function onStreets(at: LatLng, pins: ControlPoint[], region = false): Promise<{ fit: OnStreets; world: World } | null> {
@@ -498,6 +499,19 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       if (!fit || pins.some((p) => { const q = geoToPx(fit.ref, p.geo); return Math.hypot(q.x - p.px.x, q.y - p.px.y) > 0.12 * diag; })) return null;
       return { fit, world };
     } catch { return null; /* no connection: said by whatever is tried next */ } finally { setBusy(null); }
+  }
+  /** By its park connectors alone, on the lines the app carries: for a sign with little else on it, and without a connection. */
+  async function onPath(at: LatLng | null): Promise<{ fit: OnStreets; world: World; sure: boolean } | null> {
+    setBusy('Following its park connectors…');
+    const note = (v: number) => { far.set(v); };
+    try {
+      // A photo of unknown place may have been taken anywhere on the network.
+      const fit = (at && (await seekPath(map, at, note))) || (map.takenAt ? null : await seekPath(map, null, note));
+      if (!fit || shown.current !== `${map.width} ${map.height}` || map.controlPoints.some((p) => { const q = geoToPx(fit.ref, p.geo); return Math.hypot(q.x - p.px.x, q.y - p.px.y) > 0.12 * diag; })) return null;
+      const lines = fit.route ? longRoutes().filter((r) => r.name === fit.route).flatMap((r) => r.lines) : stretches().flatMap((s) => s.lines);
+      if (fit.route && UNNAMED.test(map.name)) edit((m) => ({ ...m, name: fit.route! }));
+      return { fit, world: { roads: [], green: lines }, sure: fit.sure };
+    } catch { return null; } finally { setBusy(null); }
   }
   /** The board could not be told from the photo, so the ground tells how the picture has to lie. */
   async function square(by: { pins: ControlPoint[]; reach: number; noise: number; match: number }, lines: LatLng[][]) {
@@ -522,12 +536,16 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
       setBusy('Matching the park’s outline…');
       const parks = await seekParks(map, here.at).catch(() => null);
       setBusy(null);
+      // Less than certain so far: the connectors by themselves may be.
+      const path = parks?.sure ? null : await onPath(here.at);
+      if (path?.sure) return take(path);
       if (!parks?.sure && got) return take(got);
       const f = parks?.fits[0];
       if (f && (parks!.sure || f.match >= 0.72)) { if (!parks!.sure || !(await square(f.roads ?? f, f.rings))) showPark({ ...parks!, at: 0 }); return; }
       const wide = await onStreets(here.at, map.controlPoints, true);
       if (wide) return take(wide);
-    }
+      if (path) return take(path);
+    } else { const path = await onPath(null); if (path?.sure) return showStreets(path.fit, path.world, map.controlPoints); }
     const pin = await findMarker(true);
     if (!pin || (await alignRoads([pin])) || map.takenAt) return;
     // Only a guess that the photo was taken here just now, and the roads say otherwise: ask.
@@ -867,7 +885,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
           : candidate.park
             ? green?.sure && !green.at ? (candidate.park.roads ? 'Placed by the park’s outline and the roads by it' : `Placed by the park’s outline · ${Math.round(candidate.park.match * 100)}% overlap`) : `Is it ${candidate.park.name ?? 'this park'}?`
           : candidate.roads
-            ? candidate.roads.ties.length ? `Placed by ${candidate.roads.ties.length} road junctions` : `${candidate.roads.match >= 0.68 ? 'Placed' : 'Is this right?'} · ${Math.round(candidate.roads.match * 100)}% agrees with the real map`
+            ? candidate.roads.ties.length ? `Placed by ${candidate.roads.ties.length} road junctions` : `${candidate.roads.match >= 0.68 && !('sure' in candidate.roads && !candidate.roads.sure) ? 'Placed' : 'Is this right?'} · ${Math.round(candidate.roads.match * 100)}% agrees with the real map`
             : `Proposed alignment · ${Math.round(candidate.alignment.match * 100)}% of walkways match`}
       </Text>
       <Text style={s.hint}>
@@ -878,7 +896,7 @@ export function MapScreen({ map, job, bar, arrive, onBack, onSwitch, onNext, onE
           : candidate.park
             ? `The purple line is the real outline of ${candidate.park.name ?? 'the park'}. If it lies round the green on the sign, use it. `
           : candidate.roads
-            ? candidate.more ? `${candidate.more.green.length ? 'Purple: real roads. Pink: park connectors. Blue: water.' : 'Purple: real roads. Blue: water.'} If they lie on the drawn ones, use it. ` : 'The purple lines are real roads. If they lie on the drawn ones, use it. '
+            ? candidate.more ? `${!candidate.osm.length ? 'Pink: real park connectors.' : candidate.more.green.length ? 'Purple: real roads. Pink: park connectors. Blue: water.' : 'Purple: real roads. Blue: water.'} If they lie on the drawn ones, use it. ` : 'The purple lines are real roads. If they lie on the drawn ones, use it. '
             : `The purple lines are real footpaths. If they sit on the picture's walkways, use it. Typical offset ${candidate.alignment.meanError.toFixed(1)} m. `}
         {candidate.credit}
       </Text>

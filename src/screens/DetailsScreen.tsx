@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppState, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { autoFile, floorTitle, nextFloor, outline, parseFloor, pathTo, sameBuilding } from '../lib/library';
-import { onParkConnector } from '../lib/pcn';
+import { autoFile, floorTitle, nextFloor, outline, parseFloor, pathTo, sameBuilding, UNNAMED } from '../lib/library';
+import { onParkConnector, stretchAt } from '../lib/pcn';
 import type { MapDoc } from '../lib/types';
 import { FINISH, reached, StepBar } from '../steps';
 import { addFolder, imageUri, updateMap, useMaps } from '../store';
@@ -40,16 +40,21 @@ export function DetailsScreen({ map, onStep, onNext, onExit }: { map: MapDoc; on
   }
   const floor = map.floor ?? (name ? nextFloor(maps.filter((m) => m.id !== map.id), name) : undefined);
 
+  const stands = map.takenAt ?? map.controlPoints[0]?.geo, stretch = !indoor && stands ? stretchAt(stands) : null;
+  // A sign nobody has named yet is called after the connector it stands on.
+  const unnamed = !!map.making && !!stretch && UNNAMED.test(map.name);
+  useEffect(() => { if (unnamed) updateMap(map.id, (m) => ({ ...m, name: stretch!.name })); }, [unnamed]); // eslint-disable-line react-hooks/exhaustive-deps
+
   /** Where it will go, said before it happens. */
   const planned = () => {
     if (byHand) return null;
     if (indoor && !name) return 'Type the building’s name and the rest fills itself in.';
     const trial = maps.map((m) => (family.some((f) => f.id === m.id) ? { ...m, building: name || undefined, floor: m.id === map.id ? floor : m.floor } : m));
-    const at = map.takenAt ?? map.controlPoints[0]?.geo;
+    const at = stands;
     const r = autoFile(map.id, trial, folders, !indoor && onParkConnector(map.name, at), () => 'new'), me = r.maps.find((m) => m.id === map.id)!;
     const where = pathTo(r.folders, me.folder).map((f) => f.name).join(' › ');
     if (indoor) return r.into ? `Will be called “${me.name}” in the folder ${where}${r.folders.length > folders.length ? ' (new)' : ''}, with the building’s other floors.` : `Will be called “${me.name}”. When you add another floor of ${name}, both go into a folder named ${name}.`;
-    return r.into ? `Stands on the Park Connector Network, so it goes into the folder ${where}.` : at ? null : 'If the sign turns out to stand on the Park Connector Network, it goes into the PCN folder.';
+    return r.into ? `Stands on ${stretch ? `${stretch.name}${stretch.loop ? `, part of the ${stretch.loop}` : ''}` : 'the Park Connector Network'}, so it goes into the folder ${where}.` : at ? null : 'If the sign turns out to stand on the Park Connector Network, it goes into the PCN folder.';
   };
   const plan = planned();
 

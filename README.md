@@ -15,7 +15,7 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Need | How it works |
 | --- | --- |
 | Making a map | Five numbered steps: Picture, Straighten, Place it on the world, Final map, Name and finish. The step's name is a dropdown: go back and redo any earlier one. A step that fails says why and offers *Try again*. |
-| Keeping maps | The home page lists them: search by name, folders inside folders. Floors of one building go into a folder with its name, as "Floor 1", "Floor 2"; park connector signs go into *PCN*. *Choose myself* overrides both. |
+| Keeping maps | The home page lists them: search by name, folders inside folders. Floors of one building go into a folder with its name, as "Floor 1", "Floor 2"; park connector signs are named after the connector they stand on and go into *PCN*. *Choose myself* overrides both. |
 | Many pictures at once | Choose any number together: one map each, or the floors of one building. |
 | PDF | Any map or folder saves as a PDF on pure white, with its scale bar, north arrow and position. The same PDF opens in Mapmaker again with nothing lost. |
 | Outdoor or indoor | Asked when adding. *Outdoor* slides the drawn roads over the real ones until they fit; *Indoor* finds the walls and fits the plan to its building. |
@@ -33,7 +33,7 @@ Built with Expo (React Native + TypeScript), so one codebase runs on iOS and And
 | Standard symbols drawn sharp | Doors (a leaf and a quarter circle, single or double) and closely packed treads are measured on the photo and drawn anew in black. A door has to be about 6 pixels wide on the photo. |
 | Park maps in colour | Only what is black or white already is made so. Greens, water, routes, grey roads and pale washes stay as printed. |
 | Live position and facing direction | **Calibrate** ties the picture to the world: by pins, by the map's own north arrow + scale bar + one pin, or automatically against real path data. |
-| Signs place themselves | From where the photo was taken, starting at the sign's own "You are here": the drawn roads, park connectors (dark green) and the edges of water are turned and sized over the real ones, then bent to fit. The score asks both ways: is what is drawn really there, and are the main roads, connectors and rivers that are there on the sign? An overview map of a whole region is placed the same way. |
+| Signs place themselves | From where the photo was taken, starting at the sign's own "You are here": the drawn roads, park connectors (dark green) and the edges of water are turned and sized over the real ones, then bent to fit. The score asks both ways: is what is drawn really there, and are the main roads, connectors and rivers that are there on the sign? An overview map of a whole region is placed the same way. A sign with too little of that is placed by its park connectors alone, or by the one long route it shows, such as the Coast-to-Coast Trail: their lines are in the app, so this works offline. |
 | Several floors, stations | Box each floor on the sheet and tap a lift they share. Place one floor by two named exits and the others follow. |
 | Signs without roads: by the park's outline | The green areas on the sign are laid on the outlines of the real parks around, and whatever roads it shows settle the rest. If two parks look alike it asks which one, instead of guessing. |
 | Irregular boards | A board that is not a rectangle is cut out of the trees and buildings behind it. |
@@ -82,7 +82,7 @@ same two things as step 2. Both are native components that Expo Go does not incl
 
 ```bash
 npm install
-npm run check         # every saved map made anew from its photos, before and after side by side
+npm run check         # every saved map made anew from its photos, before and after side by side, and laid on the real map
 npx expo start        # then scan the QR code with Expo Go (Android) or the Camera app (iOS)
 ```
 
@@ -159,7 +159,7 @@ Then **open the map.** Your dot and facing cone appear on the picture. Tap a des
   computer, from photo to finished 24-megapixel map. If that page does not start, the app's own engine does it, slower and up to 12.5 megapixels. *Clean up*, *More* says how long each step took and where.
   After changing anything under `src/lib` or `src/engine`, `npm run engine` remakes the page (`npm start` and `npm run share` do so themselves, and a test checks it).
 - **Foreground only.** Position updates stop when the app is in the background.
-- **Little tested on phones.** The logic is unit-tested (189 tests, including detection on
+- **Little tested on phones.** The logic is unit-tested (193 tests, including detection on
   a mossy, faded test map and alignment from one rough pin) and the main flows have been driven in
   Safari's engine at iPhone size, with simulated GPS and a stand-in for the OpenStreetMap server. The camera, real GPS,
   the compass, and speed of the picture processing still need checking on a phone.
@@ -206,7 +206,8 @@ src/lib/                     pure logic, no React (unit-tested)
   png.ts                     PNG files, written strip by strip
   square.ts                  straightening by real roads
   pdf.ts                     maps to PDF and back
-  pcn.ts, pcnData.ts         where the park connectors run (NParks, Singapore Open Data Licence)
+  pcn.ts, pcnData.ts         where the park connectors and long routes run, by name and loop (NParks, Singapore Open Data Licence; © OpenStreetMap contributors); made by tools/pcn.ts
+  pathplace.ts, pathmatch.ts  placing a sign by its park connectors alone
 src/imageio.ts               picture pixels in and out (expo-image-manipulator + jpeg-js)
 src/components/MapCanvas.tsx pan / pinch / tap picture with an SVG overlay
 src/engine/                  heavy work in the phone's browser engine: the operations (core.ts), the page (page.ts), the app's side (index.tsx)

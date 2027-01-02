@@ -10,10 +10,11 @@ import { KNOWN } from '../../src/lib/known.generated';
 import { mapsOf } from '../../src/lib/known';
 import { get } from '../../src/lib/onemap';
 import { fetchParks, fetchRegion, fetchWorld } from '../../src/lib/osm';
+import { longRoutes, stretches } from '../../src/lib/pcn';
 import { decodePng, looksLikePng } from '../../src/lib/png';
 import type { Settings } from '../../src/lib/prepare';
 import type { Raster } from '../../src/lib/raster';
-import { anyRoads, RoadsAs, strokesOf, WELL } from '../../src/lib/roadslide';
+import { anyRoads, OnStreets, RoadsAs, strokesOf, WELL, World } from '../../src/lib/roadslide';
 import type { LatLng } from '../../src/lib/types';
 import type { Case, Result } from './cases';
 import { box, plainColours, turned } from './pictures';
@@ -50,6 +51,16 @@ function offRoads(r: Raster, k: number, ref: GeoRef, lines: LatLng[][], as: Road
   return near.length ? { on: near.length / off.length, median: near[near.length >> 1] } : undefined;
 }
 
+/** The finished map in pale, with the real world drawn over it where it was placed: roads purple, connectors pink, water blue, the photo's place red. */
+function drawOver(r: Raster, on: (g: LatLng) => { x: number; y: number }, world: World, at: LatLng, rings: LatLng[][] = []): Uint8Array {
+  const { w, h } = r, d = new Uint8ClampedArray(r.data), dot = (x: number, y: number, s: number, c: number[]) => { for (let v = -s; v <= s; v++) for (let u = -s; u <= s; u++) { const X = Math.round(x + u), Y = Math.round(y + v); if (X < 0 || Y < 0 || X >= w || Y >= h || u * u + v * v > s * s + 1) continue; const i = (Y * w + X) * 4; d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; } };
+  for (let i = 0; i < d.length; i++) if (i % 4 < 3) d[i] = 255 - (255 - d[i]) * 0.6;
+  const draw = (lines: LatLng[][], s: number, c: number[]) => { for (const l of lines) { let a = on(l[0]); for (const g of l.slice(1)) { const b = on(g), x0 = a.x, y0 = a.y, x1 = b.x, y1 = b.y, n = Math.ceil(Math.hypot(x1 - x0, y1 - y0)); a = b; if (Math.max(x0, x1) < 0 || Math.max(y0, y1) < 0 || Math.min(x0, x1) > w || Math.min(y0, y1) > h || n > 9e4) continue; for (let i = 0; i <= n; i++) dot(x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n, s, c); } } };
+  draw(world.wide ?? [], 1, [20, 90, 230]); draw(world.roads, 1, [130, 40, 200]); draw(rings, 1, [0, 120, 60]); draw(world.green ?? [], 2, [255, 30, 160]);
+  const p = on(at); dot(p.x, p.y, 9, [230, 0, 0]);
+  return jpeg.encode({ width: w, height: h, data: d as unknown as Uint8Array }, 88).data;
+}
+
 async function run(c: Case, out: string): Promise<Result> {
   const began = Date.now(), res: Result = { name: c.name, id: c.id, photos: c.photos.length }, save = async (b: Uint8Array) => { const f = path.join(out, `${c.id}-${Math.random().toString(36).slice(2, 8)}.tmp`); fs.writeFileSync(f, b); return f; };
   const refs: PhotoRef[] = c.photos.map((p) => { const r = picture(p.file); return { uri: p.file, width: r.w, height: r.h }; });
@@ -80,9 +91,9 @@ async function run(c: Case, out: string): Promise<Result> {
   else try {
     if (c.indoor) {
       const f = (await make.seek({ image: { uri: png, width: d.map.w, height: d.map.h }, walls: d.outline, here: d.here, takenHere: true, at, reach: 60 })).places[0];
-      if (f) { res.place = 'building'; res.match = f.match; res.centre = pxToGeo(f.ref, { x: d.map.w / 2, y: d.map.h / 2 }); } else res.place = 'not placed';
+      if (f) { res.place = 'building'; res.match = f.match; res.centre = pxToGeo(f.ref, { x: d.map.w / 2, y: d.map.h / 2 }); fs.writeFileSync(path.join(out, `${c.id}-over.jpg`), drawOver(small, (g) => { const p = geoToPx(f.ref, g), q = small.w / d.map.w; return { x: p.x * q, y: p.y * q }; }, { roads: [f.ring] }, at)); } else res.place = 'not placed';
     } else {
-      const world = await fetchWorld(at, 4500), lines = world.roads;
+      const world = await fetchWorld(at, 4500), lines = world.roads; let over: World = world, rings: LatLng[][] = [];
       let ref = null as GeoRef | null, as: RoadsAs = 'dark';
       const clean: PhotoRef | null = seen.printed ? { uri: await save(seen.image.bytes), width: seen.image.w, height: seen.image.h } : null;
       const fit = await anyRoads(straight, clean, (image, how) => { as = how; return make.roads({ image, width: straight.width, as: how, lines: world, at, photo: straight }, () => {}); });
@@ -90,16 +101,19 @@ async function run(c: Case, out: string): Promise<Result> {
       if (fit && fit.match >= WELL) by(fit, `roads, ${as}`);
       else {
         const p = await make.parks({ image: straight, parks: await fetchParks(at, 2500).catch(() => []), lines: world, at });
-        if (!p.sure && fit) by(fit, `roads, ${as}`);
-        else if (p.sure || p.fits[0]?.match >= 0.72) { ref = (p.fits[0].roads ?? p.fits[0]).ref; res.place = p.sure ? 'park' : 'park, unsure'; res.match = p.fits[0].match; }
+        const way = p.sure ? null : await make.path({ image: clean ?? straight, photo: straight, width: straight.width, at, here: true }, () => {}), along = (f: OnStreets & { route?: string }) => { by(f, f.route ?? `connectors alone${f.sure ? '' : ', unsure'}`); over = { roads: [], green: (f.route ? longRoutes().filter((r) => r.name === f.route) : stretches()).flatMap((s) => s.lines) }; };
+        if (way?.sure) along(way);
+        else if (!p.sure && fit) by(fit, `roads, ${as}`);
+        else if (p.sure || p.fits[0]?.match >= 0.72) { ref = (p.fits[0].roads ?? p.fits[0]).ref; res.place = p.sure ? 'park' : 'park, unsure'; res.match = p.fits[0].match; rings = p.fits[0].rings; }
         else {
-          const all = await make.roads({ image: clean ?? straight, width: straight.width, as: clean ? 'grey' : 'dark', lines: await fetchRegion(at), at, photo: straight, wide: true }, () => {});
-          if (all) by(all, 'region'); else res.place = 'not placed';
+          const region = await fetchRegion(at), all = await make.roads({ image: clean ?? straight, width: straight.width, as: clean ? 'grey' : 'dark', lines: region, at, photo: straight, wide: true }, () => {});
+          if (all) { by(all, 'region'); over = region; } else if (way) along(way); else res.place = 'not placed';
         }
       }
       if (ref) {
         res.centre = pxToGeo(ref, { x: straight.width / 2, y: straight.height / 2 });
         res.here = geoToPx(ref, at);
+        fs.writeFileSync(path.join(out, `${c.id}-over.jpg`), drawOver(small, (g) => { const p = geoToPx(ref!, g), z = l.info.w / straight.width, q = small.w / d.map.w; return { x: (p.x * z - d.from.x) * d.from.k * q, y: (p.y * z - d.from.y) * d.from.k * q }; }, over, at, rings));
         const grey = seen.printed, on = grey ? picture(await save(seen.image.bytes)) : picture(straight.uri), ring = l.info.parts.ring?.map((q) => ({ x: (q.x * on.w) / l.info.w, y: (q.y * on.h) / l.info.h2 })), k = straight.width / on.w;
         res.roads = offRoads(on, k, ref, lines, grey ? 'grey' : as, ring);
       }

@@ -5,7 +5,7 @@ Last updated 31 Dec 2026.
 
 ## Where things stand
 
-Working, unit-tested (189 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
+Working, unit-tested (193 tests), and driven end to end in Safari's engine (WebKit) at iPhone size
 with simulated GPS:
 - **Home page**: list of maps, search by name, folders inside folders, add button.
 - **Making a map**: five numbered steps, any of which can be redone from a dropdown: Picture, Straighten, Place, Final map, Name and finish.
@@ -261,6 +261,25 @@ Built 2 Jan 2027, after the Lorong Halus sign was put on the wrong roads with a 
 
 **The overview of the Park Connector Network** on the signs is drawn to scale. Placed whole, over 30 km, its connectors lie typically 62 m from NParks' surveyed lines, three quarters within 111 m, one in ten more than 190 m off. So it is right for finding one's way between signs and too coarse to walk by; the signs are placed on the surveyed lines themselves instead.
 
+## Placing by the park connectors alone
+
+Built 2 Jan 2027 (`pathplace.ts`, `pathmatch.ts`). Roads, water and parks may be missing from a sign; the park connector it is about never is. So can every sign be given its piece of the network by the path drawn on it?
+
+**What the app knows.** 124 stretches from NParks (336 km, each with its loop), 45 more that only OpenStreetMap has (76 km), and the Round Island Route, Coast-to-Coast Trail, Rail Corridor and Eastern Corridor (162 km). They come with the app, so this needs no connection. `tools/pcn.ts` makes the file anew. pcn.nparks.gov.sg has a page for each connector and pictures of the long routes, but no lines to download.
+
+**Which stretch.** By where the photo was taken: always, and the sign is named after it. Without that, by the shape of what is drawn:
+
+| Drawn as a sign, slightly wrong as by hand | From "You are here" | From the position only | No position at all |
+|---|---|---|---|
+| The connectors around, a quarter of them missing (42 places) | 42 right | 39 | 37 |
+| The one central path and nothing else (33 places) | 10 right | 9 | 4 |
+
+"Right" is within 5% of the sign's width. In the first row nothing wrong was called certain; in the second, one in each of the last two columns was. A straight stretch has no size of its own and fits anywhere along itself. **So one path by itself is enough to say which connector it is if the position is known, but mostly not to place the map; the connectors that join it are.** The scale bar and north arrow would settle the rest: not tried.
+
+**On real signs**, with roads, water and parks left out: Lorong Halus and the Wetland sign are placed even with no position, typically 20 to 30 m off; Punggol, Ang Mo Kio Ave 5 and the whole-island overview from the position; Kallang and Coney Island come out right but are not called certain; Lower Seletar is right but coarse (124 m). The Coast-to-Coast Trail sign, a white line on brown with no roads at all, is found by that line alone.
+
+**When it is used.** Roads and water are finer, so they go first, then the park's outline. If neither is certain, the connectors are tried before anything uncertain is believed.
+
 **By the circle** (`round.ts`): a circle at a slant is an ellipse. With the lens known only two ways of holding the camera give it, and the straight things round the circle tell which. Six real photos, up to 16 degrees off, came out round and level. Nearer to square-on than about 14 degrees the slant cannot be told from the ellipse, and it is only made round.
 **By the ground** (`level.ts`): a board that could not be told is straightened by its placement, if that is beyond doubt.
 
@@ -459,7 +478,7 @@ typical gap from wall to outline went from 1.5 m to 0.6 m; the widest tenth stay
 Agreeing with the outline is not proof that the inside is right.
 
 **Filing.** Floor numbers are read from file names or typed. A sign goes into *PCN* when its name says park connector or it lies within 200 m of one (NParks
-data, 20 KB, in the app). By that rule Ang Mo Kio, Bishan-Ang Mo Kio Park, Punggol and East Coast are in; Botanic Gardens, Fort Canning, MacRitchie and Sentosa are not.
+and OpenStreetMap data, 35 KB, in the app), and a sign nobody has named is called after the connector it stands on. By that rule Ang Mo Kio, Bishan-Ang Mo Kio Park, Punggol and East Coast are in; Botanic Gardens, Fort Canning, MacRitchie and Sentosa are not.
 
 **PDF.** The picture is stored without loss, with the map's data inside, so it comes back exactly. Two floors came to about 1 MB.
 
